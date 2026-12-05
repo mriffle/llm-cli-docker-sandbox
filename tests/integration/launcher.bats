@@ -829,6 +829,215 @@ argv_lacks() {
     assert_output_contains "--sandbox-docker cannot work here"
 }
 
+# --- GPU -------------------------------------------------------------------
+# An NVIDIA GPU is passed through by default when the daemon can supply one.
+# The host is only a gate on whether to ask; the daemon gives the answer. These
+# pin down both halves, the two flags, and that a launch on a host without a
+# GPU costs nothing at all.
+
+# How many GPU probes the fake docker saw.
+gpu_probes() { count_docker_calls "nvidia-smi -L"; }
+
+@test "a host with no NVIDIA driver never probes, and gets no GPU" {
+    cd "$PROJECT"
+    export FAKE_DOCKER_GPUS="NVIDIA GeForce RTX 4090"   # the daemon could, but nothing here says to ask
+    run bash "$LAUNCH"
+    assert_success
+    refute_session_flag "--gpus" "claude-sandbox-testuser"
+    [ "$(gpu_probes)" -eq 0 ] || fail_with "probed the daemon on a host with no NVIDIA driver"
+    refute_output_contains "GPU"
+}
+
+@test "with a driver on the host and a GPU on the daemon, the session gets it" {
+    cd "$PROJECT"
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_DOCKER_GPUS="NVIDIA GeForce RTX 4090"
+    run bash "$LAUNCH"
+    assert_success
+    assert_session_flag "--gpus" "claude-sandbox-testuser"
+    argv_has "all"
+    assert_output_contains "GPU: NVIDIA GeForce RTX 4090"
+    assert_output_contains "--sandbox-no-gpu"
+    # The hardening is untouched by the feature.
+    argv_has "--cap-drop=ALL"
+    argv_has "--security-opt=no-new-privileges"
+}
+
+@test "the probe runs under the session's own hardening" {
+    cd "$PROJECT"
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_DOCKER_GPUS="NVIDIA A100"
+    run bash "$LAUNCH"
+    assert_success
+    # A probe without the hardening could say yes where the session gets no.
+    assert_docker_ran "run --rm --gpus all --cap-drop=ALL --security-opt=no-new-privileges claude-sandbox-testuser nvidia-smi -L"
+}
+
+@test "every GPU the daemon has is named" {
+    cd "$PROJECT"
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_DOCKER_GPUS="NVIDIA A100;NVIDIA H100 80GB HBM3"
+    run bash "$LAUNCH"
+    assert_success
+    assert_output_contains "GPU: NVIDIA A100, NVIDIA H100 80GB HBM3 ("
+}
+
+@test "a driver on the host but no toolkit warns, names docker's reason, and still launches" {
+    cd "$PROJECT"
+    export SANDBOX_FAKE_NVIDIA_HOST=yes
+    run bash "$LAUNCH"
+    assert_success
+    assert_output_contains "docker could not pass a GPU through"
+    assert_output_contains "could not select device driver"
+    assert_output_contains "NVIDIA Container Toolkit"
+    assert_output_contains "SANDBOX_NO_GPU=1"
+    # Docker's footer is noise, not a reason.
+    refute_output_contains "docker run --help"
+    refute_session_flag "--gpus" "claude-sandbox-testuser"
+    assert_session_flag "--init" "claude-sandbox-testuser"
+}
+
+@test "--sandbox-no-gpu leaves the GPU out without even asking" {
+    cd "$PROJECT"
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_DOCKER_GPUS="NVIDIA GeForce RTX 4090"
+    run bash "$LAUNCH" --sandbox-no-gpu
+    assert_success
+    refute_session_flag "--gpus" "claude-sandbox-testuser"
+    argv_lacks "--sandbox-no-gpu"
+    [ "$(gpu_probes)" -eq 0 ] || fail_with "probed the daemon despite --sandbox-no-gpu"
+}
+
+@test "SANDBOX_NO_GPU=1 is the same as --sandbox-no-gpu" {
+    cd "$PROJECT"
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_DOCKER_GPUS="NVIDIA GeForce RTX 4090"
+    SANDBOX_NO_GPU=1 run bash "$LAUNCH"
+    assert_success
+    refute_session_flag "--gpus" "claude-sandbox-testuser"
+    [ "$(gpu_probes)" -eq 0 ]
+}
+
+@test "--sandbox-gpu asks the daemon even when this host shows no driver" {
+    cd "$PROJECT"
+    # A remote daemon with a GPU, reached from a laptop without one.
+    export FAKE_DOCKER_GPUS="NVIDIA L4"
+    run bash "$LAUNCH" --sandbox-gpu
+    assert_success
+    assert_session_flag "--gpus" "claude-sandbox-testuser"
+    assert_output_contains "GPU: NVIDIA L4"
+    argv_lacks "--sandbox-gpu"
+}
+
+@test "--sandbox-gpu refuses to start without a GPU, and says why" {
+    cd "$PROJECT"
+    export FAKE_DOCKER_GPU_ERR='nvidia-container-cli: initialization error: load library failed: libnvidia-ml.so.1'
+    run bash "$LAUNCH" --sandbox-gpu
+    assert_failure
+    assert_output_contains "--sandbox-gpu: docker could not give this session a GPU"
+    assert_output_contains "libnvidia-ml.so.1"
+    refute_docker_ran "run -it"
+}
+
+@test "SANDBOX_GPU=1 is the same as --sandbox-gpu" {
+    cd "$PROJECT"
+    SANDBOX_GPU=1 run bash "$LAUNCH"
+    assert_failure
+    assert_output_contains "--sandbox-gpu: docker could not give this session a GPU"
+}
+
+@test "a GPU flag overrides the opposite setting in the environment" {
+    cd "$PROJECT"
+    export FAKE_DOCKER_GPUS="NVIDIA GeForce RTX 4090"
+    SANDBOX_NO_GPU=1 run bash "$LAUNCH" --sandbox-gpu
+    assert_success
+    assert_session_flag "--gpus" "claude-sandbox-testuser"
+    : > "$FAKE_DOCKER_ARGV"
+    export SANDBOX_FAKE_NVIDIA_HOST=yes
+    SANDBOX_GPU=1 run bash "$LAUNCH" --sandbox-no-gpu
+    assert_success
+    refute_session_flag "--gpus" "claude-sandbox-testuser"
+}
+
+@test "both GPU settings in the environment are refused rather than guessed between" {
+    cd "$PROJECT"
+    SANDBOX_GPU=1 SANDBOX_NO_GPU=1 run bash "$LAUNCH"
+    assert_failure
+    assert_output_contains "pick one"
+    refute_docker_ran "run -it"
+}
+
+@test "the GPU flags are only honoured in first position" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --print --sandbox-gpu
+    assert_success
+    argv_has "--sandbox-gpu"
+    refute_session_flag "--gpus" "claude-sandbox-testuser"
+}
+
+@test "the GPU flags compose with the others in any order" {
+    cd "$PROJECT"
+    export FAKE_DOCKER_GPUS="NVIDIA GeForce RTX 4090"
+    run bash "$LAUNCH" --sandbox-docker --sandbox-gpu --sandbox-git --dangerously-skip-permissions
+    assert_success
+    assert_session_flag "--gpus" "claude-sandbox-testuser"
+    argv_has "$FAKE_SOCK:/var/run/docker.sock"
+    argv_has "--dangerously-skip-permissions"
+}
+
+@test "the GPU flags reach a tmux session, and override what it inherits" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-gpu --sandbox-tmux
+    assert_success
+    tmux_log_has "SANDBOX_GPU=1 SANDBOX_NO_GPU= "
+    : > "$FAKE_TMUX_LOG"; rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"
+    run bash "$LAUNCH" --sandbox-no-gpu --sandbox-tmux
+    assert_success
+    tmux_log_has "SANDBOX_NO_GPU=1 SANDBOX_GPU= "
+}
+
+@test "the codex session gets the GPU too" {
+    bash "$(installer codex)" >/dev/null 2>&1
+    cd "$PROJECT"
+    : > "$FAKE_DOCKER_ARGV"
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_DOCKER_GPUS="NVIDIA GeForce RTX 4090"
+    FAKE_CODEX_VERSION=1.2.3 run bash "$HOME/.local/bin/codex-sandbox"
+    assert_success
+    assert_session_flag "--gpus" "codex-sandbox-testuser"
+}
+
+@test "--sandbox-doctor names the GPU a session would get" {
+    cd "$PROJECT"
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_DOCKER_GPUS="NVIDIA GeForce RTX 4090"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains "gpu                 NVIDIA GeForce RTX 4090 — passed through"
+}
+
+@test "--sandbox-doctor finds a GPU the host gate would miss, and names the flag" {
+    cd "$PROJECT"
+    export FAKE_DOCKER_GPUS="NVIDIA L4"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains "NVIDIA L4 — the daemon has it"
+    assert_output_contains "--sandbox-gpu"
+}
+
+@test "--sandbox-doctor explains a driver docker cannot use" {
+    cd "$PROJECT"
+    export SANDBOX_FAKE_NVIDIA_HOST=yes
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains "an NVIDIA driver is on this host, but docker cannot pass it"
+    assert_output_contains "install the NVIDIA Container Toolkit"
+}
+
+@test "--sandbox-doctor reports no GPU plainly, and honours SANDBOX_NO_GPU" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains "gpu                 none"
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_DOCKER_GPUS="NVIDIA GeForce RTX 4090"
+    SANDBOX_NO_GPU=1 run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains "left out, SANDBOX_NO_GPU is set"
+}
+
 # --- --sandbox-ro (read-only host mounts) -----------------------------------
 # The flag mounts a host directory or file read-only at its own path. These pin
 # down that it happens only when asked, lands at the physical path, refuses the

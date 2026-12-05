@@ -39,7 +39,8 @@ plus two Docker images and three named volumes that the launchers create and mai
 The installers create the same files, with two additions: a manifest under
 `~/.local/share/agent-sandbox/` recording what was installed, and launchers that
 carry `--sandbox-tmux`, `--sandbox-docker`, `--sandbox-ro`, `--sandbox-rw`,
-`--sandbox-doctor` and `--sandbox-upgrade`. The hand-built launchers below are the plain versions.
+`--sandbox-gpu`, `--sandbox-doctor` and `--sandbox-upgrade`, and pass an NVIDIA
+GPU through when there is one. The hand-built launchers below are the plain versions.
 
 These instructions target Linux and macOS hosts. **Windows users:** see
 [WINDOWS.md](WINDOWS.md).
@@ -310,6 +311,14 @@ Notes:
   ```
 
   Never point a writable mount at anything your host executes: `~/.bashrc` and the other dotfiles, `~/.local/bin` or any directory on your `PATH`, `~/.config/autostart`, `~/Library/LaunchAgents`, AppData's Startup folder. A prompt-injected session could leave code there that runs outside the container, as you, after it exits. The installed launcher does this behind `--sandbox-rw`, which refuses everything `--sandbox-ro` does plus every hidden entry directly in home, `~/Library` and `~/AppData`.
+- **To give the agent an NVIDIA GPU**, add one flag. On Linux this needs the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) configured for docker; on Windows, Docker Desktop's WSL 2 backend:
+
+  ```bash
+  # ...add to the docker run above:
+  #   --gpus all \
+  ```
+
+  It works alongside `--cap-drop=ALL` and `--security-opt=no-new-privileges`, as the non-root agent user: the toolkit adds the device nodes and mounts the driver's `libcuda` and `nvidia-smi` from a hook on the host before the container's process starts. The image needs no CUDA of its own, since PyTorch and the like ship their CUDA runtime in their wheels. Check it with `docker run --rm --gpus all claude-sandbox-$USER nvidia-smi -L`. If the daemon cannot supply a GPU, `docker run` fails outright, so do not add the flag unconditionally on a machine that might not have one. The installed launcher checks first, passes the GPU through when it can, and has `--sandbox-no-gpu` and `--sandbox-gpu` to leave it out or require it.
 - No resource limits are set. If runaway sessions on a shared box ever become a problem, add `--memory`, `--cpus`, and `--pids-limit` here.
 
 ### Setup (per user)

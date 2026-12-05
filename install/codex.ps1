@@ -2,7 +2,7 @@
 #
 #  THIS FILE IS GENERATED — do not edit it directly.
 #  Source: src/, assembled by tools/build.sh. Edit there and rebuild.
-#  Version 1.5.2
+#  Version 1.6.0
 #
 #
 #   irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.ps1 | iex
@@ -26,7 +26,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-$script:InstallerVersion = '1.5.2'
+$script:InstallerVersion = '1.6.0'
 $script:RawBase          = 'https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main'
 $script:RepoUrl          = 'https://github.com/mriffle/llm-cli-docker-sandbox'
 $script:Agent            = 'codex'
@@ -697,7 +697,7 @@ $AssetDockerfile = @'
 # NOTE: Codex has no auto-updater — version is baked at build time.
 # The launcher rebuilds when a new version ships.
 #
-# Managed by the agent-sandbox installer (v1.5.2). Re-running the
+# Managed by the agent-sandbox installer (v1.6.0). Re-running the
 # installer rewrites this file; local edits are backed up first.
 
 FROM node:24-slim
@@ -764,14 +764,14 @@ ENV PATH=/home/agent/.npm-global/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin
 $AssetLauncher = @'
 # codex-sandbox.ps1 — run Codex CLI sandboxed in the current directory.
 #
-# Installed by the agent-sandbox installer (v1.5.2):
+# Installed by the agent-sandbox installer (v1.6.0):
 #   irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.ps1 | iex
 # Edits here are backed up, not preserved, when you upgrade.
 #
 # Autonomy comes from ~/.codex/config.toml inside the container, not a flag.
 $ErrorActionPreference = 'Stop'
 
-$SandboxVersion = '1.5.2'
+$SandboxVersion = '1.6.0'
 $RawBase        = 'https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main'
 $RepoUrl        = 'https://github.com/mriffle/llm-cli-docker-sandbox'
 $Agent          = 'codex'
@@ -1133,6 +1133,70 @@ function Get-HostMountArgs {
     return ,$mountArgs
 }
 
+# --- GPU -------------------------------------------------------------------
+# The mirror of gpu_args in the shell launcher, which carries the full note: an
+# NVIDIA GPU is passed through by default whenever the daemon can supply one,
+# which Docker Desktop does on its WSL 2 backend. The host decides only whether
+# asking is worth a container start; the daemon gives the answer.
+
+# A sign of an NVIDIA driver on this host. The Windows driver installs
+# nvidia-smi.exe into System32; /dev/nvidiactl covers pwsh on Linux.
+# SANDBOX_FAKE_NVIDIA_HOST pins the answer for tests.
+function Test-NvidiaOnHost {
+    if ($env:SANDBOX_FAKE_NVIDIA_HOST -eq 'yes') { return $true }
+    if ($env:SANDBOX_FAKE_NVIDIA_HOST -eq 'no') { return $false }
+    if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) { return $true }
+    return (Test-Path -LiteralPath '/dev/nvidiactl')
+}
+
+# Ask the daemon, under the session's own hardening, and list the GPUs that
+# reached the container. Returns @{ Names = 'A, B'; Error = "docker's reason" }.
+function Invoke-GpuProbe {
+    # Each stderr line arrives as an ErrorRecord. Its Exception.Message is the
+    # line's text; "$_" is not, because an *empty* line stringifies as
+    # "System.Management.Automation.RemoteException", and docker puts one right
+    # before its footer, where it would pass for the reason. Under Windows
+    # PowerShell 5.1 with ErrorActionPreference Stop, redirected native stderr
+    # throws instead, so the catch keeps the reason either way.
+    try {
+        $lines = @(& docker run --rm --gpus all --cap-drop=ALL --security-opt=no-new-privileges `
+                       $Image nvidia-smi -L 2>&1 | ForEach-Object {
+                           if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
+                       })
+    } catch { $lines = @($_.Exception.Message) }
+    $lines = @($lines | ForEach-Object { $_ -split "`r?`n" } |
+               Where-Object { $_.Trim() -and $_ -notlike "Run 'docker run --help'*" })
+    $names = @()
+    foreach ($line in $lines) {
+        if ($line -match '^GPU \d+: (.+?)( \(UUID.*)?$') { $names += $Matches[1] }
+    }
+    $err = ''
+    if ($names.Count -eq 0 -and $lines.Count -gt 0) { $err = $lines[-1].Trim() }
+    return @{ Names = ($names -join ', '); Error = $err }
+}
+
+function Get-GpuArgs {
+    # Always an array, never $null (see Get-GitEnvArgs).
+    $gpuArgs = @()
+    if ($script:SandboxNoGpu) { return ,$gpuArgs }
+    if (-not $script:SandboxGpu -and -not (Test-NvidiaOnHost)) { return ,$gpuArgs }
+    $probe = Invoke-GpuProbe
+    $reason = if ($probe.Error) { $probe.Error } else { 'no GPU was visible inside the container' }
+    if ($probe.Names) {
+        Write-Note "GPU: $($probe.Names) (--sandbox-no-gpu to leave it out)"
+        $gpuArgs = @('--gpus', 'all')
+    } elseif ($script:SandboxGpu) {
+        Write-Note "--sandbox-gpu: docker could not give this session a GPU:"
+        Write-Note "  $reason"
+        Stop-Launcher "  is Docker Desktop on its WSL 2 backend, with a current NVIDIA driver in Windows?"
+    } else {
+        Write-Note "an NVIDIA driver is on this host, but docker could not pass a GPU through:"
+        Write-Note "  $reason"
+        Write-Note "  Docker Desktop needs its WSL 2 backend for that; or SANDBOX_NO_GPU=1 to stop checking"
+    }
+    return ,$gpuArgs
+}
+
 function Invoke-Container {
     param([string[]]$Passthrough)
     $name = "$Agent-$(Get-User)-$(Get-ProjectSlug)-$([DateTimeOffset]::Now.ToUnixTimeSeconds())"
@@ -1145,7 +1209,7 @@ function Invoke-Container {
         '--name', $name,
         '-v', "$(Get-HostWorkdir):$workdir",
         '-w', $workdir
-    ) + $MountArgs + @($script:HostMountArgs) + @(Get-GitEnvArgs) + @(
+    ) + $MountArgs + @($script:HostMountArgs) + @(Get-GitEnvArgs) + @(Get-GpuArgs) + @(
         '--cap-drop=ALL',
         '--security-opt=no-new-privileges',
         $Image, $AgentBin
@@ -1191,6 +1255,25 @@ function Show-Doctor {
         Write-Host "  image built by      installer v$built"
     } else {
         Write-Host "  image               MISSING ($Image)"
+    }
+
+    # Whether a session would get a GPU, probed whatever the host gate says.
+    & docker image inspect $Image 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        $probe = Invoke-GpuProbe
+        if ($probe.Names) {
+            if ($script:SandboxNoGpu) { Write-Host "  gpu                 $($probe.Names) — left out, SANDBOX_NO_GPU is set" }
+            elseif ($script:SandboxGpu -or (Test-NvidiaOnHost)) { Write-Host "  gpu                 $($probe.Names) — passed through" }
+            else {
+                Write-Host "  gpu                 $($probe.Names) — the daemon has it but this host shows no"
+                Write-Host "                      NVIDIA driver, so pass it with --sandbox-gpu"
+            }
+        } elseif (Test-NvidiaOnHost) {
+            Write-Host "  gpu                 an NVIDIA driver is on this host, but docker cannot pass it"
+            Write-Host "                      through ($($probe.Error)) — is Docker Desktop on its WSL 2 backend?"
+        } else {
+            Write-Host "  gpu                 none"
+        }
     }
 
     foreach ($v in $Volumes) {
@@ -1272,6 +1355,8 @@ Everything is passed through to $AgentBin untouched, except these flags,
 which are only recognised in first position:
 
   --sandbox-git [args...]            also forward a git credential (see below)
+  --sandbox-gpu [args...]            require an NVIDIA GPU; refuse to start without one
+  --sandbox-no-gpu [args...]         leave the GPU out, even when there is one
   --sandbox-ro PATH [args...]        also mount PATH read-only, repeatable (see below)
   --sandbox-rw PATH [args...]        also mount PATH read-write, repeatable (see below)
   --sandbox-doctor                   report on image, volumes and versions
@@ -1283,6 +1368,14 @@ Your git name and email are always passed through, so the agent can commit.
 --sandbox-git additionally forwards a credential for the origin remote's host,
 so it can push. That credential is scoped to that one host, but within it the
 token's own permissions apply — prefer a fine-grained one.
+
+An NVIDIA GPU is passed through automatically when Windows has the NVIDIA
+driver and Docker Desktop (on its WSL 2 backend) can hand the GPU over; the
+launch names it. The agent gets the driver and nvidia-smi, not a CUDA toolkit:
+PyTorch and the like bring their own. It keeps the sandbox's boundary, but
+widens the kernel surface the agent reaches and lets it use GPU time and
+memory. --sandbox-no-gpu leaves it out. --sandbox-gpu asks Docker even when
+no driver shows here, and refuses to start without a GPU.
 
 --sandbox-ro PATH (or --sandbox-ro=PATH) mounts a host directory or file into
 the session read-only, at the same path it has on the host (C:\data becomes
@@ -1317,6 +1410,8 @@ Environment:
   SANDBOX_NO_UPDATE_CHECK=1   never check upstream for a newer sandbox
   SANDBOX_NO_GIT=1            pass no git identity or credential at all
   SANDBOX_GIT=1               same as --sandbox-git
+  SANDBOX_GPU=1               same as --sandbox-gpu
+  SANDBOX_NO_GPU=1            same as --sandbox-no-gpu
   SANDBOX_WORKDIR=/workspace  mount the project at this fixed path instead
                               (its agent state is then shared with every
                               other project run the same way)
@@ -1329,12 +1424,22 @@ function Invoke-LauncherMain {
     # still only count at the front: the loop stops at the first argument that
     # is not one of them, and everything after reaches the agent untouched.
     $script:SandboxGit = [bool]$env:SANDBOX_GIT
+    $script:SandboxGpu = [bool]$env:SANDBOX_GPU
+    $script:SandboxNoGpu = [bool]$env:SANDBOX_NO_GPU
     $script:ReadOnlyPaths = @()
     $script:ReadWritePaths = @()
     while ($rest.Count -gt 0) {
         $a = $rest[0]
         if ($a -eq '--sandbox-git') {
             $script:SandboxGit = $true
+            $rest = @($rest | Select-Object -Skip 1)
+        } elseif ($a -eq '--sandbox-gpu') {
+            # Each GPU flag clears the other, so the flag overrides the
+            # opposite setting in the environment.
+            $script:SandboxGpu = $true; $script:SandboxNoGpu = $false
+            $rest = @($rest | Select-Object -Skip 1)
+        } elseif ($a -eq '--sandbox-no-gpu') {
+            $script:SandboxNoGpu = $true; $script:SandboxGpu = $false
             $rest = @($rest | Select-Object -Skip 1)
         } elseif ($a -eq '--sandbox-ro') {
             if ($rest.Count -lt 2) { Stop-Launcher "--sandbox-ro needs a path" }
@@ -1367,6 +1472,10 @@ function Invoke-LauncherMain {
     }
     if ($env:SANDBOX_DOCKER) {
         Write-Note "SANDBOX_DOCKER is set, but is ignored on native Windows; see WINDOWS.md"
+    }
+    # Only the environment can set both; neither reading is safe to guess.
+    if ($script:SandboxGpu -and $script:SandboxNoGpu) {
+        Stop-Launcher "SANDBOX_GPU and SANDBOX_NO_GPU are both set; pick one"
     }
 
     $first = if ($rest.Count -gt 0) { $rest[0] } else { '' }
@@ -1442,7 +1551,7 @@ Invoke-LauncherMain @args
 $AssetShim = @'
 @echo off
 rem Shim so `codex-sandbox` works from cmd.exe and never trips execution policy.
-rem Installed by the agent-sandbox installer (v1.5.2).
+rem Installed by the agent-sandbox installer (v1.6.0).
 setlocal
 set "SANDBOX_PS1=%~dp0codex-sandbox.ps1"
 where pwsh >nul 2>nul
@@ -1456,7 +1565,7 @@ exit /b %ERRORLEVEL%
 $AssetConfigToml = @'
 # Codex autonomy inside the container. The container is the security
 # boundary, so Codex's own OS-level sandbox is turned off and approvals
-# are disabled. Seeded by the agent-sandbox installer (v1.5.2);
+# are disabled. Seeded by the agent-sandbox installer (v1.6.0);
 # your edits here are preserved across upgrades.
 approval_policy = "never"
 sandbox_mode = "danger-full-access"

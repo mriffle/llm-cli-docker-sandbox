@@ -591,6 +591,88 @@ ps_argv_lacks() {
     refute_docker_ran 'docker.sock'
 }
 
+# --- GPU -------------------------------------------------------------------
+# The mirror of the shell launcher's GPU passthrough. Docker Desktop's WSL 2
+# backend supports --gpus, so unlike --sandbox-docker this route has it too.
+
+@test "ps launcher: a host with no NVIDIA driver never probes, and gets no GPU" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_LOG"
+    FAKE_DOCKER_GPUS="NVIDIA GeForce RTX 4090" run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    refute_session_flag "--gpus" "claude-sandbox-testuser"
+    refute_docker_ran 'nvidia-smi'
+}
+
+@test "ps launcher: with a driver and a GPU on the daemon, the session gets it" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_ARGV"
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_DOCKER_GPUS="NVIDIA GeForce RTX 4090;NVIDIA RTX A6000"
+    run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    assert_session_flag "--gpus" "claude-sandbox-testuser"
+    assert_output_contains 'GPU: NVIDIA GeForce RTX 4090, NVIDIA RTX A6000 ('
+    assert_docker_ran 'run --rm --gpus all --cap-drop=ALL --security-opt=no-new-privileges claude-sandbox-testuser nvidia-smi -L'
+}
+
+@test "ps launcher: a driver docker cannot use warns with docker's reason, and still launches" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_FAKE_NVIDIA_HOST=yes run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    assert_output_contains 'docker could not pass a GPU through'
+    assert_output_contains 'could not select device driver'
+    refute_output_contains 'docker run --help'
+    refute_session_flag "--gpus" "claude-sandbox-testuser"
+}
+
+@test "ps launcher: --sandbox-no-gpu leaves it out, --sandbox-gpu requires it" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_LOG"
+    SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_DOCKER_GPUS="NVIDIA L4" \
+        run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-no-gpu
+    assert_success
+    refute_session_flag "--gpus" "claude-sandbox-testuser"
+    refute_docker_ran 'nvidia-smi'
+    ps_argv_lacks '--sandbox-no-gpu'
+    # No driver shows here, and the daemon has none either: refused, not quiet.
+    : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-gpu
+    assert_failure
+    assert_output_contains '--sandbox-gpu: docker could not give this session a GPU'
+    refute_docker_ran 'run -it'
+    # The flag overrides the opposite environment setting.
+    : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_NO_GPU=1 FAKE_DOCKER_GPUS="NVIDIA L4" \
+        run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-gpu
+    assert_success
+    assert_session_flag "--gpus" "claude-sandbox-testuser"
+}
+
+@test "ps launcher: both GPU settings in the environment are refused" {
+    ps_install claude
+    : > "$FAKE_DOCKER_LOG"
+    SANDBOX_GPU=1 SANDBOX_NO_GPU=1 run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_failure
+    assert_output_contains 'pick one'
+    refute_docker_ran 'run -it'
+}
+
+@test "ps launcher: --sandbox-doctor reports the GPU" {
+    ps_install claude
+    SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_DOCKER_GPUS="NVIDIA GeForce RTX 4090" \
+        run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_success
+    assert_output_contains 'gpu                 NVIDIA GeForce RTX 4090 — passed through'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_success
+    assert_output_contains 'gpu                 none'
+}
+
 # --- --sandbox-ro (read-only host mounts) -----------------------------------
 # The mirror of the shell launcher's flag. This job runs under pwsh on Linux,
 # so the host paths are POSIX; the Windows-path translation is driven through

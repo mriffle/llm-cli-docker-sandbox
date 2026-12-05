@@ -47,6 +47,12 @@ common_setup() {
     unset FAKE_GIT_NAME FAKE_GIT_EMAIL FAKE_GIT_ORIGIN
     unset FAKE_GIT_CRED_USER FAKE_GIT_CRED_PASS
     unset FAKE_GH_TOKEN
+    # Pin the GPU gate too. The launcher probes the daemon only on a host that
+    # shows an NVIDIA driver, so unpinned, the suite would take a different
+    # path on a GPU workstation (this repository was written on one) than on
+    # a CI runner. Tests that want a GPU set these explicitly.
+    export SANDBOX_FAKE_NVIDIA_HOST=no
+    unset FAKE_DOCKER_GPUS FAKE_DOCKER_GPU_ERR SANDBOX_GPU SANDBOX_NO_GPU
 }
 
 common_teardown() {
@@ -187,6 +193,23 @@ assert_session_flag() {
     ' "$FAKE_DOCKER_ARGV" \
         || { printf -- '--- argv ---\n%s\n' "$(cat "$FAKE_DOCKER_ARGV")" >&2
              fail_with "expected every session docker run to pass $1 before $2"; }
+}
+
+# refute_session_flag FLAG IMAGE — no session `docker run -it` carries FLAG
+# before IMAGE, though there must be one. Probes (`docker run --rm ...`) may:
+# the GPU probe passes --gpus to ask, and a bare argv grep would see that.
+refute_session_flag() {
+    awk -v flag="$1" -v img="$2" '
+        /^--- invocation ---$/ { n = 0; main = 0; next }
+        { n++ }
+        n == 1 { first = $0 }
+        n == 2 && first == "run" && $0 == "-it" { main = 1 }
+        main && $0 == flag { bad = 1 }
+        main && $0 == img { runs++; main = 0 }
+        END { exit !(runs > 0 && !bad) }
+    ' "$FAKE_DOCKER_ARGV" \
+        || { printf -- '--- argv ---\n%s\n' "$(cat "$FAKE_DOCKER_ARGV")" >&2
+             fail_with "expected a session docker run, and none passing $1 before $2"; }
 }
 
 # container_env_has NAME=value — the last docker invocation (the session's own

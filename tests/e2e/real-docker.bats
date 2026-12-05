@@ -427,6 +427,73 @@ e2e_sock_gid() {
     assert_output_contains "written-on-the-host"
 }
 
+# --- GPU passthrough against the real daemon -------------------------------
+# The integration tests pin the launcher's argv. These check, where the daemon
+# really has an NVIDIA GPU, that what the launcher passes gives the agent CUDA
+# under the full hardening, as its own non-root user. Skipped everywhere else,
+# which includes every hosted CI runner.
+
+# The first GPU the daemon can pass through, or non-zero when it has none.
+e2e_gpu_name() {
+    local line
+    line=$(docker run --rm --gpus all "$CLAUDE_IMAGE" nvidia-smi -L 2>/dev/null | head -1)
+    case "$line" in 'GPU '[0-9]*': '*) ;; *) return 1 ;; esac
+    line=${line#*: }
+    printf '%s' "${line% (UUID*}"
+}
+
+# The driver API through ctypes: initialise, count devices, create a context
+# and allocate 64 MiB on device 0. nvidia-smi answering proves the device is
+# visible; this proves it can be computed on.
+E2E_CUDA_PY='
+import ctypes, sys
+try:
+    cuda = ctypes.CDLL("libcuda.so.1")
+except OSError as e:
+    print("no libcuda:", e); sys.exit(2)
+n = ctypes.c_int(); dev = ctypes.c_int(); ctx = ctypes.c_void_p(); ptr = ctypes.c_uint64()
+for step, rc in (("cuInit", lambda: cuda.cuInit(0)),
+                 ("cuDeviceGetCount", lambda: cuda.cuDeviceGetCount(ctypes.byref(n))),
+                 ("cuDeviceGet", lambda: cuda.cuDeviceGet(ctypes.byref(dev), 0)),
+                 ("cuCtxCreate", lambda: cuda.cuCtxCreate_v2(ctypes.byref(ctx), 0, dev)),
+                 ("cuMemAlloc", lambda: cuda.cuMemAlloc_v2(ctypes.byref(ptr), 64 << 20))):
+    r = rc()
+    if r != 0:
+        print(step, "failed:", r); sys.exit(1)
+print("cuda ok, devices:", n.value)
+'
+
+@test "e2e: a GPU passed through as the launcher does runs CUDA, hardening and all" {
+    e2e_gpu_name >/dev/null || skip "this daemon has no NVIDIA GPU to pass through"
+    run docker run --rm --init --gpus all --cap-drop=ALL --security-opt=no-new-privileges \
+        "$CLAUDE_IMAGE" python3 -c "$E2E_CUDA_PY"
+    assert_success
+    assert_output_contains "cuda ok, devices:"
+    # And as the agent, not root: the device nodes must be usable by the UID
+    # the image was built for.
+    run docker run --rm --gpus all --cap-drop=ALL --security-opt=no-new-privileges \
+        "$CLAUDE_IMAGE" id -u
+    assert_success
+    [ "$output" = "$(id -u)" ] || fail_with "the GPU check ran as UID $output, not the host's $(id -u)"
+}
+
+@test "e2e: without --gpus the same image has no CUDA at all" {
+    # The control for the test above: the image carries no driver of its own,
+    # so everything the agent gets comes from passing the GPU through.
+    e2e_gpu_name >/dev/null || skip "this daemon has no NVIDIA GPU to pass through"
+    run docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
+        "$CLAUDE_IMAGE" python3 -c "$E2E_CUDA_PY"
+    [ "$status" -ne 0 ] || fail_with "CUDA worked without --gpus; the passthrough test proves nothing"
+}
+
+@test "e2e: --sandbox-doctor names the GPU the daemon really has" {
+    local name
+    name=$(e2e_gpu_name) || skip "this daemon has no NVIDIA GPU to pass through"
+    run "$HOME/.local/bin/claude-sandbox" --sandbox-doctor
+    assert_success
+    assert_output_contains "gpu                 $name"
+}
+
 # --- --sandbox-ro against the real daemon ----------------------------------
 # The launcher's own argv is pinned by the integration tests; these check that
 # the mount docker actually makes behaves as promised.

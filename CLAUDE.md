@@ -182,6 +182,22 @@ runs under `pwsh` on the Linux runner.
   `installMethod` is `native` and `autoUpdatesProtectedForNative` is `true`:
   that combination only disables the legacy npm updater.
 
+- **Whether a GPU reaches the session is the daemon's answer, not the host's.**
+  Same lesson as the socket's group: the daemon may be Docker Desktop's VM, a
+  remote machine, or a local engine without the NVIDIA toolkit. `gpu_probe`
+  runs `nvidia-smi -L` under `--gpus all` *and the session's hardening*, and only
+  a listed GPU counts. The host check (`nvidia_on_host`) is a gate on whether
+  to spend that container start, never an answer. The suite pins it with
+  `SANDBOX_FAKE_NVIDIA_HOST=no` in `common_setup`, because a developer box with a
+  GPU would otherwise take a different path than CI. To assert that a session
+  did *not* get `--gpus`, use `refute_session_flag`: the probe itself carries
+  `--gpus`, so a bare `argv_lacks` fails for the wrong reason.
+- **In pwsh, `"$_"` of a native stderr line is not its text.** An empty stderr
+  line comes through `2>&1` as an ErrorRecord that stringifies to
+  `System.Management.Automation.RemoteException`. Docker prints one just before
+  its `Run 'docker run --help'` footer, so it passed for the failure's reason.
+  Use `$_.Exception.Message`.
+
 ## Docs
 
 `README.md` (installers, daily use), `MANUAL.md` (the hand-build reference),

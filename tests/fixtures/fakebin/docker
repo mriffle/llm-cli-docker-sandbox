@@ -19,6 +19,10 @@
 #                            (default unix:///var/run/docker.sock)
 #   FAKE_DOCKER_SOCK_GID     group of the docker socket as seen inside a
 #                            container (default 999; set empty to fail the probe)
+#   FAKE_DOCKER_GPUS         GPU names the daemon can pass through, separated
+#                            by ';' (default none: --gpus is refused the way a
+#                            daemon without the NVIDIA toolkit refuses it)
+#   FAKE_DOCKER_GPU_ERR      the refusal's text, when there are no GPUs
 set -u
 
 S="${FAKE_DOCKER_STATE:?FAKE_DOCKER_STATE must be set}"
@@ -210,6 +214,22 @@ run)
     done
 
     case "$rest" in
+        *nvidia-smi*)
+            # The GPU probe. nvidia-smi is not in the image: the toolkit
+            # injects it with the GPU, so without --gpus it is not found, and
+            # with --gpus on a daemon that has none the run itself is refused.
+            case "$rest" in
+                *"--gpus "*) ;;
+                *)  # shellcheck disable=SC2016  # docker's own wording, $PATH and all
+                    printf 'exec: "nvidia-smi": executable file not found in $PATH\n' >&2; exit 127 ;;
+            esac
+            if [ -z "${FAKE_DOCKER_GPUS:-}" ]; then
+                printf 'docker: %s\n\nRun '"'"'docker run --help'"'"' for more information\n' \
+                    "${FAKE_DOCKER_GPU_ERR:-Error response from daemon: could not select device driver \"\" with capabilities: [[gpu]]}" >&2
+                exit 125
+            fi
+            printf '%s\n' "$FAKE_DOCKER_GPUS" | tr ';' '\n' | awk '{ printf "GPU %d: %s (UUID: GPU-fake-%d)\n", NR - 1, $0, NR - 1 }'
+            exit 0 ;;
         *docker.sock*)
             # The socket-group probe: `stat -c %g` on the socket as the daemon
             # presents it once mounted. Must be matched before the generic

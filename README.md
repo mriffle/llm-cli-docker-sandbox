@@ -89,6 +89,7 @@ Everything else you pass is handed to the agent untouched. The launcher recognis
 | --- | --- |
 | `--sandbox-git` | also forward a git credential, so the agent can push — see [Git](#git) |
 | `--sandbox-docker` | also mount the host Docker socket, so the agent can use Docker — see [Docker](#docker-inside-the-sandbox) |
+| `--sandbox-gpu` / `--sandbox-no-gpu` | require an NVIDIA GPU / leave it out; by default one is passed through when available — see [GPUs](#gpus) |
 | `--sandbox-ro PATH` | also mount a host directory or file read-only; repeatable — see [Sharing read-only data](#sharing-read-only-data) |
 | `--sandbox-rw PATH` | also mount a host directory or file read-write; repeatable — see [Sharing writable directories](#sharing-writable-directories) |
 | `--sandbox-tmux` / `--sandbox-tmux-detached` | run inside a tmux session for this project |
@@ -183,6 +184,54 @@ silently empty. Run the sandbox from WSL2 instead, where it works normally.
 whether or not you pass the flag. The Docker CLI (plus `buildx` and `compose`)
 is in the image either way — without the socket it simply has no daemon to talk
 to, and says so.
+
+## GPUs
+
+**An NVIDIA GPU is passed through automatically** when there is one docker can
+hand over, so the agent can train, run inference, and check that CUDA code
+actually works. Nothing to turn on; the launch names what it found:
+
+```
+sandbox: GPU: NVIDIA GeForce RTX 4090 (--sandbox-no-gpu to leave it out)
+```
+
+What docker needs to do it:
+
+- **Linux:** the NVIDIA driver, and the [NVIDIA Container
+  Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+  configured for docker (`sudo nvidia-ctk runtime configure --runtime=docker`,
+  then restart the daemon).
+- **Windows (WSL2 or native):** a current NVIDIA driver in Windows, and Docker
+  Desktop on its WSL 2 backend. Nothing to install inside WSL.
+- **macOS:** no CUDA, so nothing happens and nothing is checked.
+
+**What the agent gets** is the driver (`libcuda`) and `nvidia-smi`, injected as
+the container starts — not a CUDA toolkit. That is what most work needs:
+PyTorch, JAX, TensorFlow and CuPy wheels bring their own CUDA runtime and need
+only the driver. If a project compiles CUDA itself (`nvcc`), install the toolkit
+the way you would any other per-project dependency. Every GPU the daemon has is
+passed through; to confine the agent to some, tell it to set
+`CUDA_VISIBLE_DEVICES` in your project's `CLAUDE.md` / `AGENTS.md`.
+
+**How it decides.** If the host shows an NVIDIA driver, the launcher asks the
+daemon by starting a throwaway container with `--gpus all`, under the same
+hardening as the session, and listing what arrives — about half a second, and
+the answer is the one the session will get. On a host with no driver it does
+not ask at all, so a launch on a laptop without one costs nothing. If the host
+has a driver but docker cannot pass it through (usually: no Container Toolkit),
+the launch says so, with docker's reason, and carries on without it.
+
+| | |
+| --- | --- |
+| `--sandbox-no-gpu`, or `SANDBOX_NO_GPU=1` | leave the GPU out, and skip the check |
+| `--sandbox-gpu`, or `SANDBOX_GPU=1` | ask the daemon even when this host shows no driver (a remote daemon), and refuse to start without a GPU rather than quietly running without one |
+
+`--sandbox-doctor` reports what a session would get, and why not when it would
+not.
+
+A GPU does not open the sandbox the way `--sandbox-docker` does: the agent gets
+a device, not a way to start containers or mount host paths. It is not nothing
+either — see [Security notes](#security-notes).
 
 ## Sharing read-only data
 
@@ -414,10 +463,11 @@ If something looks wrong, `claude-sandbox --sandbox-doctor` (or `codex-sandbox -
 ## Security notes
 
 - **The container is the entire boundary.** In bypass/yolo mode, a prompt-injected or misbehaving session can do anything *inside* it: modify the mounted project, read the agent credentials in its volume, and reach the open network. Only run against repositories you trust.
-- **Never mount host secrets** (`~/.ssh`, cloud credential files, `~/.gitconfig` with tokens) into the container. The launchers mount no host path but `$PWD` unless you ask: `--sandbox-ro` adds paths read-only, `--sandbox-rw` adds them writable, and `--sandbox-docker` adds the Docker socket. Read-only is not confidentiality — anything mounted can be read and, with open egress, exfiltrated — which is why both mount flags refuse your home directory and anything above it outright, and `--sandbox-rw` also refuses the dotfiles, `~/Library` and `~/AppData` your host runs code from. Git identity and, with `--sandbox-git`, a git credential are passed as *environment*, resolved on the host, for one session. The token is handed to docker through its environment too, never on its command line, so other users on a shared machine cannot read it with `ps`.
+- **Never mount host secrets** (`~/.ssh`, cloud credential files, `~/.gitconfig` with tokens) into the container. The launchers mount no host path but `$PWD` unless you ask: `--sandbox-ro` adds paths read-only, `--sandbox-rw` adds them writable, and `--sandbox-docker` adds the Docker socket. (A passed-through GPU adds the NVIDIA driver's own libraries and tools, read-only, and nothing of yours.) Read-only is not confidentiality — anything mounted can be read and, with open egress, exfiltrated — which is why both mount flags refuse your home directory and anything above it outright, and `--sandbox-rw` also refuses the dotfiles, `~/Library` and `~/AppData` your host runs code from. Git identity and, with `--sandbox-git`, a git credential are passed as *environment*, resolved on the host, for one session. The token is handed to docker through its environment too, never on its command line, so other users on a shared machine cannot read it with `ps`.
 - **A forwarded git credential is a real grant.** `--sandbox-git` is opt-in per launch for that reason. It is scoped to the origin remote's host, but within that host the token's own permissions apply, and an autonomous session that is prompt-injected can use it or exfiltrate it (egress is open — see below). Prefer a fine-grained, revocable token over one with broad `repo` scope, and leave the flag off when the agent has no reason to push. Identity alone (the default) carries no secret.
 - **Egress is unrestricted by default** in these launchers. For defense against exfiltration, adapt the default-deny firewall from Anthropic's [reference devcontainer](https://github.com/anthropics/claude-code/tree/main/.devcontainer) (`init-firewall.sh` + `NET_ADMIN`/`NET_RAW` caps) — and be prepared to maintain a domain allowlist for package registries your projects use.
 - **The Docker socket is a conscious opt-in, and it ends the sandbox.** By default no socket is mounted and no privileged flags are passed; the Docker CLI that ships in the image has no daemon to reach. `--sandbox-docker` changes that for one session, and with it an autonomous agent can start a sibling container that mounts any host path — that is a sandbox escape by design, not a bug in it. It escalates nothing you did not already hold (docker access without `sudo` is root-equivalent on a rootful daemon), but it delegates that to a session that can be prompt-injected. Use [rootless Docker](https://docs.docker.com/engine/security/rootless/) if you use the flag routinely, and see [Docker inside the sandbox](#docker-inside-the-sandbox). Mounting the socket `:ro` is not a mitigation — it restricts the mount, not the API.
+- **A GPU is passed through by default, and it is a smaller grant than it looks, but not none.** When docker can supply an NVIDIA GPU, the session gets it (see [GPUs](#gpus)). The NVIDIA toolkit adds the device nodes and bind-mounts the driver's libraries read-only; the hardening stays on, and the agent runs as your UID, so it gains a device and no way out of the container. What does change: the agent can reach the NVIDIA kernel driver, a large surface whose bugs are fixed in driver updates, so keep the driver current. It can also use GPU time and memory that other work on the machine wanted, which matters on a shared server. `SANDBOX_NO_GPU=1` turns it off for good.
 - **Non-root inside the container** (`agent` user) is required by Claude Code's bypass flag and is good hygiene for both agents regardless.
 - **About `curl … | bash`.** It's the same delivery Claude Code itself uses, and it deserves the same scrutiny as any other. The scripts are plain, readable, and at a stable URL, so you can look first:
 

@@ -2,7 +2,7 @@
 #
 #  THIS FILE IS GENERATED — do not edit it directly.
 #  Source: src/, assembled by tools/build.sh. Edit there and rebuild.
-#  Version 1.5.2
+#  Version 1.6.0
 #
 #
 # Claude Code sandbox installer.
@@ -13,7 +13,7 @@
 # image, and the named volumes that hold your login. Re-run it to upgrade.
 set -euo pipefail
 
-INSTALLER_VERSION="1.5.2"
+INSTALLER_VERSION="1.6.0"
 RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
 REPO_URL="https://github.com/mriffle/llm-cli-docker-sandbox"
 
@@ -1072,7 +1072,7 @@ cat <<'__SANDBOX_ASSET_EOF__'
 # Anything else a project needs gets installed into that project's own
 # directory (./.jdk, ./.bin, etc.) — resist adding it here.
 #
-# Managed by the agent-sandbox installer (v1.5.2). Re-running the
+# Managed by the agent-sandbox installer (v1.6.0). Re-running the
 # installer rewrites this file; local edits are backed up first, but the
 # supported way to customise is to keep your own copy elsewhere and build
 # with --src-dir.
@@ -1202,7 +1202,7 @@ cat <<'__SANDBOX_ASSET_EOF__'
 #!/usr/bin/env bash
 # claude-sandbox — run Claude Code sandboxed in the current directory.
 #
-# Installed by the agent-sandbox installer (v1.5.2):
+# Installed by the agent-sandbox installer (v1.6.0):
 #   curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.sh | bash
 # Edits here are backed up, not preserved, when you upgrade.
 #
@@ -1218,7 +1218,7 @@ IMAGE_BASENAME=claude-sandbox
 LAUNCHER_NAME=claude-sandbox
 
 # --- shared launcher machinery (generated; see https://github.com/mriffle/llm-cli-docker-sandbox) ----------------
-SANDBOX_VERSION="1.5.2"
+SANDBOX_VERSION="1.6.0"
 RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
 REPO_URL="https://github.com/mriffle/llm-cli-docker-sandbox"
 
@@ -1582,6 +1582,95 @@ docker_sock_args() {
     fi
 }
 
+# --- GPU -------------------------------------------------------------------
+# An NVIDIA GPU is passed through by default whenever docker can hand one
+# over. `--gpus all` has the NVIDIA Container Toolkit (or Docker Desktop's
+# equivalent under WSL2) inject the device nodes, libcuda and nvidia-smi as the
+# container starts. The image carries no CUDA of its own and needs none:
+# PyTorch, JAX and the rest ship their CUDA runtime in their wheels and need
+# only the driver's libcuda, which is what gets injected. It works under
+# --cap-drop=ALL and no-new-privileges, as the non-root agent user; the toolkit
+# does its work in a hook on the host, before the container's process exists.
+#
+# Unlike the docker socket this keeps the boundary: the agent gains a device,
+# not a way out. What it does widen is the kernel surface the session can
+# reach (the NVIDIA driver's), and the agent can take GPU time and memory that
+# other work on the host wanted. Hence on by default, named at every launch,
+# and --sandbox-no-gpu / SANDBOX_NO_GPU=1 to leave it out.
+#
+# Whether it works is asked of the daemon, never inferred from the host, for
+# the reason the socket's group is: the daemon may be Docker Desktop's VM, a
+# remote machine, or a local engine without the toolkit, and only it knows.
+# The host is consulted for one thing only: whether asking is worth a container
+# start. Without that gate every launch on every machine would pay for a probe
+# that cannot succeed. --sandbox-gpu skips the gate (for a remote daemon with a
+# GPU the client host shows no sign of) and makes a missing GPU fatal rather
+# than quiet.
+GPU_ARGS=()
+GPU_NAMES=''        # set by gpu_probe: "NVIDIA GeForce RTX 4090, ..."
+GPU_PROBE_ERR=''    # set by gpu_probe: docker's own complaint when it fails
+
+# A sign of an NVIDIA driver on this host: Linux's control node, WSL2's
+# passthrough of the Windows driver, or the driver's own tool. The suite pins
+# SANDBOX_FAKE_NVIDIA_HOST, or it would depend on the machine running it.
+nvidia_on_host() {
+    case "${SANDBOX_FAKE_NVIDIA_HOST:-}" in
+        yes) return 0 ;;
+        no)  return 1 ;;
+    esac
+    [ -e /dev/nvidiactl ] || [ -e /usr/lib/wsl/lib/libcuda.so.1 ] || have nvidia-smi
+}
+
+# Ask the daemon for every GPU, under the session's own hardening so that the
+# answer is the one the session would get, and list what reached the
+# container. nvidia-smi is not in the image: the toolkit injects it alongside
+# libcuda, so its presence is part of the answer.
+gpu_probe() {
+    local out line name
+    GPU_NAMES=''; GPU_PROBE_ERR=''
+    out=$(docker run --rm --gpus all --cap-drop=ALL --security-opt=no-new-privileges \
+        "$IMAGE" nvidia-smi -L 2>&1)
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            # "GPU 0: NVIDIA GeForce RTX 4090 (UUID: GPU-...)"
+            'GPU '[0-9]*': '*)
+                name=${line#*: }
+                name=${name% (UUID*}
+                GPU_NAMES="${GPU_NAMES:+$GPU_NAMES, }$name" ;;
+        esac
+    done <<EOF
+$out
+EOF
+    [ -z "$GPU_NAMES" ] || return 0
+    # The last line that says something. Docker ends a refusal with a "Run
+    # 'docker run --help'" footer; before that comes the reason, and when the
+    # toolkit's hook fails, its own error is the line that names the problem.
+    GPU_PROBE_ERR=$(printf '%s\n' "$out" | grep -v -e '^[[:space:]]*$' -e "^Run 'docker run --help'" | tail -1)
+    return 1
+}
+
+gpu_args() {
+    GPU_ARGS=()
+    [ -z "${SANDBOX_NO_GPU:-}" ] || return 0
+    if [ -z "${SANDBOX_GPU:-}" ]; then
+        nvidia_on_host || return 0
+    fi
+    if gpu_probe; then
+        lwarn "GPU: $GPU_NAMES (--sandbox-no-gpu to leave it out)"
+        GPU_ARGS=(--gpus all)
+    elif [ -n "${SANDBOX_GPU:-}" ]; then
+        lwarn "--sandbox-gpu: docker could not give this session a GPU:"
+        lwarn "  ${GPU_PROBE_ERR:-no GPU was visible inside the container}"
+        ldie "  is the NVIDIA Container Toolkit installed, and docker configured to use it?"
+    else
+        # Every launch, like the socket warning: a GPU that silently is not
+        # there is a slow, confusing afternoon for whoever expected it.
+        lwarn "an NVIDIA driver is on this host, but docker could not pass a GPU through:"
+        lwarn "  ${GPU_PROBE_ERR:-no GPU was visible inside the container}"
+        lwarn "  install the NVIDIA Container Toolkit to use it, or SANDBOX_NO_GPU=1 to stop checking"
+    fi
+}
+
 # --- extra host mounts -----------------------------------------------------
 # --sandbox-ro PATH bind-mounts a host directory or file into the session
 # read-only, and --sandbox-rw PATH read-write, at the same path it has on the
@@ -1745,6 +1834,7 @@ run_container() {
     dst=$(container_workdir)
     git_env_args
     docker_sock_args
+    gpu_args
     # The ${a[@]+"${a[@]}"} form, not a bare "${a[@]}": expanding an *empty*
     # array under `set -u` is fatal on bash 3.2, which is still macOS /bin/bash.
     #
@@ -1761,6 +1851,7 @@ run_container() {
         ${HOST_MOUNT_ARGS[@]+"${HOST_MOUNT_ARGS[@]}"} \
         ${GIT_ENV_ARGS[@]+"${GIT_ENV_ARGS[@]}"} \
         ${DOCKER_ARGS[@]+"${DOCKER_ARGS[@]}"} \
+        ${GPU_ARGS[@]+"${GPU_ARGS[@]}"} \
         --cap-drop=ALL \
         --security-opt=no-new-privileges \
         "$IMAGE" "$AGENT_BIN" "$@"
@@ -1799,7 +1890,7 @@ tmux_launch() {
         return $?
     fi
 
-    local session self cmd
+    local session self cmd gpu_env
     session=$(tmux_session_for_pwd)
 
     if tmux has-session -t "=$session" 2>/dev/null; then
@@ -1818,8 +1909,15 @@ tmux_launch() {
     # are re-emitted here so the session's own launch sees them again.
     cmd=$(printf '%q ' "$self" ${HOST_MOUNT_FLAGS[@]+"${HOST_MOUNT_FLAGS[@]}"} "$@")
     # --sandbox-git and --sandbox-docker were consumed too; being booleans,
-    # they travel as environment instead.
-    cmd="SANDBOX_IN_TMUX=1 ${SANDBOX_GIT:+SANDBOX_GIT=1 }${SANDBOX_DOCKER:+SANDBOX_DOCKER=1 }$cmd; ec=\$?; if [ \$ec -ne 0 ]; then printf 'exited with status %s — press Enter to close\\n' \"\$ec\"; read -r _; fi"
+    # they travel as environment instead. The GPU pair is spelled out in full,
+    # the other one emptied: a tmux server started earlier keeps the
+    # environment it started with, and would otherwise hand a pane the
+    # SANDBOX_NO_GPU=1 that --sandbox-gpu just overrode here.
+    gpu_env=''
+    if [ -n "${SANDBOX_GPU:-}" ]; then gpu_env='SANDBOX_GPU=1 SANDBOX_NO_GPU= '
+    elif [ -n "${SANDBOX_NO_GPU:-}" ]; then gpu_env='SANDBOX_NO_GPU=1 SANDBOX_GPU= '
+    fi
+    cmd="SANDBOX_IN_TMUX=1 ${SANDBOX_GIT:+SANDBOX_GIT=1 }${SANDBOX_DOCKER:+SANDBOX_DOCKER=1 }$gpu_env$cmd; ec=\$?; if [ \$ec -ne 0 ]; then printf 'exited with status %s — press Enter to close\\n' \"\$ec\"; read -r _; fi"
 
     tmux new-session -d -s "$session" -c "$PWD" "$cmd" \
         || ldie "could not create the tmux session $session"
@@ -1909,6 +2007,28 @@ doctor() {
         fi
     fi
 
+    # Whether a session would get a GPU, and why not. Probed whatever the host
+    # gate says: doctor is for finding out, and a daemon elsewhere can have a
+    # GPU this host shows no sign of.
+    if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+        if gpu_probe; then
+            if [ -n "${SANDBOX_NO_GPU:-}" ]; then
+                printf '  gpu                 %s — left out, SANDBOX_NO_GPU is set\n' "$GPU_NAMES"
+            elif nvidia_on_host || [ -n "${SANDBOX_GPU:-}" ]; then
+                printf '  gpu                 %s — passed through\n' "$GPU_NAMES"
+            else
+                printf '  gpu                 %s — the daemon has it but this host shows no\n' "$GPU_NAMES"
+                printf '                      NVIDIA driver, so pass it with --sandbox-gpu\n'
+            fi
+        elif nvidia_on_host; then
+            printf '  gpu                 an NVIDIA driver is on this host, but docker cannot pass it\n'
+            printf '                      through (%s) — install the NVIDIA Container Toolkit\n' \
+                "${GPU_PROBE_ERR:-no GPU was visible inside the container}"
+        else
+            printf '  gpu                 none\n'
+        fi
+    fi
+
     for vol in "${VOLUMES[@]}"; do
         if docker volume inspect "$vol" >/dev/null 2>&1; then
             owner=$(docker run --rm --user 0:0 -v "$vol:/v" "$IMAGE" \
@@ -1992,6 +2112,8 @@ which are only recognised in first position:
 
   --sandbox-git [args...]            also forward a git credential (see below)
   --sandbox-docker [args...]         also mount the host Docker socket (see below)
+  --sandbox-gpu [args...]            require an NVIDIA GPU; refuse to start without one
+  --sandbox-no-gpu [args...]         leave the GPU out, even when there is one
   --sandbox-ro PATH [args...]        also mount PATH read-only, repeatable (see below)
   --sandbox-rw PATH [args...]        also mount PATH read-write, repeatable (see below)
   --sandbox-tmux [args...]           run inside a tmux session for this project
@@ -2013,6 +2135,15 @@ session. It grants nothing you did not already have — talking to the daemon is
 root-equivalent on a rootful one — but it hands that to an autonomous agent.
 Bind mounts of the project work because the project keeps its host path; a path
 that only exists inside the container silently mounts as an empty directory.
+
+An NVIDIA GPU is passed through automatically when this host has the driver
+and docker can hand the GPU over (the NVIDIA Container Toolkit on Linux,
+Docker Desktop under WSL2); the launch names it. The agent gets the driver and
+nvidia-smi, not a CUDA toolkit: PyTorch and the like bring their own. It keeps
+the sandbox's boundary, but widens the kernel surface the agent reaches and
+lets it use GPU time and memory. --sandbox-no-gpu leaves it out. --sandbox-gpu
+asks the daemon even when this host shows no driver (a remote daemon), and
+refuses to start without a GPU rather than carrying on quietly.
 
 --sandbox-ro PATH (or --sandbox-ro=PATH) mounts a host directory or file into
 the session read-only, at the same path it has on the host. Repeat it for more.
@@ -2042,6 +2173,8 @@ Environment:
   SANDBOX_NO_GIT=1            pass no git identity or credential at all
   SANDBOX_GIT=1               same as --sandbox-git
   SANDBOX_DOCKER=1            same as --sandbox-docker
+  SANDBOX_GPU=1               same as --sandbox-gpu
+  SANDBOX_NO_GPU=1            same as --sandbox-no-gpu
   SANDBOX_WORKDIR=/workspace  mount the project at this fixed path instead
                               (its agent state is then shared with every
                               other project run the same way)
@@ -2058,6 +2191,10 @@ launcher_main() {
         case "$1" in
             --sandbox-git)    SANDBOX_GIT=1; shift ;;
             --sandbox-docker) SANDBOX_DOCKER=1; shift ;;
+            # Each GPU flag clears the other, so a flag on the command line
+            # overrides the opposite setting exported in the environment.
+            --sandbox-gpu)    SANDBOX_GPU=1; SANDBOX_NO_GPU=''; shift ;;
+            --sandbox-no-gpu) SANDBOX_NO_GPU=1; SANDBOX_GPU=''; shift ;;
             --sandbox-ro)     [ $# -ge 2 ] || ldie "--sandbox-ro needs a path"
                               RO_PATHS+=("$2"); shift 2 ;;
             --sandbox-ro=*)   RO_PATHS+=("${1#*=}"); shift ;;
@@ -2067,6 +2204,10 @@ launcher_main() {
             *) break ;;
         esac
     done
+    # Only the environment can set both; neither reading is safe to guess.
+    if [ -n "${SANDBOX_GPU:-}" ] && [ -n "${SANDBOX_NO_GPU:-}" ]; then
+        ldie "SANDBOX_GPU and SANDBOX_NO_GPU are both set; pick one"
+    fi
     case "${1:-}" in
         --sandbox-help)           launcher_usage; exit 0 ;;
         --sandbox-version)        printf '%s\n' "$SANDBOX_VERSION"; exit 0 ;;

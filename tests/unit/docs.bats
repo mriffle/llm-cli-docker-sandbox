@@ -210,3 +210,16 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
             || fail_with "install/$f never mentions --sandbox-rw"
     done
 }
+
+@test "the GPU flags the README documents exist in both launchers" {
+    # The generic flag check above reads only the shell launcher. GPU
+    # passthrough is on the native Windows route too, so hold that one to the
+    # README as well.
+    local flag
+    for flag in --sandbox-gpu --sandbox-no-gpu; do
+        assert_file_contains "$REPO_ROOT/README.md" "$flag"
+        grep -qF -- "'$flag'" "$REPO_ROOT/install/claude.ps1" \
+            || fail_with "README documents $flag but the PowerShell launcher does not handle it"
+    done
+    assert_file_contains "$REPO_ROOT/README.md" 'SANDBOX_NO_GPU=1'
+}
