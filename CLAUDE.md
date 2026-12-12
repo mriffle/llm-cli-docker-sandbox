@@ -26,6 +26,12 @@ shared library and embeds assets with two comment directives:
 
 `@@VERSION@@`, `@@RAW_BASE@@` and `@@REPO_URL@@` are substituted everywhere.
 
+An embedded asset cannot itself `@embed` (the heredoc delimiters would nest),
+but `@include` works anywhere, including between the lines of a heredoc. That
+is how the launchers carry `src/assets/seccomp-nested.json`. That file is
+generated too: `tools/gen-seccomp.sh` derives it from Docker's default profile
+at a pinned moby tag. Re-run it when bumping the tag; never edit the JSON.
+
 ## Hard constraints
 
 These are not style preferences. Each one has already broken the build.
@@ -192,6 +198,33 @@ runs under `pwsh` on the Linux runner.
   GPU would otherwise take a different path than CI. To assert that a session
   did *not* get `--gpus`, use `refute_session_flag`: the probe itself carries
   `--gpus`, so a bare `argv_lacks` fails for the wrong reason.
+- **Nested containers need three things, and which ones is the daemon's
+  answer.** `--sandbox-apptainer` exists because unprivileged Apptainer needs a
+  user namespace and mounts inside it, and a hardened container is denied
+  those by seccomp, by a missing `/dev/fuse`, and on AppArmor hosts by the
+  profile.
+  Do not reach for `seccomp=unconfined` or `apparmor=unconfined` as the fix:
+  the first opens every other call Docker blocks, and the second does not even
+  work on Ubuntu 23.10 and later, where an unconfined process gets no
+  capabilities in a user namespace it creates. That host needs a named profile
+  with `userns,`, loaded by root, so the launcher prints the commands and never
+  runs `sudo`. Whether a daemon enforces AppArmor comes from `docker info`, and
+  whether a profile is loaded from `nest_probe`, which starts a container
+  under it: the kernel's profile list is root-only and answers for the wrong
+  host. The probe's command is `unshare -Urm true` because the image has no
+  `mount` binary, and `unshare -m` remounts `/` itself. The integration tier
+  stages every AppArmor case through the fake `docker`
+  (`FAKE_DOCKER_APPARMOR*`, `FAKE_DOCKER_USERNS_RESTRICTED`), which encodes how
+  those hosts are understood to behave. The one real check is the `e2e` CI job:
+  its runner is Ubuntu 24.04, it loads the profile exactly as the README says
+  to, and `SANDBOX_E2E_REQUIRE_APPTAINER=1` turns "this daemon cannot nest"
+  from a skip into a failure. A WSL2 or Docker Desktop box has no AppArmor, so
+  a green local run says nothing about that path.
+- **Apptainer under `no-new-privileges` must not find subuid ranges.** With
+  an `/etc/subuid` entry for the user it maps IDs through the setuid
+  `newuidmap`, which cannot gain privilege, and `apptainer build` and
+  `--fakeroot` fail with a `newgidmap` error. The image's Apptainer step empties
+  both files, so it maps the agent to root in the namespace directly.
 - **In pwsh, `"$_"` of a native stderr line is not its text.** An empty stderr
   line comes through `2>&1` as an ErrorRecord that stringifies to
   `System.Management.Automation.RemoteException`. Docker prints one just before

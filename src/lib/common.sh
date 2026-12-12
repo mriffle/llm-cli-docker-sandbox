@@ -405,6 +405,7 @@ image=$IMAGE
 image_uid=$(host_uid)
 rc_file=${RC_FILE_EDITED:-}
 extra_sha=${EXTRA_SHA:-}
+apptainer=${WITH_APPTAINER:-}
 EOF
 }
 
@@ -566,6 +567,9 @@ ${C_BOLD}Options${C_RESET}
   --prefix DIR     Directory for the launcher script (default: \$HOME/.local/bin)
   --src-dir DIR    Directory for the Dockerfile (default: $SRC_DIR_DEFAULT)
   --no-build       Install files but skip the docker build
+  --with-apptainer     Put Apptainer in the image, for --sandbox-apptainer
+                       (about 200 MB; remembered on later runs)
+  --without-apptainer  Take it back out
   --no-path-edit   Never touch your shell rc file
   --yes            Assume yes for confirmations (non-interactive use)
   --quiet          Only warnings and errors
@@ -591,6 +595,8 @@ parse_args() {
             --yes|-y)       ASSUME_YES=1 ;;
             --quiet|-q)     QUIET=1 ;;
             --allow-root)   ALLOW_ROOT=1 ;;
+            --with-apptainer)    WITH_APPTAINER=1 ;;
+            --without-apptainer) WITH_APPTAINER=0 ;;
             --version|-V)   MODE=version ;;
             --help|-h)      MODE=help ;;
             --prefix)       shift; [ $# -gt 0 ] || die "--prefix needs a directory"; BIN_DIR=$1 ;;
@@ -689,12 +695,28 @@ BUILD_EXTRA_ARGS=()
 LABEL_SHA='sandbox.dockerfile_sha'
 LABEL_UID='sandbox.agent_uid'
 LABEL_VER='sandbox.installer_version'
+LABEL_APPTAINER='sandbox.apptainer'
+
+# Apptainer is an opt-in part of the image (--with-apptainer). Re-running the
+# installer is the upgrade path and is normally done with no flags at all, so
+# the choice has to outlive the run that made it: a flag wins, and without one
+# the manifest's record of the last install does. Leaves WITH_APPTAINER as 1
+# or empty.
+resolve_apptainer() {
+    case "${WITH_APPTAINER-}" in
+        1) ;;
+        0) WITH_APPTAINER='' ;;
+        *) WITH_APPTAINER=$(manifest_get_or apptainer '') ;;
+    esac
+    [ "$WITH_APPTAINER" = 1 ] || WITH_APPTAINER=''
+}
 
 image_is_current() {
     local want_sha=$1
     image_exists "$IMAGE" || return 1
     [ "$(image_label "$IMAGE" "$LABEL_SHA")" = "$want_sha" ] || return 1
     [ "$(image_label "$IMAGE" "$LABEL_UID")" = "$(host_uid)" ] || return 1
+    [ "$(image_label "$IMAGE" "$LABEL_APPTAINER")" = "${WITH_APPTAINER:-}" ] || return 1
     return 0
 }
 
@@ -718,6 +740,10 @@ build_image() {
         reason="rebuilding $IMAGE: ${FORCE_BUILD_REASON:-the pinned agent version changed}"
     elif [ "$(image_label "$IMAGE" "$LABEL_UID")" != "$(host_uid)" ]; then
         reason="rebuilding $IMAGE: its agent UID ($(image_label "$IMAGE" "$LABEL_UID")) does not match yours ($(host_uid))"
+    elif [ -n "${WITH_APPTAINER:-}" ] && [ -z "$(image_label "$IMAGE" "$LABEL_APPTAINER")" ]; then
+        reason="rebuilding $IMAGE: adding Apptainer"
+    elif [ -z "${WITH_APPTAINER:-}" ] && [ -n "$(image_label "$IMAGE" "$LABEL_APPTAINER")" ]; then
+        reason="rebuilding $IMAGE: removing Apptainer"
     elif [ "$(image_label "$IMAGE" "$LABEL_SHA")" != "$want_sha" ]; then
         reason="rebuilding $IMAGE: the Dockerfile changed"
     else
@@ -734,6 +760,9 @@ build_image() {
         --label "$LABEL_UID=$(host_uid)"
         --label "$LABEL_VER=$INSTALLER_VERSION"
     )
+    if [ -n "${WITH_APPTAINER:-}" ]; then
+        args+=(--build-arg "WITH_APPTAINER=1" --label "$LABEL_APPTAINER=1")
+    fi
     # Agent hooks (Codex pins its npm version) append here.
     if [ "${#BUILD_EXTRA_ARGS[@]}" -gt 0 ]; then args+=("${BUILD_EXTRA_ARGS[@]}"); fi
     args+=(-t "$IMAGE" "$SRC_DIR")
@@ -906,6 +935,11 @@ do_check() {
             printf '  image               %sneeds rebuild%s (%s)\n' "$C_YELLOW" "$C_RESET" "$IMAGE"; rc=1
         fi
         printf '  image agent UID     %s (you are %s)\n' "$(image_label "$IMAGE" "$LABEL_UID")" "$(host_uid)"
+        if [ -n "$(image_label "$IMAGE" "$LABEL_APPTAINER")" ]; then
+            printf '  Apptainer           in the image\n'
+        else
+            printf '  Apptainer           not in the image (--with-apptainer adds it)\n'
+        fi
     else
         printf '  image               %smissing%s (%s)\n' "$C_RED" "$C_RESET" "$IMAGE"; rc=1
     fi
@@ -1004,6 +1038,7 @@ main() {
     : "${SRC_DIR:=$SRC_DIR_DEFAULT}"
     parse_args "$@"
     IMAGE="$IMAGE_BASENAME-$(sandbox_user)"
+    resolve_apptainer
     case "$MODE" in
         help)      usage ;;
         version)   printf '%s\n' "$INSTALLER_VERSION" ;;

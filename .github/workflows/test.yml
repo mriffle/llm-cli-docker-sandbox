@@ -63,7 +63,24 @@ jobs:
         run: docker info | head -20
       - name: Vendor bats
         run: tools/fetch-tools.sh
+      # This runner is Ubuntu 24.04, whose AppArmor keeps a container from
+      # using user namespaces until a profile allows it. These are the README's
+      # own commands, so the job tests what a user on that host is told to do.
+      - name: Load the AppArmor profile --sandbox-apptainer needs on Ubuntu
+        run: |
+          sudo tee /etc/apparmor.d/sandbox-userns >/dev/null <<'EOF'
+          abi <abi/4.0>,
+          include <tunables/global>
+
+          profile sandbox-userns flags=(unconfined) {
+            userns,
+          }
+          EOF
+          sudo apparmor_parser -r /etc/apparmor.d/sandbox-userns
       - name: End-to-end against real docker
+        env:
+          # A daemon that cannot nest containers is a failure here, not a skip.
+          SANDBOX_E2E_REQUIRE_APPTAINER: "1"
         run: tools/test.sh e2e
 
   # windows-latest can only run Windows containers, so the PowerShell suite's

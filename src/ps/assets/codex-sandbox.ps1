@@ -59,11 +59,18 @@ function Invoke-PreRun {
 
     Write-Note "Codex $latest available (have: $(if ($current) { $current } else { 'none' })); rebuilding — this can take a minute..."
     $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $src 'Dockerfile')).Hash.ToLower()
+    # An image the installer built with -WithApptainer keeps its Apptainer
+    # through this rebuild; the label is the record of that choice.
+    $apptainerArgs = @()
+    if (Test-ImageHasApptainer) {
+        $apptainerArgs = @('--build-arg', 'WITH_APPTAINER=1', '--label', 'sandbox.apptainer=1')
+    }
     & docker build -q `
         --build-arg "CODEX_VERSION=$latest" `
         --label "codex_version=$latest" `
         --label "sandbox.dockerfile_sha=$sha" `
         --label "sandbox.installer_version=$SandboxVersion" `
+        @apptainerArgs `
         -t $Image $src | Out-Null
     if ($LASTEXITCODE -eq 0) { Write-Note "now on Codex $latest" }
     else { Write-Note "rebuild failed; running the existing image" }

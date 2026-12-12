@@ -51,6 +51,21 @@ RUN set -eux; \
     else \
         useradd -m -s /bin/bash -u "${UID}" -g "${GID}" agent; \
     fi
+
+# Apptainer, for --sandbox-apptainer, when the installer is run with
+# --with-apptainer; see the Claude Dockerfile note, including why the agent's
+# subuid and subgid ranges are removed.
+ARG WITH_APPTAINER=
+ARG APPTAINER_VERSION=1.6.0
+RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
+        arch="$(dpkg --print-architecture)"; \
+        curl -fsSL --retry 3 --retry-connrefused -o /tmp/apptainer.deb \
+            "https://github.com/apptainer/apptainer/releases/download/v${APPTAINER_VERSION}/apptainer_${APPTAINER_VERSION}_${arch}.deb"; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends /tmp/apptainer.deb; \
+        rm -rf /tmp/apptainer.deb /var/lib/apt/lists/*; \
+        : > /etc/subuid; : > /etc/subgid; \
+    fi
 USER agent
 # Only the default, for a container run by hand. The launchers override it with
 # `docker run -w`, mounting the project at the same path it has on the host so

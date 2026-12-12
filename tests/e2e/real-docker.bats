@@ -573,6 +573,116 @@ print("cuda ok, devices:", n.value)
     assert_output_contains "read-only mount     $data -> $data"
 }
 
+# --- Apptainer against the real daemon -------------------------------------
+# The launcher's argv is pinned by the integration tests. These check what the
+# options buy: Apptainer really runs, under the session's hardening, and
+# nothing more than was meant is opened. The options come from the launcher's
+# own probe (through --sandbox-doctor), so on a host with AppArmor they include
+# whichever profile it settled on.
+
+E2E_NEST_OPTS=()
+e2e_nest_opts() {
+    local out seccomp profile
+    E2E_NEST_OPTS=()
+    out=$("$HOME/.local/bin/claude-sandbox" --sandbox-doctor 2>&1) || return 1
+    case "$out" in *"nested containers   ok"*) ;; *) return 1 ;; esac
+    seccomp="${XDG_CACHE_HOME:-$HOME/.cache}/agent-sandbox/seccomp-nested-$(tr -d ' \n' < "$REPO_ROOT/VERSION").json"
+    [ -f "$seccomp" ] || return 1
+    E2E_NEST_OPTS=("--security-opt=seccomp=$seccomp" --device=/dev/fuse)
+    case "$out" in
+        *"(AppArmor: unconfined)"*)
+            E2E_NEST_OPTS+=(--security-opt=apparmor=unconfined) ;;
+        *"(AppArmor profile "*)
+            profile=${out#*"(AppArmor profile "}
+            E2E_NEST_OPTS+=("--security-opt=apparmor=${profile%%")"*}") ;;
+    esac
+}
+
+# Skip on a daemon that cannot nest containers (an Ubuntu host without the
+# profile, say), unless the run insists — as CI does, having loaded it.
+e2e_need_nesting() {
+    e2e_nest_opts && return 0
+    if [ -n "${SANDBOX_E2E_REQUIRE_APPTAINER:-}" ]; then
+        "$HOME/.local/bin/claude-sandbox" --sandbox-doctor >&2 || true
+        fail_with "SANDBOX_E2E_REQUIRE_APPTAINER is set, but this daemon cannot nest containers"
+        return 1
+    fi
+    skip "this daemon cannot nest containers (claude-sandbox --sandbox-doctor says why)"
+}
+
+@test "e2e: --with-apptainer rebuilds the image with Apptainer in it" {
+    run bash "$REPO_ROOT/install/claude.sh" --no-path-edit --with-apptainer
+    assert_success
+    assert_output_contains "adding Apptainer"
+    run docker image inspect -f '{{index .Config.Labels "sandbox.apptainer"}}' "$CLAUDE_IMAGE"
+    [ "$output" = 1 ] || fail_with "the image is not labelled as carrying Apptainer"
+    run docker run --rm "$CLAUDE_IMAGE" apptainer --version
+    assert_success
+    assert_output_contains "apptainer version"
+    # With subuid ranges Apptainer would go through the setuid newuidmap, which
+    # no-new-privileges stops, and builds would fail.
+    run docker run --rm "$CLAUDE_IMAGE" sh -c 'test ! -s /etc/subuid && test ! -s /etc/subgid'
+    assert_success
+    # And it is remembered: a plain re-run rebuilds nothing and keeps it.
+    run bash "$REPO_ROOT/install/claude.sh" --no-path-edit
+    assert_success
+    assert_output_contains "is up to date"
+}
+
+@test "e2e: in a stock session a nested user namespace is refused" {
+    # The control for the tests below: without the flag's options the hardened
+    # container cannot do what Apptainer needs, so they are what makes it work.
+    run docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
+        "$CLAUDE_IMAGE" unshare -Urm true
+    [ "$status" -ne 0 ] || fail_with "a user namespace worked in a stock session; the tests below prove nothing"
+}
+
+@test "e2e: --sandbox-apptainer's options allow nesting and leave the rest of the hardening on" {
+    e2e_need_nesting
+    run docker run --rm "${E2E_NEST_OPTS[@]}" --cap-drop=ALL --security-opt=no-new-privileges \
+        "$CLAUDE_IMAGE" unshare -Urm true
+    assert_success
+    # Still filtered (mode 2), not unconfined; still no capabilities; still
+    # the host's UID.
+    run docker run --rm "${E2E_NEST_OPTS[@]}" --cap-drop=ALL --security-opt=no-new-privileges \
+        "$CLAUDE_IMAGE" sh -c 'grep -E "^(Seccomp|CapEff|NoNewPrivs):" /proc/self/status; id -u'
+    assert_success
+    printf '%s\n' "$output" | grep -qE '^Seccomp:[[:space:]]+2$' || fail_with "seccomp is not filtering"
+    printf '%s\n' "$output" | grep -qE '^CapEff:[[:space:]]+0+$' || fail_with "the session holds capabilities"
+    printf '%s\n' "$output" | grep -qE '^NoNewPrivs:[[:space:]]+1$' || fail_with "no-new-privileges is off"
+    printf '%s\n' "$output" | grep -qx "$(id -u)" || fail_with "the session is not the host's UID"
+}
+
+@test "e2e: Apptainer pulls, runs and builds an image inside the hardened session" {
+    e2e_need_nesting
+    run docker run --rm --init "${E2E_NEST_OPTS[@]}" --cap-drop=ALL --security-opt=no-new-privileges \
+        -w /tmp "$CLAUDE_IMAGE" sh -c '
+            set -e
+            apptainer pull -F base.sif docker://alpine:3.20 >/dev/null 2>&1
+            printf "ran: "; apptainer exec base.sif cat /etc/alpine-release
+            # --containall adds a PID namespace and a private /proc.
+            apptainer exec --containall base.sif true && echo contained-ok
+            # A build runs %post as root in the nested namespace. Alpine is
+            # musl, so the host fakeroot helper cannot be used inside it.
+            printf "Bootstrap: localimage\nFrom: base.sif\n%%post\n    id -u > /built-as\n" > x.def
+            apptainer build --ignore-fakeroot-command -F built.sif x.def >/dev/null 2>&1
+            printf "built as uid: "; apptainer exec built.sif cat /built-as
+        '
+    assert_success
+    assert_output_contains "ran: 3.20"
+    assert_output_contains "contained-ok"
+    assert_output_contains "built as uid: 0"
+}
+
+@test "e2e: --sandbox-doctor reports Apptainer and whether it would run" {
+    run "$HOME/.local/bin/claude-sandbox" --sandbox-doctor
+    assert_success
+    assert_output_contains "apptainer in image  yes"
+    assert_output_contains "nested containers   "
+    e2e_need_nesting
+    assert_output_contains "nested containers   ok"
+}
+
 @test "e2e: uninstall removes the image but keeps the login volumes" {
     run bash "$REPO_ROOT/install/codex.sh" --uninstall
     assert_success

@@ -673,6 +673,182 @@ ps_argv_lacks() {
     assert_output_contains 'gpu                 none'
 }
 
+# --- Apptainer ---------------------------------------------------------------
+# The mirror of the shell route: -WithApptainer puts it in the image and is
+# remembered, and --sandbox-apptainer gives a session what it needs to run.
+
+ps_seccomp_file() { printf '%s/state/seccomp-nested-%s.json' "$HOME" "$(tr -d ' \n' < "$REPO_ROOT/VERSION")"; }
+
+@test "ps: a plain install builds no Apptainer into the image" {
+    ps_install claude
+    assert_success
+    refute_docker_ran 'WITH_APPTAINER'
+    refute_file_contains "$MANIFEST" 'apptainer=1'
+}
+
+@test "ps: -WithApptainer builds it in and is remembered by later runs" {
+    ps_install claude -WithApptainer
+    assert_success
+    assert_docker_ran '--build-arg WITH_APPTAINER=1 --label sandbox.apptainer=1'
+    assert_file_contains "$MANIFEST" 'apptainer=1'
+    : > "$FAKE_DOCKER_LOG"
+    ps_install claude
+    assert_success
+    assert_output_contains 'is up to date'
+    refute_docker_ran 'docker build'
+    : > "$FAKE_DOCKER_LOG"
+    ps_install claude -Force
+    assert_success
+    assert_docker_ran '--build-arg WITH_APPTAINER=1'
+}
+
+@test "ps: adding and removing Apptainer each rebuild, and say why" {
+    ps_install claude
+    : > "$FAKE_DOCKER_LOG"
+    ps_install claude -WithApptainer
+    assert_success
+    assert_output_contains 'adding Apptainer'
+    assert_docker_ran '--build-arg WITH_APPTAINER=1'
+    : > "$FAKE_DOCKER_LOG"
+    ps_install claude -WithoutApptainer
+    assert_success
+    assert_output_contains 'removing Apptainer'
+    refute_docker_ran 'WITH_APPTAINER'
+    refute_file_contains "$MANIFEST" 'apptainer=1'
+}
+
+@test "ps: both Apptainer switches at once are refused" {
+    ps_install claude -WithApptainer -WithoutApptainer
+    assert_failure
+    assert_output_contains 'pick one'
+    refute_docker_ran 'docker build'
+}
+
+@test "ps: -Check says whether Apptainer is in the image" {
+    ps_install claude
+    ps_install claude -Check
+    assert_output_contains 'Apptainer           not in the image (-WithApptainer adds it)'
+    ps_install claude -WithApptainer
+    ps_install claude -Check
+    assert_output_contains 'image               current'
+    assert_output_contains 'Apptainer           in the image'
+}
+
+@test "ps launcher: without --sandbox-apptainer nothing is probed or loosened" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    ps_argv_lacks 'seccomp='
+    ps_argv_lacks '/dev/fuse'
+    refute_docker_ran 'unshare'
+}
+
+@test "ps launcher: --sandbox-apptainer swaps the seccomp profile, adds /dev/fuse, keeps the hardening" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-apptainer --dangerously-skip-permissions
+    assert_success
+    assert_session_flag "--security-opt=seccomp=$(ps_seccomp_file)" "claude-sandbox-testuser"
+    assert_session_flag "--device=/dev/fuse" "claude-sandbox-testuser"
+    grep -qxF -- "--cap-drop=ALL" "$FAKE_DOCKER_ARGV"
+    grep -qxF -- "--security-opt=no-new-privileges" "$FAKE_DOCKER_ARGV"
+    grep -qxF -- "--dangerously-skip-permissions" "$FAKE_DOCKER_ARGV"
+    ps_argv_lacks '--sandbox-apptainer'
+    ps_argv_lacks 'seccomp=unconfined'
+    ps_argv_lacks 'apparmor='
+    assert_docker_ran "--device=/dev/fuse --cap-drop=ALL --security-opt=no-new-privileges claude-sandbox-testuser unshare -Urm true"
+    assert_output_contains 'can create user namespaces'
+    # Not built with -WithApptainer, so it says how to get one.
+    assert_output_contains 'this image has no Apptainer in it'
+    assert_output_contains '-WithApptainer'
+}
+
+@test "ps launcher: the seccomp profile it writes is the one the repository ships, with LF endings" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    SANDBOX_APPTAINER=1 run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    cmp "$(ps_seccomp_file)" "$REPO_ROOT/src/assets/seccomp-nested.json" \
+        || fail_with "the launcher wrote a different profile than src/assets/seccomp-nested.json"
+}
+
+@test "ps launcher: an AppArmor daemon gets the profile when loaded, and the commands when not" {
+    ps_install claude -WithApptainer
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_LOG"
+    export FAKE_DOCKER_APPARMOR=1 FAKE_DOCKER_USERNS_RESTRICTED=1 FAKE_DOCKER_APPARMOR_LOADED="sandbox-userns"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-apptainer
+    assert_success
+    assert_session_flag "--security-opt=apparmor=sandbox-userns" "claude-sandbox-testuser"
+    refute_output_contains 'has no Apptainer in it'
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_LOG"
+    export FAKE_DOCKER_APPARMOR_LOADED=''
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-apptainer
+    assert_failure
+    assert_output_contains 'uid_map: Operation not permitted'
+    assert_output_contains "sudo tee /etc/apparmor.d/sandbox-userns >/dev/null <<'EOF'"
+    assert_output_contains '  userns,'
+    assert_output_contains 'sudo apparmor_parser -r /etc/apparmor.d/sandbox-userns'
+    refute_output_contains 'RemoteException'
+    refute_docker_ran 'run -it'
+}
+
+@test "ps launcher: AppArmor without the restriction needs no profile, and a named one is never replaced" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_LOG"
+    export FAKE_DOCKER_APPARMOR=1
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-apptainer
+    assert_success
+    assert_session_flag "--security-opt=apparmor=unconfined" "claude-sandbox-testuser"
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_LOG"
+    SANDBOX_APPARMOR_PROFILE=site-userns run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-apptainer
+    assert_failure
+    assert_output_contains 'SANDBOX_APPARMOR_PROFILE names "site-userns"'
+    ps_argv_lacks 'apparmor=unconfined'
+    refute_output_contains 'sudo tee'
+    refute_docker_ran 'run -it'
+}
+
+@test "ps launcher: a host with no /dev/fuse is named as the problem" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_LOG"
+    FAKE_DOCKER_NO_FUSE=1 run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-apptainer
+    assert_failure
+    assert_output_contains 'adding custom device "/dev/fuse"'
+    assert_output_contains 'has no /dev/fuse'
+    refute_output_contains 'docker run --help'
+    refute_docker_ran 'run -it'
+}
+
+@test "ps launcher: --sandbox-doctor says whether Apptainer would run" {
+    ps_install claude
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_success
+    assert_output_contains 'apptainer in image  no'
+    assert_output_contains 'nested containers   ok — run Apptainer with --sandbox-apptainer'
+    FAKE_DOCKER_APPARMOR=1 FAKE_DOCKER_USERNS_RESTRICTED=1 \
+        run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_success
+    assert_output_contains 'nested containers   UNAVAILABLE'
+    assert_output_contains 'with --sandbox-apptainer prints the commands'
+}
+
+@test "ps launcher: a codex rebuild at launch keeps the Apptainer the installer put in" {
+    SANDBOX_FAKE_NPM=1.2.3 ps_install codex -WithApptainer
+    assert_success
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_LOG"
+    SANDBOX_FAKE_NPM=9.9.9 run "$PWSH" -NoProfile -File "$HOME/bin/codex-sandbox.ps1"
+    assert_success
+    assert_docker_ran '--build-arg CODEX_VERSION=9.9.9'
+    assert_docker_ran '--build-arg WITH_APPTAINER=1 --label sandbox.apptainer=1'
+}
+
 # --- --sandbox-ro (read-only host mounts) -----------------------------------
 # The mirror of the shell launcher's flag. This job runs under pwsh on Linux,
 # so the host paths are POSIX; the Windows-path translation is driven through

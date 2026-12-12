@@ -39,7 +39,7 @@ plus two Docker images and three named volumes that the launchers create and mai
 The installers create the same files, with two additions: a manifest under
 `~/.local/share/agent-sandbox/` recording what was installed, and launchers that
 carry `--sandbox-tmux`, `--sandbox-docker`, `--sandbox-ro`, `--sandbox-rw`,
-`--sandbox-gpu`, `--sandbox-doctor` and `--sandbox-upgrade`, and pass an NVIDIA
+`--sandbox-gpu`, `--sandbox-apptainer`, `--sandbox-doctor` and `--sandbox-upgrade`, and pass an NVIDIA
 GPU through when there is one. The hand-built launchers below are the plain versions.
 
 These instructions target Linux and macOS hosts. **Windows users:** see
@@ -163,6 +163,26 @@ RUN set -eux; \
         [ "$old_home" = /home/agent ] || usermod -d /home/agent -m agent; \
     else \
         useradd -m -s /bin/bash -u "${UID}" -g "${GID}" agent; \
+    fi
+
+# Apptainer, for running containers inside the session (--sandbox-apptainer in
+# the installed launcher). Optional, about 200 MB: build with
+# `--build-arg WITH_APPTAINER=1` to include it. Inert without the launch
+# options described below.
+#
+# The agent's /etc/subuid and /etc/subgid ranges go, because with them
+# Apptainer maps IDs through the setuid newuidmap, which no-new-privileges
+# stops, and `apptainer build` and --fakeroot fail outright.
+ARG WITH_APPTAINER=
+ARG APPTAINER_VERSION=1.6.0
+RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
+        arch="$(dpkg --print-architecture)"; \
+        curl -fsSL --retry 3 --retry-connrefused -o /tmp/apptainer.deb \
+            "https://github.com/apptainer/apptainer/releases/download/v${APPTAINER_VERSION}/apptainer_${APPTAINER_VERSION}_${arch}.deb"; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends /tmp/apptainer.deb; \
+        rm -rf /tmp/apptainer.deb /var/lib/apt/lists/*; \
+        : > /etc/subuid; : > /etc/subgid; \
     fi
 USER agent
 # Only the default, for a container run by hand. The launchers override it with
@@ -319,6 +339,18 @@ Notes:
   ```
 
   It works alongside `--cap-drop=ALL` and `--security-opt=no-new-privileges`, as the non-root agent user: the toolkit adds the device nodes and mounts the driver's `libcuda` and `nvidia-smi` from a hook on the host before the container's process starts. The image needs no CUDA of its own, since PyTorch and the like ship their CUDA runtime in their wheels. Check it with `docker run --rm --gpus all claude-sandbox-$USER nvidia-smi -L`. If the daemon cannot supply a GPU, `docker run` fails outright, so do not add the flag unconditionally on a machine that might not have one. The installed launcher checks first, passes the GPU through when it can, and has `--sandbox-no-gpu` and `--sandbox-gpu` to leave it out or require it.
+- **To let the agent run Apptainer**, build the image with `--build-arg WITH_APPTAINER=1`, fetch the seccomp profile the installed launcher uses, and add three options:
+
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/src/assets/seccomp-nested.json \
+    -o ~/claude-sandbox/seccomp-nested.json
+  # ...then add to the docker run above:
+  #   --security-opt=seccomp=$HOME/claude-sandbox/seccomp-nested.json \
+  #   --device=/dev/fuse \
+  #   --security-opt=apparmor=sandbox-userns \
+  ```
+
+  Unprivileged Apptainer creates a user namespace and mounts inside it, which a stock container is denied three ways. The seccomp profile is Docker's default with the namespace and mount calls allowed without `CAP_SYS_ADMIN`; it is not `seccomp=unconfined`, which would also open everything else Docker blocks. `/dev/fuse` is how Apptainer mounts an image file. The last option depends on the host: leave it out where Docker has no AppArmor (`docker info` lists none), use `apparmor=unconfined` on Debian or Ubuntu 22.04 and earlier, and on Ubuntu 23.10 and later load the `sandbox-userns` profile shown in the [README](README.md#apptainer-inside-the-sandbox) first, because there an unconfined process gets no capabilities in a user namespace it creates. Keep `--cap-drop=ALL` and `--security-opt=no-new-privileges`; it works with both. Check it with `docker run --rm <those options> claude-sandbox-$USER unshare -Urm true`. The installed launcher does all of this behind `--sandbox-apptainer`, and works out the AppArmor case by asking the daemon.
 - No resource limits are set. If runaway sessions on a shared box ever become a problem, add `--memory`, `--cpus`, and `--pids-limit` here.
 
 ### Setup (per user)
@@ -438,6 +470,19 @@ RUN set -eux; \
         [ "$old_home" = /home/agent ] || usermod -d /home/agent -m agent; \
     else \
         useradd -m -s /bin/bash -u "${UID}" -g "${GID}" agent; \
+    fi
+
+# Apptainer, optional: see the Claude Dockerfile note.
+ARG WITH_APPTAINER=
+ARG APPTAINER_VERSION=1.6.0
+RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
+        arch="$(dpkg --print-architecture)"; \
+        curl -fsSL --retry 3 --retry-connrefused -o /tmp/apptainer.deb \
+            "https://github.com/apptainer/apptainer/releases/download/v${APPTAINER_VERSION}/apptainer_${APPTAINER_VERSION}_${arch}.deb"; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends /tmp/apptainer.deb; \
+        rm -rf /tmp/apptainer.deb /var/lib/apt/lists/*; \
+        : > /etc/subuid; : > /etc/subgid; \
     fi
 USER agent
 # Only the default, for a container run by hand. The launchers override it with

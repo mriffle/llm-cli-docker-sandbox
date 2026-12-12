@@ -223,3 +223,87 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
     done
     assert_file_contains "$REPO_ROOT/README.md" 'SANDBOX_NO_GPU=1'
 }
+
+@test "the docs document Apptainer as all four installers implement it" {
+    # The launcher flag, the installer option that puts Apptainer in the image,
+    # and the one host that needs a profile loaded by hand.
+    assert_file_contains "$REPO_ROOT/README.md" '--sandbox-apptainer'
+    assert_file_contains "$REPO_ROOT/README.md" '--with-apptainer'
+    assert_file_contains "$REPO_ROOT/README.md" 'SANDBOX_APPARMOR_PROFILE'
+    assert_file_contains "$REPO_ROOT/README.md" 'SANDBOX_APPTAINER=1'
+    assert_file_contains "$REPO_ROOT/MANUAL.md" 'seccomp-nested.json'
+    assert_file_contains "$REPO_ROOT/WINDOWS.md" '--sandbox-apptainer'
+    local f
+    for f in claude.sh codex.sh; do
+        grep -qE -- '[[:space:]]--with-apptainer\)' "$REPO_ROOT/install/$f" \
+            || fail_with "install/$f does not accept --with-apptainer"
+        grep -qE -- '[[:space:]]--without-apptainer\)' "$REPO_ROOT/install/$f" \
+            || fail_with "install/$f does not accept --without-apptainer"
+    done
+    for f in claude.ps1 codex.ps1; do
+        grep -qF -- "'--sandbox-apptainer'" "$REPO_ROOT/install/$f" \
+            || fail_with "the PowerShell launcher in install/$f does not handle --sandbox-apptainer"
+        grep -qF -- '[switch]$WithApptainer' "$REPO_ROOT/install/$f" \
+            || fail_with "install/$f has no -WithApptainer parameter"
+    done
+}
+
+@test "the AppArmor profile the README shows is the one the launchers print" {
+    # A user may load it from either place; they must end up with one profile.
+    local line
+    for line in 'sudo tee /etc/apparmor.d/sandbox-userns >/dev/null' \
+                'abi <abi/4.0>,' \
+                'include <tunables/global>' \
+                '  userns,' \
+                'sudo apparmor_parser -r /etc/apparmor.d/sandbox-userns'; do
+        assert_file_contains "$REPO_ROOT/README.md" "$line"
+    done
+    assert_file_contains "$REPO_ROOT/README.md" 'profile sandbox-userns flags=(unconfined) {'
+    # In the launchers the name is a variable; the rest is literal.
+    assert_file_contains "$REPO_ROOT/install/claude.sh" 'APPARMOR_PROFILE_DEFAULT=sandbox-userns'
+    assert_file_contains "$REPO_ROOT/install/claude.sh" 'profile $APPARMOR_PROFILE_DEFAULT flags=(unconfined) {'
+    assert_file_contains "$REPO_ROOT/install/claude.sh" 'abi <abi/4.0>,'
+    assert_file_contains "$REPO_ROOT/install/claude.sh" 'sudo apparmor_parser -r /etc/apparmor.d/$APPARMOR_PROFILE_DEFAULT'
+    assert_file_contains "$REPO_ROOT/install/claude.ps1" "\$ApparmorProfileDefault = 'sandbox-userns'"
+    assert_file_contains "$REPO_ROOT/install/claude.ps1" "'abi <abi/4.0>,'"
+    # And CI loads the same one before it tests the feature for real.
+    assert_file_contains "$REPO_ROOT/.github/workflows/test.yml" 'profile sandbox-userns flags=(unconfined) {'
+}
+
+@test "the seccomp profile opens the namespace calls, and is not a hand edit" {
+    local f="$REPO_ROOT/src/assets/seccomp-nested.json"
+    assert_file_exists "$f"
+    # Docker's default, kept: an allowlist that denies by default.
+    assert_file_contains "$f" '"defaultAction": "SCMP_ACT_ERRNO"'
+    # The whole difference is the last rule, exactly as tools/gen-seccomp.sh
+    # writes it. Anything else added here would be a silent widening.
+    local tail_want
+    tail_want='  {"names": [
+    "chroot", "clone", "clone3", "fsconfig", "fsmount", "fsopen", "fspick", "mount",
+    "mount_setattr", "move_mount", "open_tree", "pivot_root", "setdomainname", "sethostname",
+    "setns", "umount", "umount2", "unshare"
+   ],
+   "action": "SCMP_ACT_ALLOW"}
+ ]
+}'
+    [ "$(tail -n 8 "$f")" = "$tail_want" ] || fail_with "the profile's last rule is not the generated one"
+    # What Docker gates on a capability stays gated: each of these appears
+    # twice, under CAP_SYS_ADMIN and under its own capability, and nowhere else.
+    local call
+    for call in bpf perf_event_open; do
+        [ "$(grep -c "\"$call\"" "$f")" -eq 2 ] \
+            || fail_with "$call should appear exactly twice, both times behind a capability"
+    done
+    grep -q '"includes": {"caps": \["CAP_SYS_ADMIN"\]}' "$f" || fail_with "the CAP_SYS_ADMIN rule is gone"
+    # It is spliced into a shell here-document and a PowerShell here-string.
+    refute_file_contains "$f" '$'
+    refute_file_contains "$f" '`'
+    refute_file_contains "$f" 'SECCOMP_JSON'
+    if grep -qE "^[\"']@" "$f"; then fail_with "a line would close a PowerShell here-string"; fi
+    # And it is the same text in all four installers.
+    local inst
+    for inst in claude.sh codex.sh claude.ps1 codex.ps1; do
+        grep -qF '"mount_setattr", "move_mount", "open_tree", "pivot_root", "setdomainname", "sethostname",' \
+            "$REPO_ROOT/install/$inst" || fail_with "install/$inst does not carry the profile"
+    done
+}

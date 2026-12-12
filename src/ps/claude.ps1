@@ -11,6 +11,8 @@ param(
     [switch]$Purge,
     [switch]$Yes,
     [switch]$NoBuild,
+    [switch]$WithApptainer,
+    [switch]$WithoutApptainer,
     [switch]$NoPathEdit,
     [switch]$PrintPath,
     [switch]$Quiet,
@@ -75,6 +77,7 @@ function Invoke-Main {
     $script:BinDirPath = if ($Prefix) { $Prefix } else { Join-Path $home_ 'bin' }
     $script:SrcDirPath = if ($SrcDir) { $SrcDir } else { Join-Path $home_ 'claude-sandbox' }
     $script:Image      = "$script:ImageBasename-$(Get-SandboxUser)"
+    $script:WithApptainer = Resolve-Apptainer ([bool]$WithApptainer) ([bool]$WithoutApptainer)
 
     if ($Check)     { exit (Invoke-Check) }
     if ($Uninstall) { Invoke-Uninstall; exit 0 }

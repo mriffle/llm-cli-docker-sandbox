@@ -66,6 +66,30 @@ RUN set -eux; \
     else \
         useradd -m -s /bin/bash -u "${UID}" -g "${GID}" agent; \
     fi
+
+# Apptainer, for --sandbox-apptainer. Only when the installer is run with
+# --with-apptainer: it adds about 200 MB that most sessions never use. Inert on
+# its own, like the docker CLI above — in a session started without that flag
+# it stops at "failed to create user namespace".
+#
+# From the project's own release, not Debian's, which does not package it; the
+# .deb pulls in the rest (squashfuse and fuse-overlayfs come bundled).
+#
+# The agent's /etc/subuid and /etc/subgid ranges go, because with them
+# Apptainer maps IDs through the setuid newuidmap, which no-new-privileges
+# stops, and `apptainer build` and --fakeroot fail outright. Without them it
+# maps the agent to root in the namespace directly, which needs no helper.
+ARG WITH_APPTAINER=
+ARG APPTAINER_VERSION=1.6.0
+RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
+        arch="$(dpkg --print-architecture)"; \
+        curl -fsSL --retry 3 --retry-connrefused -o /tmp/apptainer.deb \
+            "https://github.com/apptainer/apptainer/releases/download/v${APPTAINER_VERSION}/apptainer_${APPTAINER_VERSION}_${arch}.deb"; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends /tmp/apptainer.deb; \
+        rm -rf /tmp/apptainer.deb /var/lib/apt/lists/*; \
+        : > /etc/subuid; : > /etc/subgid; \
+    fi
 USER agent
 # Only the default, for a container run by hand. The launchers override it with
 # `docker run -w`, mounting the project at the same path it has on the host so

@@ -1038,6 +1038,323 @@ gpu_probes() { count_docker_calls "nvidia-smi -L"; }
     assert_output_contains "left out, SANDBOX_NO_GPU is set"
 }
 
+# --- --sandbox-apptainer (nested containers) ---------------------------------
+# The flag gives the session what unprivileged Apptainer needs — user
+# namespaces, mounts inside them, /dev/fuse — and nothing more: capabilities
+# stay dropped and seccomp stays on, with a profile rather than `unconfined`.
+# Which AppArmor profile it takes, if any, is the daemon's answer. These pin
+# down each kind of daemon, and that nothing changes without the flag.
+
+nest_probes() { count_docker_calls "unshare -Urm true"; }
+seccomp_file() { printf '%s/agent-sandbox/seccomp-nested-%s.json' "$XDG_CACHE_HOME" "$(tr -d ' \n' < "$REPO_ROOT/VERSION")"; }
+
+@test "without --sandbox-apptainer nothing is probed and nothing is loosened" {
+    cd "$PROJECT"
+    run bash "$LAUNCH"
+    assert_success
+    argv_lacks "seccomp="
+    argv_lacks "apparmor="
+    argv_lacks "/dev/fuse"
+    [ "$(nest_probes)" -eq 0 ] || fail_with "probed the daemon without being asked"
+    assert_file_missing "$(seccomp_file)"
+}
+
+@test "--sandbox-apptainer swaps the seccomp profile, adds /dev/fuse, and keeps the hardening" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-apptainer
+    assert_success
+    assert_session_flag "--security-opt=seccomp=$(seccomp_file)" "claude-sandbox-testuser"
+    assert_session_flag "--device=/dev/fuse" "claude-sandbox-testuser"
+    # A profile, never the absence of one.
+    argv_lacks "seccomp=unconfined"
+    # No AppArmor on this daemon, so nothing is said about it.
+    argv_lacks "apparmor="
+    argv_has "--cap-drop=ALL"
+    argv_has "--security-opt=no-new-privileges"
+    assert_output_contains "can create user namespaces"
+}
+
+@test "the seccomp profile written at launch is the one the repository ships" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-apptainer
+    assert_success
+    cmp "$(seccomp_file)" "$REPO_ROOT/src/assets/seccomp-nested.json" \
+        || fail_with "the launcher wrote a different profile than src/assets/seccomp-nested.json"
+}
+
+@test "the nested-container probe runs under the session's own hardening" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-apptainer
+    assert_success
+    assert_docker_ran "--device=/dev/fuse --cap-drop=ALL --security-opt=no-new-privileges claude-sandbox-testuser unshare -Urm true"
+    [ "$(nest_probes)" -eq 1 ] || fail_with "expected one probe, got $(nest_probes)"
+}
+
+@test "--sandbox-apptainer says out loud what it widens, on every launch" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-apptainer
+    assert_output_contains "more of the host's kernel is reachable"
+    run bash "$LAUNCH" --sandbox-apptainer
+    assert_output_contains "more of the host's kernel is reachable"
+}
+
+@test "--sandbox-apptainer on an image without Apptainer says how to add it, and still launches" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-apptainer
+    assert_success
+    assert_output_contains "this image has no Apptainer in it"
+    assert_output_contains "claude-sandbox --sandbox-upgrade --with-apptainer"
+    assert_session_flag "--device=/dev/fuse" "claude-sandbox-testuser"
+}
+
+@test "an image built --with-apptainer draws no such complaint" {
+    bash "$(installer claude)" --with-apptainer >/dev/null 2>&1
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-apptainer
+    assert_success
+    refute_output_contains "has no Apptainer in it"
+}
+
+@test "SANDBOX_APPTAINER=1 is the same as the flag" {
+    cd "$PROJECT"
+    SANDBOX_APPTAINER=1 run bash "$LAUNCH"
+    assert_success
+    assert_session_flag "--device=/dev/fuse" "claude-sandbox-testuser"
+}
+
+@test "--sandbox-apptainer is stripped, and only honoured in first position" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-apptainer --dangerously-skip-permissions
+    assert_success
+    argv_has "--dangerously-skip-permissions"
+    argv_lacks "--sandbox-apptainer"
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_LOG"
+    run bash "$LAUNCH" -p "hello" --sandbox-apptainer
+    assert_success
+    argv_has "--sandbox-apptainer"
+    argv_lacks "/dev/fuse"
+    [ "$(nest_probes)" -eq 0 ] || fail_with "a flag after the agent's arguments was honoured"
+}
+
+# Ubuntu 23.10 and later: AppArmor is enforced, and an unconfined process gets
+# no capabilities in a user namespace it creates. Only a loaded profile that
+# says `userns,` gets through.
+
+@test "on Ubuntu with the profile loaded, the session runs under it" {
+    cd "$PROJECT"
+    export FAKE_DOCKER_APPARMOR=1 FAKE_DOCKER_USERNS_RESTRICTED=1 FAKE_DOCKER_APPARMOR_LOADED="sandbox-userns"
+    run bash "$LAUNCH" --sandbox-apptainer
+    assert_success
+    assert_session_flag "--security-opt=apparmor=sandbox-userns" "claude-sandbox-testuser"
+    argv_lacks "apparmor=unconfined"
+    # The host that needs the profile pays for one probe, not two.
+    [ "$(nest_probes)" -eq 1 ] || fail_with "expected one probe, got $(nest_probes)"
+    refute_output_contains "apparmor_parser"
+}
+
+@test "on Ubuntu without the profile, the launch stops and prints the commands to load it" {
+    cd "$PROJECT"
+    export FAKE_DOCKER_APPARMOR=1 FAKE_DOCKER_USERNS_RESTRICTED=1
+    run bash "$LAUNCH" --sandbox-apptainer
+    assert_failure
+    assert_output_contains "--sandbox-apptainer: docker could not start a session that can run Apptainer"
+    # The kernel's own reason, then the fix, ready to paste.
+    assert_output_contains "uid_map: Operation not permitted"
+    assert_output_contains "sudo tee /etc/apparmor.d/sandbox-userns >/dev/null <<'EOF'"
+    assert_output_contains "profile sandbox-userns flags=(unconfined) {"
+    assert_output_contains "  userns,"
+    assert_output_contains "sudo apparmor_parser -r /etc/apparmor.d/sandbox-userns"
+    refute_output_contains "docker run --help"
+    refute_docker_ran "run -it"
+}
+
+@test "the launcher never runs sudo itself" {
+    cd "$PROJECT"
+    mkdir -p "$TESTDIR/sudobin"
+    printf '#!/bin/sh\necho ran >> "%s"\n' "$TESTDIR/sudo.log" > "$TESTDIR/sudobin/sudo"
+    chmod +x "$TESTDIR/sudobin/sudo"
+    export FAKE_DOCKER_APPARMOR=1 FAKE_DOCKER_USERNS_RESTRICTED=1
+    PATH="$TESTDIR/sudobin:$PATH" run bash "$LAUNCH" --sandbox-apptainer
+    assert_failure
+    assert_file_missing "$TESTDIR/sudo.log"
+}
+
+@test "with AppArmor but no restriction, no profile is needed: unconfined is enough" {
+    cd "$PROJECT"
+    # Debian, or Ubuntu before 23.10: docker-default denies mount, but nothing
+    # stops an unconfined container from using a user namespace.
+    export FAKE_DOCKER_APPARMOR=1
+    run bash "$LAUNCH" --sandbox-apptainer
+    assert_success
+    assert_session_flag "--security-opt=apparmor=unconfined" "claude-sandbox-testuser"
+    refute_output_contains "apparmor_parser"
+    argv_has "--cap-drop=ALL"
+}
+
+@test "SANDBOX_APPARMOR_PROFILE names the profile to use instead" {
+    cd "$PROJECT"
+    export FAKE_DOCKER_APPARMOR=1 FAKE_DOCKER_USERNS_RESTRICTED=1 FAKE_DOCKER_APPARMOR_LOADED="site-userns"
+    SANDBOX_APPARMOR_PROFILE=site-userns run bash "$LAUNCH" --sandbox-apptainer
+    assert_success
+    assert_session_flag "--security-opt=apparmor=site-userns" "claude-sandbox-testuser"
+    argv_lacks "apparmor=sandbox-userns"
+}
+
+@test "a named profile that is not loaded is refused, not quietly replaced" {
+    cd "$PROJECT"
+    # No restriction here, so unconfined would work — and must not be tried:
+    # the session would run under confinement nobody chose.
+    export FAKE_DOCKER_APPARMOR=1
+    SANDBOX_APPARMOR_PROFILE=site-userns run bash "$LAUNCH" --sandbox-apptainer
+    assert_failure
+    assert_output_contains 'SANDBOX_APPARMOR_PROFILE names "site-userns"'
+    argv_lacks "apparmor=unconfined"
+    # Its contents are not ours to guess, so no setup block either.
+    refute_output_contains "sudo tee"
+    refute_docker_ran "run -it"
+}
+
+@test "SANDBOX_APPARMOR_PROFILE is ignored by a daemon without AppArmor" {
+    cd "$PROJECT"
+    SANDBOX_APPARMOR_PROFILE=site-userns run bash "$LAUNCH" --sandbox-apptainer
+    assert_success
+    argv_lacks "apparmor="
+}
+
+@test "a daemon whose host has no /dev/fuse is named as the problem" {
+    cd "$PROJECT"
+    export FAKE_DOCKER_NO_FUSE=1
+    run bash "$LAUNCH" --sandbox-apptainer
+    assert_failure
+    assert_output_contains 'adding custom device "/dev/fuse"'
+    assert_output_contains "sudo modprobe fuse"
+    refute_output_contains "apparmor_parser"
+    refute_docker_ran "run -it"
+}
+
+@test "a missing /dev/fuse is not mistaken for an AppArmor problem" {
+    cd "$PROJECT"
+    export FAKE_DOCKER_NO_FUSE=1 FAKE_DOCKER_APPARMOR=1 FAKE_DOCKER_USERNS_RESTRICTED=1 FAKE_DOCKER_APPARMOR_LOADED="sandbox-userns"
+    run bash "$LAUNCH" --sandbox-apptainer
+    assert_failure
+    assert_output_contains "sudo modprobe fuse"
+    refute_output_contains "apparmor_parser"
+    # The first probe already said so; a second would say it again.
+    [ "$(nest_probes)" -eq 1 ] || fail_with "expected one probe, got $(nest_probes)"
+}
+
+@test "user namespaces switched off on the host gets the sysctl to look at" {
+    cd "$PROJECT"
+    export FAKE_DOCKER_USERNS_OFF=1
+    run bash "$LAUNCH" --sandbox-apptainer
+    assert_failure
+    assert_output_contains "No space left on device"
+    assert_output_contains "user.max_user_namespaces"
+    refute_docker_ran "run -it"
+}
+
+@test "--sandbox-apptainer composes with the other flags in any order" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-docker --sandbox-apptainer --sandbox-git --dangerously-skip-permissions
+    assert_success
+    assert_session_flag "--device=/dev/fuse" "claude-sandbox-testuser"
+    argv_has "$FAKE_SOCK:/var/run/docker.sock"
+    argv_has "--dangerously-skip-permissions"
+}
+
+@test "--sandbox-apptainer reaches a tmux session, profile name and all" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-apptainer --sandbox-tmux
+    assert_success
+    tmux_log_has "SANDBOX_APPTAINER=1 "
+    refute_tmux_log "SANDBOX_APPARMOR_PROFILE"
+    : > "$FAKE_TMUX_LOG"; rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"
+    SANDBOX_APPARMOR_PROFILE=site-userns run bash "$LAUNCH" --sandbox-apptainer --sandbox-tmux
+    assert_success
+    tmux_log_has "SANDBOX_APPTAINER=1 SANDBOX_APPARMOR_PROFILE=site-userns "
+    # Without the flag there is nothing to carry.
+    : > "$FAKE_TMUX_LOG"; rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"
+    run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    refute_tmux_log "SANDBOX_APPTAINER"
+}
+
+@test "the codex session can run Apptainer too" {
+    bash "$(installer codex)" >/dev/null 2>&1
+    cd "$PROJECT"
+    : > "$FAKE_DOCKER_ARGV"
+    FAKE_CODEX_VERSION=1.2.3 run bash "$HOME/.local/bin/codex-sandbox" --sandbox-apptainer
+    assert_success
+    assert_session_flag "--device=/dev/fuse" "codex-sandbox-testuser"
+    assert_output_contains "codex-sandbox --sandbox-upgrade --with-apptainer"
+}
+
+@test "a codex rebuild at launch keeps the Apptainer the installer put in" {
+    FAKE_CODEX_VERSION=1.2.3 bash "$(installer codex)" --with-apptainer >/dev/null 2>&1
+    cd "$PROJECT"
+    : > "$FAKE_DOCKER_LOG"
+    FAKE_CODEX_VERSION=9.9.9 run bash "$HOME/.local/bin/codex-sandbox"
+    assert_success
+    assert_docker_ran "--build-arg CODEX_VERSION=9.9.9"
+    assert_docker_ran "--build-arg WITH_APPTAINER=1 --label sandbox.apptainer=1"
+    # And the launch after it still finds one.
+    FAKE_CODEX_VERSION=9.9.9 run bash "$HOME/.local/bin/codex-sandbox" --sandbox-apptainer
+    assert_success
+    refute_output_contains "has no Apptainer in it"
+}
+
+@test "a codex rebuild at launch adds no Apptainer that was never asked for" {
+    FAKE_CODEX_VERSION=1.2.3 bash "$(installer codex)" >/dev/null 2>&1
+    cd "$PROJECT"
+    : > "$FAKE_DOCKER_LOG"
+    FAKE_CODEX_VERSION=9.9.9 run bash "$HOME/.local/bin/codex-sandbox"
+    assert_success
+    assert_docker_ran "--build-arg CODEX_VERSION=9.9.9"
+    refute_docker_ran "WITH_APPTAINER"
+}
+
+@test "--sandbox-doctor says whether Apptainer would run, without being asked" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains "apptainer in image  no — add it with: claude-sandbox --sandbox-upgrade --with-apptainer"
+    assert_output_contains "nested containers   ok — run Apptainer with --sandbox-apptainer"
+    bash "$(installer claude)" --with-apptainer >/dev/null 2>&1
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains "apptainer in image  yes"
+}
+
+@test "--sandbox-doctor names the AppArmor profile a session would run under" {
+    cd "$PROJECT"
+    export FAKE_DOCKER_APPARMOR=1 FAKE_DOCKER_USERNS_RESTRICTED=1 FAKE_DOCKER_APPARMOR_LOADED="sandbox-userns"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains "nested containers   ok (AppArmor profile sandbox-userns)"
+    export FAKE_DOCKER_USERNS_RESTRICTED='' FAKE_DOCKER_APPARMOR_LOADED=''
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains "nested containers   ok (AppArmor: unconfined)"
+}
+
+@test "--sandbox-doctor reports a missing AppArmor profile, and where the fix is" {
+    cd "$PROJECT"
+    export FAKE_DOCKER_APPARMOR=1 FAKE_DOCKER_USERNS_RESTRICTED=1
+    run bash "$LAUNCH" --sandbox-doctor
+    # Reported, never fatal: doctor is for finding out.
+    assert_success
+    assert_output_contains "nested containers   UNAVAILABLE"
+    assert_output_contains "with --sandbox-apptainer prints the commands"
+}
+
+@test "--sandbox-help documents --sandbox-apptainer and its environment" {
+    run bash "$LAUNCH" --sandbox-help
+    assert_success
+    assert_output_contains "--sandbox-apptainer [args...]"
+    assert_output_contains "SANDBOX_APPTAINER=1"
+    assert_output_contains "SANDBOX_APPARMOR_PROFILE=N"
+}
+
 # --- --sandbox-ro (read-only host mounts) -----------------------------------
 # The flag mounts a host directory or file read-only at its own path. These pin
 # down that it happens only when asked, lands at the physical path, refuses the

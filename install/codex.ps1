@@ -2,7 +2,7 @@
 #
 #  THIS FILE IS GENERATED — do not edit it directly.
 #  Source: src/, assembled by tools/build.sh. Edit there and rebuild.
-#  Version 1.6.0
+#  Version 1.7.0
 #
 #
 #   irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.ps1 | iex
@@ -16,6 +16,8 @@ param(
     [switch]$Purge,
     [switch]$Yes,
     [switch]$NoBuild,
+    [switch]$WithApptainer,
+    [switch]$WithoutApptainer,
     [switch]$NoPathEdit,
     [switch]$PrintPath,
     [switch]$Quiet,
@@ -26,7 +28,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-$script:InstallerVersion = '1.6.0'
+$script:InstallerVersion = '1.7.0'
 $script:RawBase          = 'https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main'
 $script:RepoUrl          = 'https://github.com/mriffle/llm-cli-docker-sandbox'
 $script:Agent            = 'codex'
@@ -294,6 +296,7 @@ function Write-Manifest {
         "launcher_sha=$(Get-FileSha (Join-Path $script:BinDirPath ($script:LauncherName + '.ps1')))"
         "bin_dir=$script:BinDirPath"
         "image=$script:Image"
+        "apptainer=$(if ($script:WithApptainer) { '1' } else { '' })"
     )
     foreach ($k in $Extra.Keys) { $lines += "$k=$($Extra[$k])" }
     Write-AtomicText (Get-ManifestPath) ($lines -join "`n")
@@ -392,10 +395,24 @@ function Install-AssetIfAbsent {
 
 # ---- build ----------------------------------------------------------------
 
+# Apptainer is an opt-in part of the image (-WithApptainer). Re-running the
+# installer is the upgrade path and is normally done with no switches at all,
+# so the choice has to outlive the run that made it: a switch wins, and without
+# one the manifest's record of the last install does.
+function Resolve-Apptainer {
+    param([bool]$With, [bool]$Without)
+    if ($With -and $Without) { Fail '-WithApptainer and -WithoutApptainer were both given; pick one' 64 }
+    if ($With) { return $true }
+    if ($Without) { return $false }
+    return (Get-ManifestValue 'apptainer' '') -eq '1'
+}
+
 function Test-ImageCurrent {
     param([string]$WantSha)
     if (-not (Test-DockerImage $script:Image)) { return $false }
-    return (Get-ImageLabel $script:Image 'sandbox.dockerfile_sha') -eq $WantSha
+    if ((Get-ImageLabel $script:Image 'sandbox.dockerfile_sha') -ne $WantSha) { return $false }
+    $want = if ($script:WithApptainer) { '1' } else { '' }
+    return (Get-ImageLabel $script:Image 'sandbox.apptainer') -eq $want
 }
 
 function Invoke-Build {
@@ -411,6 +428,10 @@ function Invoke-Build {
         Step "Building $script:Image for the first time — this can take a few minutes"
     } elseif ($script:ForceBuild) {
         Step "Rebuilding $script:Image`: $script:ForceBuildReason — this can take a few minutes"
+    } elseif ($script:WithApptainer -and -not (Get-ImageLabel $script:Image 'sandbox.apptainer')) {
+        Step "Rebuilding $script:Image`: adding Apptainer — this can take a few minutes"
+    } elseif (-not $script:WithApptainer -and (Get-ImageLabel $script:Image 'sandbox.apptainer')) {
+        Step "Rebuilding $script:Image`: removing Apptainer — this can take a few minutes"
     } else {
         Step "Rebuilding $script:Image — this can take a few minutes"
     }
@@ -419,7 +440,11 @@ function Invoke-Build {
         'build',
         '--label', "sandbox.dockerfile_sha=$wantSha",
         '--label', "sandbox.installer_version=$script:InstallerVersion"
-    ) + $ExtraArgs + @('-t', $script:Image, $script:SrcDirPath)
+    )
+    if ($script:WithApptainer) {
+        $buildArgs += @('--build-arg', 'WITH_APPTAINER=1', '--label', 'sandbox.apptainer=1')
+    }
+    $buildArgs += $ExtraArgs + @('-t', $script:Image, $script:SrcDirPath)
 
     # The build stream is progress, not data: routed to stderr like every other
     # diagnostic here, so the success stream stays free for -PrintPath. Write-Host
@@ -532,6 +557,9 @@ Options
   -Prefix DIR    Directory for the launcher (default: <home>\bin)
   -SrcDir DIR    Directory for the Dockerfile (default: <home>\$script:Agent-sandbox)
   -NoBuild       Install the files but skip the docker build
+  -WithApptainer     Put Apptainer in the image, for --sandbox-apptainer
+                     (about 200 MB; remembered on later runs)
+  -WithoutApptainer  Take it back out
   -NoPathEdit    Never touch your user PATH
   -PrintPath     Print this session's PATH command to the success stream, so
                  piping the installer into iex makes the launcher runnable now
@@ -628,6 +656,8 @@ function Invoke-Check {
     if (Test-DockerImage $script:Image) {
         if (Test-ImageCurrent (Get-FileSha $df)) { Write-Host "  image               current ($script:Image)" }
         else { Write-Host "  image               needs rebuild ($script:Image)"; $rc = 1 }
+        if (Get-ImageLabel $script:Image 'sandbox.apptainer') { Write-Host "  Apptainer           in the image" }
+        else { Write-Host "  Apptainer           not in the image (-WithApptainer adds it)" }
     } else { Write-Host "  image               missing ($script:Image)"; $rc = 1 }
 
     foreach ($v in $script:VolumeBasenames) {
@@ -697,7 +727,7 @@ $AssetDockerfile = @'
 # NOTE: Codex has no auto-updater — version is baked at build time.
 # The launcher rebuilds when a new version ships.
 #
-# Managed by the agent-sandbox installer (v1.6.0). Re-running the
+# Managed by the agent-sandbox installer (v1.7.0). Re-running the
 # installer rewrites this file; local edits are backed up first.
 
 FROM node:24-slim
@@ -746,6 +776,21 @@ RUN set -eux; \
     else \
         useradd -m -s /bin/bash -u "${UID}" -g "${GID}" agent; \
     fi
+
+# Apptainer, for --sandbox-apptainer, when the installer is run with
+# --with-apptainer; see the Claude Dockerfile note, including why the agent's
+# subuid and subgid ranges are removed.
+ARG WITH_APPTAINER=
+ARG APPTAINER_VERSION=1.6.0
+RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
+        arch="$(dpkg --print-architecture)"; \
+        curl -fsSL --retry 3 --retry-connrefused -o /tmp/apptainer.deb \
+            "https://github.com/apptainer/apptainer/releases/download/v${APPTAINER_VERSION}/apptainer_${APPTAINER_VERSION}_${arch}.deb"; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends /tmp/apptainer.deb; \
+        rm -rf /tmp/apptainer.deb /var/lib/apt/lists/*; \
+        : > /etc/subuid; : > /etc/subgid; \
+    fi
 USER agent
 # Only the default, for a container run by hand. The launchers override it with
 # `docker run -w`, mounting the project at the same path it has on the host so
@@ -764,14 +809,14 @@ ENV PATH=/home/agent/.npm-global/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin
 $AssetLauncher = @'
 # codex-sandbox.ps1 — run Codex CLI sandboxed in the current directory.
 #
-# Installed by the agent-sandbox installer (v1.6.0):
+# Installed by the agent-sandbox installer (v1.7.0):
 #   irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.ps1 | iex
 # Edits here are backed up, not preserved, when you upgrade.
 #
 # Autonomy comes from ~/.codex/config.toml inside the container, not a flag.
 $ErrorActionPreference = 'Stop'
 
-$SandboxVersion = '1.6.0'
+$SandboxVersion = '1.7.0'
 $RawBase        = 'https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main'
 $RepoUrl        = 'https://github.com/mriffle/llm-cli-docker-sandbox'
 $Agent          = 'codex'
@@ -1197,6 +1242,532 @@ function Get-GpuArgs {
     return ,$gpuArgs
 }
 
+# --- Apptainer (nested containers) -----------------------------------------
+# The mirror of nest_args in the shell launcher, which carries the full note:
+# --sandbox-apptainer swaps in a seccomp profile that allows user namespaces
+# and mounts inside them (Docker's default with those calls opened, nothing
+# else), adds /dev/fuse, and, where the daemon enforces AppArmor, runs under a
+# profile that permits it. Capabilities stay dropped. What the daemon needs is
+# asked of the daemon, with a probe container under the session's hardening.
+
+# The profile the setup instructions create. SANDBOX_APPARMOR_PROFILE names
+# another, for a host whose administrator loads them under their own names.
+$ApparmorProfileDefault = 'sandbox-userns'
+
+# Docker's default profile (moby docker-v29.10.2) with the namespace and mount
+# calls allowed without CAP_SYS_ADMIN. Generated by tools/gen-seccomp.sh. A
+# double-quoted here-string, because this file is itself embedded in a
+# single-quoted one; the profile holds nothing a double-quoted string expands.
+$SeccompProfile = @"
+{
+ "defaultAction": "SCMP_ACT_ERRNO",
+ "defaultErrnoRet": 1,
+ "archMap": [
+  {"architecture": "SCMP_ARCH_X86_64", "subArchitectures": ["SCMP_ARCH_X86", "SCMP_ARCH_X32"]},
+  {"architecture": "SCMP_ARCH_AARCH64", "subArchitectures": ["SCMP_ARCH_ARM"]},
+  {"architecture": "SCMP_ARCH_MIPS64", "subArchitectures": ["SCMP_ARCH_MIPS", "SCMP_ARCH_MIPS64N32"]},
+  {"architecture": "SCMP_ARCH_MIPS64N32", "subArchitectures": ["SCMP_ARCH_MIPS", "SCMP_ARCH_MIPS64"]},
+  {"architecture": "SCMP_ARCH_MIPSEL64", "subArchitectures": ["SCMP_ARCH_MIPSEL", "SCMP_ARCH_MIPSEL64N32"]},
+  {"architecture": "SCMP_ARCH_MIPSEL64N32", "subArchitectures": ["SCMP_ARCH_MIPSEL", "SCMP_ARCH_MIPSEL64"]},
+  {"architecture": "SCMP_ARCH_S390X", "subArchitectures": ["SCMP_ARCH_S390"]},
+  {"architecture": "SCMP_ARCH_RISCV64", "subArchitectures": null},
+  {"architecture": "SCMP_ARCH_LOONGARCH64", "subArchitectures": null}
+ ],
+ "syscalls": [
+  {"names": [
+    "accept", "accept4", "access", "adjtimex", "alarm", "bind", "brk", "cachestat", "capget",
+    "capset", "chdir", "chmod", "chown", "chown32", "clock_adjtime", "clock_adjtime64",
+    "clock_getres", "clock_getres_time64", "clock_gettime", "clock_gettime64",
+    "clock_nanosleep", "clock_nanosleep_time64", "close", "close_range", "connect",
+    "copy_file_range", "creat", "dup", "dup2", "dup3", "epoll_create", "epoll_create1",
+    "epoll_ctl", "epoll_ctl_old", "epoll_pwait", "epoll_pwait2", "epoll_wait", "epoll_wait_old",
+    "eventfd", "eventfd2", "execve", "execveat", "exit", "exit_group", "faccessat",
+    "faccessat2", "fadvise64", "fadvise64_64", "fallocate", "fanotify_mark", "fchdir", "fchmod",
+    "fchmodat", "fchmodat2", "fchown", "fchown32", "fchownat", "fcntl", "fcntl64", "fdatasync",
+    "fgetxattr", "flistxattr", "flock", "fork", "fremovexattr", "fsetxattr", "fstat", "fstat64",
+    "fstatat64", "fstatfs", "fstatfs64", "fsync", "ftruncate", "ftruncate64", "futex",
+    "futex_requeue", "futex_time64", "futex_wait", "futex_waitv", "futex_wake", "futimesat",
+    "getcpu", "getcwd", "getdents", "getdents64", "getegid", "getegid32", "geteuid",
+    "geteuid32", "getgid", "getgid32", "getgroups", "getgroups32", "getitimer", "getpeername",
+    "getpgid", "getpgrp", "getpid", "getppid", "getpriority", "getrandom", "getresgid",
+    "getresgid32", "getresuid", "getresuid32", "getrlimit", "get_robust_list", "getrusage",
+    "getsid", "getsockname", "getsockopt", "get_thread_area", "gettid", "gettimeofday",
+    "getuid", "getuid32", "getxattr", "getxattrat", "inotify_add_watch", "inotify_init",
+    "inotify_init1", "inotify_rm_watch", "io_cancel", "ioctl", "io_destroy", "io_getevents",
+    "io_pgetevents", "io_pgetevents_time64", "ioprio_get", "ioprio_set", "io_setup",
+    "io_submit", "ipc", "kill", "landlock_add_rule", "landlock_create_ruleset",
+    "landlock_restrict_self", "lchown", "lchown32", "lgetxattr", "link", "linkat", "listen",
+    "listmount", "listxattr", "listxattrat", "llistxattr", "_llseek", "lremovexattr", "lseek",
+    "lsetxattr", "lstat", "lstat64", "madvise", "map_shadow_stack", "membarrier",
+    "memfd_create", "memfd_secret", "mincore", "mkdir", "mkdirat", "mknod", "mknodat", "mlock",
+    "mlock2", "mlockall", "mmap", "mmap2", "mprotect", "mq_getsetattr", "mq_notify", "mq_open",
+    "mq_timedreceive", "mq_timedreceive_time64", "mq_timedsend", "mq_timedsend_time64",
+    "mq_unlink", "mremap", "mseal", "msgctl", "msgget", "msgrcv", "msgsnd", "msync", "munlock",
+    "munlockall", "munmap", "name_to_handle_at", "nanosleep", "newfstatat", "_newselect",
+    "open", "openat", "openat2", "pause", "pidfd_open", "pidfd_send_signal", "pipe", "pipe2",
+    "pkey_alloc", "pkey_free", "pkey_mprotect", "poll", "ppoll", "ppoll_time64", "prctl",
+    "pread64", "preadv", "preadv2", "prlimit64", "process_mrelease", "pselect6",
+    "pselect6_time64", "pwrite64", "pwritev", "pwritev2", "read", "readahead", "readlink",
+    "readlinkat", "readv", "recv", "recvfrom", "recvmmsg", "recvmmsg_time64", "recvmsg",
+    "remap_file_pages", "removexattr", "removexattrat", "rename", "renameat", "renameat2",
+    "restart_syscall", "riscv_hwprobe", "rmdir", "rseq", "rt_sigaction", "rt_sigpending",
+    "rt_sigprocmask", "rt_sigqueueinfo", "rt_sigreturn", "rt_sigsuspend", "rt_sigtimedwait",
+    "rt_sigtimedwait_time64", "rt_tgsigqueueinfo", "sched_getaffinity", "sched_getattr",
+    "sched_getparam", "sched_get_priority_max", "sched_get_priority_min", "sched_getscheduler",
+    "sched_rr_get_interval", "sched_rr_get_interval_time64", "sched_setaffinity",
+    "sched_setattr", "sched_setparam", "sched_setscheduler", "sched_yield", "seccomp", "select",
+    "semctl", "semget", "semop", "semtimedop", "semtimedop_time64", "send", "sendfile",
+    "sendfile64", "sendmmsg", "sendmsg", "sendto", "setfsgid", "setfsgid32", "setfsuid",
+    "setfsuid32", "setgid", "setgid32", "setgroups", "setgroups32", "setitimer", "setpgid",
+    "setpriority", "setregid", "setregid32", "setresgid", "setresgid32", "setresuid",
+    "setresuid32", "setreuid", "setreuid32", "setrlimit", "set_robust_list", "setsid",
+    "setsockopt", "set_thread_area", "set_tid_address", "setuid", "setuid32", "setxattr",
+    "setxattrat", "shmat", "shmctl", "shmdt", "shmget", "shutdown", "sigaltstack", "signalfd",
+    "signalfd4", "sigprocmask", "sigreturn", "socketcall", "socketpair", "splice", "stat",
+    "stat64", "statfs", "statfs64", "statmount", "statx", "symlink", "symlinkat", "sync",
+    "sync_file_range", "syncfs", "sysinfo", "tee", "tgkill", "time", "timer_create",
+    "timer_delete", "timer_getoverrun", "timer_gettime", "timer_gettime64", "timer_settime",
+    "timer_settime64", "timerfd_create", "timerfd_gettime", "timerfd_gettime64",
+    "timerfd_settime", "timerfd_settime64", "times", "tkill", "truncate", "truncate64",
+    "ugetrlimit", "umask", "uname", "unlink", "unlinkat", "uretprobe", "utime", "utimensat",
+    "utimensat_time64", "utimes", "vfork", "vmsplice", "wait4", "waitid", "waitpid", "write",
+    "writev"
+   ],
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "process_vm_readv", "process_vm_writev", "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"minKernel": "4.8"}},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 3, "op": "SCMP_CMP_LT"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 7, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 8, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 9, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 10, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 13, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 14, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 15, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 17, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 18, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 21, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 22, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 24, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 26, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 27, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 28, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 29, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 30, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 31, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 32, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 33, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 35, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 36, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 39, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 41, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 42, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 43, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 44, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 45, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 0, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 8, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 131072, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 131080, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 4294967295, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "sync_file_range2", "swapcontext"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"arches": ["ppc64le"]}},
+  {"names": [
+    "arm_fadvise64_64", "arm_sync_file_range", "sync_file_range2", "breakpoint", "cacheflush",
+    "set_tls"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"arches": ["arm", "arm64"]}},
+  {"names": [
+    "arch_prctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"arches": ["amd64", "x32"]}},
+  {"names": [
+    "modify_ldt"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"arches": ["amd64", "x32", "x86"]}},
+  {"names": [
+    "s390_pci_mmio_read", "s390_pci_mmio_write", "s390_runtime_instr"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"arches": ["s390", "s390x"]}},
+  {"names": [
+    "riscv_flush_icache"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"arches": ["riscv64"]}},
+  {"names": [
+    "open_by_handle_at"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_DAC_READ_SEARCH"]}},
+  {"names": [
+    "bpf", "clone", "clone3", "fanotify_init", "fsconfig", "fsmount", "fsopen", "fspick",
+    "lookup_dcookie", "lsm_get_self_attr", "lsm_list_modules", "lsm_set_self_attr", "mount",
+    "mount_setattr", "move_mount", "open_tree", "perf_event_open", "quotactl", "quotactl_fd",
+    "setdomainname", "sethostname", "setns", "syslog", "umount", "umount2", "unshare"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_ADMIN"]}},
+  {"names": [
+    "reboot"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_BOOT"]}},
+  {"names": [
+    "chroot"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_CHROOT"]}},
+  {"names": [
+    "delete_module", "init_module", "finit_module"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_MODULE"]}},
+  {"names": [
+    "acct"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_PACCT"]}},
+  {"names": [
+    "kcmp", "pidfd_getfd", "process_madvise", "process_vm_readv", "process_vm_writev", "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_PTRACE"]}},
+  {"names": [
+    "iopl", "ioperm"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_RAWIO"]}},
+  {"names": [
+    "settimeofday", "stime", "clock_settime", "clock_settime64"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_TIME"]}},
+  {"names": [
+    "vhangup"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_TTY_CONFIG"]}},
+  {"names": [
+    "get_mempolicy", "mbind", "set_mempolicy", "set_mempolicy_home_node"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_NICE"]}},
+  {"names": [
+    "syslog"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYSLOG"]}},
+  {"names": [
+    "bpf"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_BPF"]}},
+  {"names": [
+    "perf_event_open"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_PERFMON"]}},
+  {"names": [
+    "chroot", "clone", "clone3", "fsconfig", "fsmount", "fsopen", "fspick", "mount",
+    "mount_setattr", "move_mount", "open_tree", "pivot_root", "setdomainname", "sethostname",
+    "setns", "umount", "umount2", "unshare"
+   ],
+   "action": "SCMP_ACT_ALLOW"}
+ ]
+}
+"@
+
+# The docker CLI reads the file and sends its contents, so it lives on this
+# machine. Rewritten every time: it is a cache. Returns the path, or ''.
+function Write-SeccompProfile {
+    $dir = Get-StateDirPath
+    $file = Join-Path $dir "seccomp-nested-$SandboxVersion.json"
+    try {
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+        $tmp = "$file.tmp$([System.IO.Path]::GetRandomFileName())"
+        $text = ($SeccompProfile -replace "`r`n", "`n") + "`n"
+        [System.IO.File]::WriteAllBytes($tmp, [System.Text.UTF8Encoding]::new($false).GetBytes($text))
+        Move-Item -LiteralPath $tmp -Destination $file -Force
+        return $file
+    } catch { return '' }
+}
+
+function Test-ImageHasApptainer {
+    $v = (& docker image inspect -f '{{index .Config.Labels "sandbox.apptainer"}}' $Image 2>$null | Out-String).Trim()
+    return ($LASTEXITCODE -eq 0 -and [bool]$v)
+}
+
+# Start a container with the given options plus the session's hardening, and
+# do in it what Apptainer does first: a user namespace mapped to root, with a
+# mount namespace inside it. Returns @{ Ok = $bool; Error = "the last line" }.
+# See Invoke-GpuProbe for why stderr lines are read through Exception.Message.
+function Invoke-NestProbe {
+    param([string[]]$Options)
+    $ok = $false
+    try {
+        $lines = @(& docker run --rm @Options --cap-drop=ALL --security-opt=no-new-privileges `
+                       $Image unshare -Urm true 2>&1 | ForEach-Object {
+                           if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
+                       })
+        $ok = ($LASTEXITCODE -eq 0)
+    } catch { $lines = @($_.Exception.Message) }
+    $lines = @($lines | ForEach-Object { $_ -split "`r?`n" } |
+               Where-Object { $_.Trim() -and $_ -notlike "Run 'docker run --help'*" })
+    $err = ''
+    if (-not $ok -and $lines.Count -gt 0) { $err = $lines[-1].Trim() }
+    return @{ Ok = $ok; Error = $err }
+}
+
+# Works out the options a session needs. Returns @{ Ok; Args; Error; Why;
+# AppArmor }, where Why is fuse | apparmor | apparmor-custom | other. Shared by
+# the launch (which refuses) and by doctor (which reports).
+function Resolve-NestArgs {
+    $r = @{ Ok = $false; Args = @(); Error = ''; Why = 'other'; AppArmor = '' }
+    $file = Write-SeccompProfile
+    if (-not $file) {
+        $r.Error = "could not write the seccomp profile under $(Get-StateDirPath)"
+        return $r
+    }
+    $base = @("--security-opt=seccomp=$file", '--device=/dev/fuse')
+
+    $secopts = (& docker info --format '{{.SecurityOptions}}' 2>$null | Out-String)
+    if ($secopts -notmatch 'name=apparmor') {
+        $p = Invoke-NestProbe $base
+        if ($p.Ok) { $r.Ok = $true; $r.Args = $base; return $r }
+        $r.Error = $p.Error
+        if ($p.Error -like '*/dev/fuse*') { $r.Why = 'fuse' }
+        return $r
+    }
+
+    $custom = [bool]$env:SANDBOX_APPARMOR_PROFILE
+    $profileName = if ($custom) { $env:SANDBOX_APPARMOR_PROFILE } else { $ApparmorProfileDefault }
+    $p = Invoke-NestProbe ($base + @("--security-opt=apparmor=$profileName"))
+    if ($p.Ok) {
+        $r.Ok = $true; $r.AppArmor = $profileName
+        $r.Args = $base + @("--security-opt=apparmor=$profileName")
+        return $r
+    }
+    $r.Error = $p.Error
+    if ($p.Error -like '*/dev/fuse*') { $r.Why = 'fuse'; return $r }
+    # A profile asked for by name is the answer or it is not.
+    if ($custom) { $r.Why = 'apparmor-custom'; return $r }
+    # Without Ubuntu's restriction no profile is needed, only to step out of
+    # docker-default.
+    $p = Invoke-NestProbe ($base + @('--security-opt=apparmor=unconfined'))
+    if ($p.Ok) {
+        $r.Ok = $true; $r.AppArmor = 'unconfined'; $r.Error = ''
+        $r.Args = $base + @('--security-opt=apparmor=unconfined')
+        return $r
+    }
+    $r.Error = $p.Error
+    $r.Why = if ($p.Error -like '*/dev/fuse*') { 'fuse' } else { 'apparmor' }
+    return $r
+}
+
+function Get-NestArgs {
+    # Always an array, never $null (see Get-GitEnvArgs).
+    $nestArgs = @()
+    if (-not $script:SandboxApptainer) { return ,$nestArgs }
+    $r = Resolve-NestArgs
+    if (-not $r.Ok) {
+        $reason = if ($r.Error) { $r.Error } else { 'the probe container failed without saying why' }
+        Write-Note "--sandbox-apptainer: docker could not start a session that can run Apptainer:"
+        Write-Note "  $reason"
+        switch ($r.Why) {
+            'fuse' {
+                Write-Note "  The docker daemon's host has no /dev/fuse, which Apptainer needs to mount"
+                Write-Note "  an image. Is Docker Desktop on its WSL 2 backend?"
+            }
+            'apparmor-custom' {
+                Write-Note "  SANDBOX_APPARMOR_PROFILE names `"$($env:SANDBOX_APPARMOR_PROFILE)`". Is it loaded on the docker"
+                Write-Note "  daemon's host (sudo aa-status), and does it allow user namespaces?"
+            }
+            'apparmor' {
+                Write-Note "  AppArmor on the docker daemon's host does not let a container create user"
+                Write-Note "  namespaces (Ubuntu 23.10 and later). Allow it for the sandbox by loading"
+                Write-Note "  this profile there, once, as root. It survives reboots:"
+                foreach ($line in @(
+                    '',
+                    "sudo tee /etc/apparmor.d/$ApparmorProfileDefault >/dev/null <<'EOF'",
+                    'abi <abi/4.0>,',
+                    'include <tunables/global>',
+                    '',
+                    "profile $ApparmorProfileDefault flags=(unconfined) {",
+                    '  userns,',
+                    '}',
+                    'EOF',
+                    "sudo apparmor_parser -r /etc/apparmor.d/$ApparmorProfileDefault",
+                    '')) { [Console]::Error.WriteLine($line) }
+                Write-Note "  Then start the session again."
+            }
+            default {
+                Write-Note "  User namespaces may be switched off on the docker daemon's host."
+            }
+        }
+        exit 1
+    }
+    if (-not (Test-ImageHasApptainer)) {
+        Write-Note "--sandbox-apptainer: this image has no Apptainer in it. Add it with:"
+        Write-Note "  & ([scriptblock]::Create((irm $RawBase/install/$Agent.ps1))) -WithApptainer"
+    }
+    Write-Note "--sandbox-apptainer: this session can create user namespaces and mount"
+    Write-Note "  inside them, so Apptainer runs. The container is still the boundary,"
+    Write-Note "  but more of the host's kernel is reachable from inside it."
+    $nestArgs = @($r.Args)
+    return ,$nestArgs
+}
+
 function Invoke-Container {
     param([string[]]$Passthrough)
     $name = "$Agent-$(Get-User)-$(Get-ProjectSlug)-$([DateTimeOffset]::Now.ToUnixTimeSeconds())"
@@ -1209,7 +1780,7 @@ function Invoke-Container {
         '--name', $name,
         '-v', "$(Get-HostWorkdir):$workdir",
         '-w', $workdir
-    ) + $MountArgs + @($script:HostMountArgs) + @(Get-GitEnvArgs) + @(Get-GpuArgs) + @(
+    ) + $MountArgs + @($script:HostMountArgs) + @(Get-GitEnvArgs) + @(Get-GpuArgs) + @(Get-NestArgs) + @(
         '--cap-drop=ALL',
         '--security-opt=no-new-privileges',
         $Image, $AgentBin
@@ -1273,6 +1844,30 @@ function Show-Doctor {
             Write-Host "                      through ($($probe.Error)) — is Docker Desktop on its WSL 2 backend?"
         } else {
             Write-Host "  gpu                 none"
+        }
+    }
+
+    # Whether --sandbox-apptainer would work, and whether there is an Apptainer
+    # for it to run. Probed whether or not the flag was given.
+    & docker image inspect $Image 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        if (Test-ImageHasApptainer) { Write-Host "  apptainer in image  yes" }
+        else { Write-Host "  apptainer in image  no — re-run the installer with -WithApptainer to add it" }
+        $nest = Resolve-NestArgs
+        if ($nest.Ok) {
+            if (-not $nest.AppArmor) { Write-Host "  nested containers   ok — run Apptainer with --sandbox-apptainer" }
+            elseif ($nest.AppArmor -eq 'unconfined') { Write-Host "  nested containers   ok (AppArmor: unconfined) — run Apptainer with --sandbox-apptainer" }
+            else { Write-Host "  nested containers   ok (AppArmor profile $($nest.AppArmor)) — run Apptainer with --sandbox-apptainer" }
+        } else {
+            $reason = if ($nest.Error) { $nest.Error } else { 'the probe failed without saying why' }
+            Write-Host "  nested containers   UNAVAILABLE ($reason)"
+            switch ($nest.Why) {
+                'fuse'            { Write-Host "                      the docker host has no /dev/fuse" }
+                'apparmor'        { Write-Host "                      AppArmor needs a profile loaded once, as root; a launch"
+                                    Write-Host "                      with --sandbox-apptainer prints the commands" }
+                'apparmor-custom' { Write-Host "                      is the profile in SANDBOX_APPARMOR_PROFILE loaded? (sudo aa-status)" }
+                default           { Write-Host "                      are user namespaces switched off on the docker host?" }
+            }
         }
     }
 
@@ -1357,6 +1952,7 @@ which are only recognised in first position:
   --sandbox-git [args...]            also forward a git credential (see below)
   --sandbox-gpu [args...]            require an NVIDIA GPU; refuse to start without one
   --sandbox-no-gpu [args...]         leave the GPU out, even when there is one
+  --sandbox-apptainer [args...]      let Apptainer run inside the session (see below)
   --sandbox-ro PATH [args...]        also mount PATH read-only, repeatable (see below)
   --sandbox-rw PATH [args...]        also mount PATH read-write, repeatable (see below)
   --sandbox-doctor                   report on image, volumes and versions
@@ -1376,6 +1972,13 @@ PyTorch and the like bring their own. It keeps the sandbox's boundary, but
 widens the kernel surface the agent reaches and lets it use GPU time and
 memory. --sandbox-no-gpu leaves it out. --sandbox-gpu asks Docker even when
 no driver shows here, and refuses to start without a GPU.
+
+--sandbox-apptainer lets the agent run Apptainer containers inside the
+session. It allows what unprivileged Apptainer needs and a stock container is
+denied: creating user namespaces, mounting inside them, and /dev/fuse. The
+sandbox stays the boundary, with the same dropped capabilities, but more of
+the kernel is reachable from inside it, so it is opt-in. Apptainer itself is
+in the image only if the installer was run with -WithApptainer.
 
 --sandbox-ro PATH (or --sandbox-ro=PATH) mounts a host directory or file into
 the session read-only, at the same path it has on the host (C:\data becomes
@@ -1412,6 +2015,9 @@ Environment:
   SANDBOX_GIT=1               same as --sandbox-git
   SANDBOX_GPU=1               same as --sandbox-gpu
   SANDBOX_NO_GPU=1            same as --sandbox-no-gpu
+  SANDBOX_APPTAINER=1         same as --sandbox-apptainer
+  SANDBOX_APPARMOR_PROFILE=N  with --sandbox-apptainer, the AppArmor profile to
+                              run under, if not the default sandbox-userns
   SANDBOX_WORKDIR=/workspace  mount the project at this fixed path instead
                               (its agent state is then shared with every
                               other project run the same way)
@@ -1426,6 +2032,7 @@ function Invoke-LauncherMain {
     $script:SandboxGit = [bool]$env:SANDBOX_GIT
     $script:SandboxGpu = [bool]$env:SANDBOX_GPU
     $script:SandboxNoGpu = [bool]$env:SANDBOX_NO_GPU
+    $script:SandboxApptainer = [bool]$env:SANDBOX_APPTAINER
     $script:ReadOnlyPaths = @()
     $script:ReadWritePaths = @()
     while ($rest.Count -gt 0) {
@@ -1440,6 +2047,9 @@ function Invoke-LauncherMain {
             $rest = @($rest | Select-Object -Skip 1)
         } elseif ($a -eq '--sandbox-no-gpu') {
             $script:SandboxNoGpu = $true; $script:SandboxGpu = $false
+            $rest = @($rest | Select-Object -Skip 1)
+        } elseif ($a -eq '--sandbox-apptainer') {
+            $script:SandboxApptainer = $true
             $rest = @($rest | Select-Object -Skip 1)
         } elseif ($a -eq '--sandbox-ro') {
             if ($rest.Count -lt 2) { Stop-Launcher "--sandbox-ro needs a path" }
@@ -1536,11 +2146,18 @@ function Invoke-PreRun {
 
     Write-Note "Codex $latest available (have: $(if ($current) { $current } else { 'none' })); rebuilding — this can take a minute..."
     $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $src 'Dockerfile')).Hash.ToLower()
+    # An image the installer built with -WithApptainer keeps its Apptainer
+    # through this rebuild; the label is the record of that choice.
+    $apptainerArgs = @()
+    if (Test-ImageHasApptainer) {
+        $apptainerArgs = @('--build-arg', 'WITH_APPTAINER=1', '--label', 'sandbox.apptainer=1')
+    }
     & docker build -q `
         --build-arg "CODEX_VERSION=$latest" `
         --label "codex_version=$latest" `
         --label "sandbox.dockerfile_sha=$sha" `
         --label "sandbox.installer_version=$SandboxVersion" `
+        @apptainerArgs `
         -t $Image $src | Out-Null
     if ($LASTEXITCODE -eq 0) { Write-Note "now on Codex $latest" }
     else { Write-Note "rebuild failed; running the existing image" }
@@ -1551,7 +2168,7 @@ Invoke-LauncherMain @args
 $AssetShim = @'
 @echo off
 rem Shim so `codex-sandbox` works from cmd.exe and never trips execution policy.
-rem Installed by the agent-sandbox installer (v1.6.0).
+rem Installed by the agent-sandbox installer (v1.7.0).
 setlocal
 set "SANDBOX_PS1=%~dp0codex-sandbox.ps1"
 where pwsh >nul 2>nul
@@ -1565,7 +2182,7 @@ exit /b %ERRORLEVEL%
 $AssetConfigToml = @'
 # Codex autonomy inside the container. The container is the security
 # boundary, so Codex's own OS-level sandbox is turned off and approvals
-# are disabled. Seeded by the agent-sandbox installer (v1.6.0);
+# are disabled. Seeded by the agent-sandbox installer (v1.7.0);
 # your edits here are preserved across upgrades.
 approval_policy = "never"
 sandbox_mode = "danger-full-access"
@@ -1690,6 +2307,7 @@ function Invoke-Main {
     $script:BinDirPath = if ($Prefix) { $Prefix } else { Join-Path $home_ 'bin' }
     $script:SrcDirPath = if ($SrcDir) { $SrcDir } else { Join-Path $home_ 'codex-sandbox' }
     $script:Image      = "$script:ImageBasename-$(Get-SandboxUser)"
+    $script:WithApptainer = Resolve-Apptainer ([bool]$WithApptainer) ([bool]$WithoutApptainer)
 
     if ($Check)     { exit (Invoke-Check) }
     if ($Uninstall) { Invoke-Uninstall; exit 0 }

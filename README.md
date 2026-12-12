@@ -90,6 +90,7 @@ Everything else you pass is handed to the agent untouched. The launcher recognis
 | `--sandbox-git` | also forward a git credential, so the agent can push — see [Git](#git) |
 | `--sandbox-docker` | also mount the host Docker socket, so the agent can use Docker — see [Docker](#docker-inside-the-sandbox) |
 | `--sandbox-gpu` / `--sandbox-no-gpu` | require an NVIDIA GPU / leave it out; by default one is passed through when available — see [GPUs](#gpus) |
+| `--sandbox-apptainer` | let the agent run Apptainer containers inside the session — see [Apptainer](#apptainer-inside-the-sandbox) |
 | `--sandbox-ro PATH` | also mount a host directory or file read-only; repeatable — see [Sharing read-only data](#sharing-read-only-data) |
 | `--sandbox-rw PATH` | also mount a host directory or file read-write; repeatable — see [Sharing writable directories](#sharing-writable-directories) |
 | `--sandbox-tmux` / `--sandbox-tmux-detached` | run inside a tmux session for this project |
@@ -233,6 +234,93 @@ A GPU does not open the sandbox the way `--sandbox-docker` does: the agent gets
 a device, not a way to start containers or mount host paths. It is not nothing
 either — see [Security notes](#security-notes).
 
+## Apptainer inside the sandbox
+
+The agent can run [Apptainer](https://apptainer.org/) containers inside its
+session: pull and run images, and build them from definition files. It is off
+by default and takes two steps.
+
+**1. Put Apptainer in the image.** Once; later upgrades remember it. It adds
+about 200 MB, which is why it is not there by default.
+
+```bash
+curl -fsSL .../install/claude.sh | bash -s -- --with-apptainer   # new install
+claude-sandbox --sandbox-upgrade --with-apptainer                # existing install
+```
+
+**2. Start the session with `--sandbox-apptainer`.**
+
+```bash
+claude-sandbox --sandbox-apptainer --dangerously-skip-permissions
+```
+
+On most hosts that is everything. One kind of host needs a third step, once.
+
+### Ubuntu 23.10 and later (including 24.04): load one AppArmor profile
+
+Apptainer works by creating a *user namespace*, and on these releases AppArmor
+stops a container from using one. You do not have to work out whether this is
+you: on a host that needs it, `--sandbox-apptainer` stops and prints these same
+commands. Run them once, then start the session again.
+
+```bash
+sudo tee /etc/apparmor.d/sandbox-userns >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile sandbox-userns flags=(unconfined) {
+  userns,
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/sandbox-userns
+```
+
+This needs `sudo`, which is why the launcher prints it instead of running it.
+It survives reboots, and one profile covers every user and both agents on the
+machine.
+
+### Every other host: nothing extra
+
+| Host | What you do |
+| --- | --- |
+| Ubuntu 23.10 or later | load the profile above, once |
+| AppArmor without that restriction (Debian, Ubuntu 22.04 and earlier) | nothing: the launcher detects it and steps out of Docker's default AppArmor profile for that session |
+| No AppArmor (WSL2, Docker Desktop) | nothing |
+
+`claude-sandbox --sandbox-doctor` says which of these you are, without starting
+a session:
+
+```
+  apptainer in image  yes
+  nested containers   ok (AppArmor profile sandbox-userns) — run Apptainer with --sandbox-apptainer
+```
+
+If your administrator loads AppArmor profiles under their own names, set
+`SANDBOX_APPARMOR_PROFILE=their-name` and the launcher uses that one instead of
+`sandbox-userns`.
+
+### Good to know
+
+- **Images and builds work as usual:** `apptainer pull`, `run`, `exec`, and
+  `apptainer build` from a definition file. For an Alpine (musl) base image,
+  add `--ignore-fakeroot-command` to `apptainer build`.
+- **Apptainer's cache is lost when the session ends**, because it lives in the
+  container's home. To keep pulled images between sessions, point
+  `APPTAINER_CACHEDIR` at a directory inside the project.
+- **`SANDBOX_APPTAINER=1`** is the same as the flag, for your shell profile.
+- **Tested on Linux and WSL2.** The flag exists on macOS and native Windows
+  too, but has not been tried against Docker Desktop there, nor against a
+  daemon that enforces SELinux.
+
+**What the flag changes.** A stock container may not create user namespaces,
+mount inside them, or open `/dev/fuse`; Apptainer needs all three. The flag
+allows exactly those: it replaces Docker's seccomp profile with a copy that
+also permits the namespace and mount calls (not `seccomp=unconfined`: everything
+else Docker blocks stays blocked), adds `/dev/fuse`, and on an AppArmor host
+runs the session under a profile that permits user namespaces. The dropped
+capabilities and `no-new-privileges` stay. See [Security notes](#security-notes)
+for what that costs.
+
 ## Sharing read-only data
 
 Some work needs more than the project: a dataset next to it, a reference
@@ -363,7 +451,7 @@ curl -fsSL .../install/claude.sh | bash -s -- --uninstall   # remove files and i
 curl -fsSL .../install/claude.sh | bash -s -- --uninstall --purge   # also delete the volumes
 ```
 
-`--uninstall` deliberately leaves the named volumes alone, so uninstalling doesn't log you out. `--purge` deletes them and asks first. Other flags: `--force`, `--prefix DIR`, `--src-dir DIR`, `--no-build`, `--no-path-edit`, `--yes`, `--quiet`, `--help`. In PowerShell they're `-Check`, `-Uninstall`, `-Purge`, `-Force`, `-Prefix`, `-PrintPath`, and so on; because a piped script can't take arguments, use:
+`--uninstall` deliberately leaves the named volumes alone, so uninstalling doesn't log you out. `--purge` deletes them and asks first. Other flags: `--force`, `--prefix DIR`, `--src-dir DIR`, `--no-build`, `--no-path-edit`, `--yes`, `--quiet`, `--help`, and `--with-apptainer` / `--without-apptainer` (see [Apptainer](#apptainer-inside-the-sandbox)). In PowerShell they're `-Check`, `-Uninstall`, `-Purge`, `-Force`, `-Prefix`, `-PrintPath`, `-WithApptainer`, and so on; because a piped script can't take arguments, use:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.ps1))) -Check
@@ -468,6 +556,7 @@ If something looks wrong, `claude-sandbox --sandbox-doctor` (or `codex-sandbox -
 - **Egress is unrestricted by default** in these launchers. For defense against exfiltration, adapt the default-deny firewall from Anthropic's [reference devcontainer](https://github.com/anthropics/claude-code/tree/main/.devcontainer) (`init-firewall.sh` + `NET_ADMIN`/`NET_RAW` caps) — and be prepared to maintain a domain allowlist for package registries your projects use.
 - **The Docker socket is a conscious opt-in, and it ends the sandbox.** By default no socket is mounted and no privileged flags are passed; the Docker CLI that ships in the image has no daemon to reach. `--sandbox-docker` changes that for one session, and with it an autonomous agent can start a sibling container that mounts any host path — that is a sandbox escape by design, not a bug in it. It escalates nothing you did not already hold (docker access without `sudo` is root-equivalent on a rootful daemon), but it delegates that to a session that can be prompt-injected. Use [rootless Docker](https://docs.docker.com/engine/security/rootless/) if you use the flag routinely, and see [Docker inside the sandbox](#docker-inside-the-sandbox). Mounting the socket `:ro` is not a mitigation — it restricts the mount, not the API.
 - **A GPU is passed through by default, and it is a smaller grant than it looks, but not none.** When docker can supply an NVIDIA GPU, the session gets it (see [GPUs](#gpus)). The NVIDIA toolkit adds the device nodes and bind-mounts the driver's libraries read-only; the hardening stays on, and the agent runs as your UID, so it gains a device and no way out of the container. What does change: the agent can reach the NVIDIA kernel driver, a large surface whose bugs are fixed in driver updates, so keep the driver current. It can also use GPU time and memory that other work on the machine wanted, which matters on a shared server. `SANDBOX_NO_GPU=1` turns it off for good.
+- **`--sandbox-apptainer` keeps the boundary but widens the kernel surface.** With it the agent can create user namespaces and become root *inside one*. That root maps to nothing outside the namespace, the capabilities stay dropped, and no host path or socket is added, so unlike `--sandbox-docker` the container remains the boundary. What changes is how much of the host's kernel a session can reach: namespace and mount code that an unprivileged container normally cannot call, which is where container escapes have historically been found and why Ubuntu restricts it. The seccomp filter stays on, as Docker's default plus those calls only. Opt-in per launch, and announced every time. On Ubuntu 23.10 and later the AppArmor profile it needs is one you load yourself, as root; it is unconfined apart from allowing user namespaces, and only containers started with the flag run under it.
 - **Non-root inside the container** (`agent` user) is required by Claude Code's bypass flag and is good hygiene for both agents regardless.
 - **About `curl … | bash`.** It's the same delivery Claude Code itself uses, and it deserves the same scrutiny as any other. The scripts are plain, readable, and at a stable URL, so you can look first:
 

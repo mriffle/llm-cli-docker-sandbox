@@ -23,6 +23,15 @@
 #                            by ';' (default none: --gpus is refused the way a
 #                            daemon without the NVIDIA toolkit refuses it)
 #   FAKE_DOCKER_GPU_ERR      the refusal's text, when there are no GPUs
+#   FAKE_DOCKER_APPARMOR     non-empty: the daemon enforces AppArmor, so a
+#                            container under docker-default cannot mount
+#   FAKE_DOCKER_APPARMOR_LOADED  space-separated names of the AppArmor profiles
+#                            loaded on the daemon's host (`unconfined` always is)
+#   FAKE_DOCKER_USERNS_RESTRICTED  non-empty: Ubuntu 23.10+'s restriction, under
+#                            which an unconfined process gets no capabilities
+#                            in a user namespace it creates
+#   FAKE_DOCKER_NO_FUSE      non-empty: the daemon's host has no /dev/fuse
+#   FAKE_DOCKER_USERNS_OFF   non-empty: user namespaces are disabled outright
 set -u
 
 S="${FAKE_DOCKER_STATE:?FAKE_DOCKER_STATE must be set}"
@@ -80,6 +89,12 @@ info)
     if [ "${1:-}" = "-f" ] || [ "${1:-}" = "--format" ]; then
         case "${2:-}" in
             *OSType*) printf '%s\n' "${FAKE_DOCKER_OSTYPE:-linux}" ;;
+            *SecurityOptions*)
+                if [ -n "${FAKE_DOCKER_APPARMOR:-}" ]; then
+                    printf '[name=apparmor name=seccomp,profile=builtin name=cgroupns]\n'
+                else
+                    printf '[name=seccomp,profile=builtin name=cgroupns]\n'
+                fi ;;
             *DockerRootDir*) printf '%s\n' "$S/root" ;;
             *) printf '\n' ;;
         esac
@@ -191,7 +206,7 @@ build)
 run)
     # Only the shapes the installers actually use: inspecting or repairing a
     # volume's ownership, and seeding Codex's config.toml.
-    mounted=''; want_uid=''; rest=''
+    mounted=''; want_uid=''; rest=''; secopts=''; devices=''
     while [ $# -gt 0 ]; do
         case "$1" in
             -v|--volume)
@@ -207,7 +222,12 @@ run)
             --user) shift ;;
             --entrypoint) shift; rest="$rest --entrypoint" ;;
             --name) shift ;;
-            --cap-drop=*|--security-opt=*) ;;
+            --cap-drop=*) ;;
+            # One per line: a seccomp profile's path may contain spaces.
+            --security-opt=*) secopts="$secopts${1#--security-opt=}
+" ;;
+            --device=*) devices="$devices${1#--device=}
+" ;;
             *) rest="$rest $1" ;;
         esac
         shift
@@ -229,6 +249,57 @@ run)
                 exit 125
             fi
             printf '%s\n' "$FAKE_DOCKER_GPUS" | tr ';' '\n' | awk '{ printf "GPU %d: %s (UUID: GPU-fake-%d)\n", NR - 1, $0, NR - 1 }'
+            exit 0 ;;
+        *"unshare -Urm"*)
+            # The nested-container probe: a user namespace mapped to root with
+            # a mount namespace inside it, which is what Apptainer does first.
+            # Answers the way a real daemon does for each thing in its way.
+            apparmor=''; seccomp=''
+            while IFS= read -r _o; do
+                case "$_o" in
+                    apparmor=*) apparmor=${_o#apparmor=} ;;
+                    seccomp=*)  seccomp=${_o#seccomp=} ;;
+                esac
+            done <<SECOPTS
+$secopts
+SECOPTS
+            # The CLI reads the profile itself, before the daemon hears of it.
+            if [ -n "$seccomp" ] && [ ! -r "$seccomp" ]; then
+                printf 'docker: opening seccomp profile (%s) failed: open %s: no such file or directory\n' "$seccomp" "$seccomp" >&2
+                exit 125
+            fi
+            case "$devices" in
+                */dev/fuse*)
+                    if [ -n "${FAKE_DOCKER_NO_FUSE:-}" ]; then
+                        printf 'docker: Error response from daemon: error gathering device information while adding custom device "/dev/fuse": no such file or directory\n\nRun '"'"'docker run --help'"'"' for more information\n' >&2
+                        exit 125
+                    fi ;;
+            esac
+            if [ -n "${FAKE_DOCKER_APPARMOR:-}" ]; then
+                case "$apparmor" in
+                    ''|unconfined) ;;
+                    *)  case " ${FAKE_DOCKER_APPARMOR_LOADED:-} " in
+                            *" $apparmor "*) ;;
+                            *)  printf 'docker: Error response from daemon: failed to create task for container: failed to create shim task: OCI runtime create failed: runc create failed: unable to start container process: error during container init: unable to apply apparmor profile: apparmor failed to apply profile: write /proc/self/attr/apparmor/exec: no such file or directory: unknown\n\nRun '"'"'docker run --help'"'"' for more information\n' >&2
+                                exit 125 ;;
+                        esac ;;
+                esac
+            fi
+            # Docker's default profile, which is what applies with none given.
+            if [ -z "$seccomp" ] || ! grep -q '"unshare"' "$seccomp" 2>/dev/null; then
+                printf 'unshare: unshare failed: Operation not permitted\n' >&2; exit 1
+            fi
+            if [ -n "${FAKE_DOCKER_USERNS_OFF:-}" ]; then
+                printf 'unshare: unshare failed: No space left on device\n' >&2; exit 1
+            fi
+            if [ -n "${FAKE_DOCKER_APPARMOR:-}" ]; then
+                if [ -z "$apparmor" ]; then
+                    printf 'unshare: cannot change root filesystem propagation: Permission denied\n' >&2; exit 1
+                fi
+                if [ "$apparmor" = unconfined ] && [ -n "${FAKE_DOCKER_USERNS_RESTRICTED:-}" ]; then
+                    printf 'unshare: write failed /proc/self/uid_map: Operation not permitted\n' >&2; exit 1
+                fi
+            fi
             exit 0 ;;
         *docker.sock*)
             # The socket-group probe: `stat -c %g` on the socket as the daemon

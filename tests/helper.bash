@@ -53,6 +53,12 @@ common_setup() {
     # a CI runner. Tests that want a GPU set these explicitly.
     export SANDBOX_FAKE_NVIDIA_HOST=no
     unset FAKE_DOCKER_GPUS FAKE_DOCKER_GPU_ERR SANDBOX_GPU SANDBOX_NO_GPU
+    # And everything --sandbox-apptainer reads. A developer on Ubuntu may well
+    # export SANDBOX_APPARMOR_PROFILE in their shell; the fake daemon has no
+    # AppArmor unless a test says so.
+    unset SANDBOX_APPTAINER SANDBOX_APPARMOR_PROFILE WITH_APPTAINER
+    unset FAKE_DOCKER_APPARMOR FAKE_DOCKER_APPARMOR_LOADED FAKE_DOCKER_USERNS_RESTRICTED
+    unset FAKE_DOCKER_NO_FUSE FAKE_DOCKER_USERNS_OFF
 }
 
 common_teardown() {

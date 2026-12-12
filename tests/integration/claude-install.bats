@@ -229,6 +229,90 @@ make_v2_installer() {
     assert_docker_ran 'docker build'
 }
 
+# --- Apptainer in the image (opt-in) ----------------------------------------
+# About 200 MB that most sessions never use, so it is built in only on request
+# — and the request has to outlive the run that made it, because upgrading is
+# re-running the installer with no flags at all.
+
+@test "a plain install builds no Apptainer into the image" {
+    run_install claude
+    assert_success
+    refute_docker_ran 'WITH_APPTAINER'
+    refute_docker_ran 'sandbox.apptainer'
+    assert_file_contains "$(MANIFEST)" 'apptainer='
+    refute_file_contains "$(MANIFEST)" 'apptainer=1'
+}
+
+@test "--with-apptainer builds it in, labels the image, and records the choice" {
+    run_install claude --with-apptainer
+    assert_success
+    assert_docker_ran '--build-arg WITH_APPTAINER=1'
+    assert_docker_ran '--label sandbox.apptainer=1'
+    assert_file_contains "$(MANIFEST)" 'apptainer=1'
+}
+
+@test "--with-apptainer on an existing install rebuilds, and says why" {
+    run_install claude
+    : > "$FAKE_DOCKER_LOG"
+    run_install claude --with-apptainer
+    assert_success
+    assert_output_contains 'adding Apptainer'
+    assert_docker_ran '--build-arg WITH_APPTAINER=1'
+}
+
+@test "re-running with no flags keeps Apptainer, and rebuilds nothing" {
+    run_install claude --with-apptainer
+    : > "$FAKE_DOCKER_LOG"
+    run_install claude
+    assert_success
+    assert_output_contains 'is up to date'
+    refute_docker_ran 'docker build'
+    assert_file_contains "$(MANIFEST)" 'apptainer=1'
+}
+
+@test "a forced rebuild with no flags still builds Apptainer in" {
+    run_install claude --with-apptainer
+    : > "$FAKE_DOCKER_LOG"
+    run_install claude --force
+    assert_success
+    assert_docker_ran '--build-arg WITH_APPTAINER=1'
+    assert_docker_ran '--label sandbox.apptainer=1'
+}
+
+@test "--without-apptainer takes it back out, and that is remembered too" {
+    run_install claude --with-apptainer
+    : > "$FAKE_DOCKER_LOG"
+    run_install claude --without-apptainer
+    assert_success
+    assert_output_contains 'removing Apptainer'
+    assert_docker_ran 'docker build'
+    refute_docker_ran 'WITH_APPTAINER'
+    refute_file_contains "$(MANIFEST)" 'apptainer=1'
+    : > "$FAKE_DOCKER_LOG"
+    run_install claude
+    assert_success
+    refute_docker_ran 'docker build'
+}
+
+@test "--check says whether Apptainer is in the image" {
+    run_install claude
+    PATH="$HOME/.local/bin:$PATH" run_install claude --check
+    assert_success
+    assert_output_contains 'Apptainer           not in the image (--with-apptainer adds it)'
+    run_install claude --with-apptainer
+    # Still healthy: the image carrying Apptainer is the image that was asked for.
+    PATH="$HOME/.local/bin:$PATH" run_install claude --check
+    assert_success
+    assert_output_contains 'image               current'
+    assert_output_contains 'Apptainer           in the image'
+}
+
+@test "--help documents the Apptainer options" {
+    run_install claude --help
+    assert_output_contains '--with-apptainer'
+    assert_output_contains '--without-apptainer'
+}
+
 # --- preflight failures ----------------------------------------------------
 
 @test "docker missing on Debian gives apt instructions and exit 10" {

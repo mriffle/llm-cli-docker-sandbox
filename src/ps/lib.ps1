@@ -257,6 +257,7 @@ function Write-Manifest {
         "launcher_sha=$(Get-FileSha (Join-Path $script:BinDirPath ($script:LauncherName + '.ps1')))"
         "bin_dir=$script:BinDirPath"
         "image=$script:Image"
+        "apptainer=$(if ($script:WithApptainer) { '1' } else { '' })"
     )
     foreach ($k in $Extra.Keys) { $lines += "$k=$($Extra[$k])" }
     Write-AtomicText (Get-ManifestPath) ($lines -join "`n")
@@ -355,10 +356,24 @@ function Install-AssetIfAbsent {
 
 # ---- build ----------------------------------------------------------------
 
+# Apptainer is an opt-in part of the image (-WithApptainer). Re-running the
+# installer is the upgrade path and is normally done with no switches at all,
+# so the choice has to outlive the run that made it: a switch wins, and without
+# one the manifest's record of the last install does.
+function Resolve-Apptainer {
+    param([bool]$With, [bool]$Without)
+    if ($With -and $Without) { Fail '-WithApptainer and -WithoutApptainer were both given; pick one' 64 }
+    if ($With) { return $true }
+    if ($Without) { return $false }
+    return (Get-ManifestValue 'apptainer' '') -eq '1'
+}
+
 function Test-ImageCurrent {
     param([string]$WantSha)
     if (-not (Test-DockerImage $script:Image)) { return $false }
-    return (Get-ImageLabel $script:Image 'sandbox.dockerfile_sha') -eq $WantSha
+    if ((Get-ImageLabel $script:Image 'sandbox.dockerfile_sha') -ne $WantSha) { return $false }
+    $want = if ($script:WithApptainer) { '1' } else { '' }
+    return (Get-ImageLabel $script:Image 'sandbox.apptainer') -eq $want
 }
 
 function Invoke-Build {
@@ -374,6 +389,10 @@ function Invoke-Build {
         Step "Building $script:Image for the first time — this can take a few minutes"
     } elseif ($script:ForceBuild) {
         Step "Rebuilding $script:Image`: $script:ForceBuildReason — this can take a few minutes"
+    } elseif ($script:WithApptainer -and -not (Get-ImageLabel $script:Image 'sandbox.apptainer')) {
+        Step "Rebuilding $script:Image`: adding Apptainer — this can take a few minutes"
+    } elseif (-not $script:WithApptainer -and (Get-ImageLabel $script:Image 'sandbox.apptainer')) {
+        Step "Rebuilding $script:Image`: removing Apptainer — this can take a few minutes"
     } else {
         Step "Rebuilding $script:Image — this can take a few minutes"
     }
@@ -382,7 +401,11 @@ function Invoke-Build {
         'build',
         '--label', "sandbox.dockerfile_sha=$wantSha",
         '--label', "sandbox.installer_version=$script:InstallerVersion"
-    ) + $ExtraArgs + @('-t', $script:Image, $script:SrcDirPath)
+    )
+    if ($script:WithApptainer) {
+        $buildArgs += @('--build-arg', 'WITH_APPTAINER=1', '--label', 'sandbox.apptainer=1')
+    }
+    $buildArgs += $ExtraArgs + @('-t', $script:Image, $script:SrcDirPath)
 
     # The build stream is progress, not data: routed to stderr like every other
     # diagnostic here, so the success stream stays free for -PrintPath. Write-Host
@@ -495,6 +518,9 @@ Options
   -Prefix DIR    Directory for the launcher (default: <home>\bin)
   -SrcDir DIR    Directory for the Dockerfile (default: <home>\$script:Agent-sandbox)
   -NoBuild       Install the files but skip the docker build
+  -WithApptainer     Put Apptainer in the image, for --sandbox-apptainer
+                     (about 200 MB; remembered on later runs)
+  -WithoutApptainer  Take it back out
   -NoPathEdit    Never touch your user PATH
   -PrintPath     Print this session's PATH command to the success stream, so
                  piping the installer into iex makes the launcher runnable now
@@ -591,6 +617,8 @@ function Invoke-Check {
     if (Test-DockerImage $script:Image) {
         if (Test-ImageCurrent (Get-FileSha $df)) { Write-Host "  image               current ($script:Image)" }
         else { Write-Host "  image               needs rebuild ($script:Image)"; $rc = 1 }
+        if (Get-ImageLabel $script:Image 'sandbox.apptainer') { Write-Host "  Apptainer           in the image" }
+        else { Write-Host "  Apptainer           not in the image (-WithApptainer adds it)" }
     } else { Write-Host "  image               missing ($script:Image)"; $rc = 1 }
 
     foreach ($v in $script:VolumeBasenames) {
