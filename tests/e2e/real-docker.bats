@@ -664,7 +664,7 @@ e2e_need_nesting() {
             printf "ran: "; apptainer exec base.sif cat /etc/alpine-release
             # A PID namespace with a private /proc, which the kernel refuses
             # while Docker masks parts of the outer one. --pid is how Nextflow
-            # runs Apptainer, and Ubuntu 24.04 is where this failed.
+            # runs Apptainer, and CI's Ubuntu runner is where this failed.
             apptainer exec --pid base.sif true && echo pid-ok
             apptainer exec --containall base.sif true && echo contained-ok
             # A build runs %post as root in the nested namespace. Alpine is
@@ -685,6 +685,9 @@ e2e_need_nesting() {
     assert_success
     assert_output_contains "apptainer in image  yes"
     assert_output_contains "nested containers   "
+    # Into the log, pass or fail: which AppArmor option this daemon needed is
+    # the one thing about the run that cannot be read off the result.
+    printf '# %s\n' "$(printf '%s\n' "$output" | grep 'nested containers')" >&3
     e2e_need_nesting
     assert_output_contains "nested containers   ok"
 }

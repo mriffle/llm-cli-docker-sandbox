@@ -63,8 +63,8 @@ jobs:
         run: docker info | head -20
       - name: Vendor bats
         run: tools/fetch-tools.sh
-      # This runner is Ubuntu 24.04, whose AppArmor keeps a container from
-      # using user namespaces until a profile allows it. These are the README's
+      # Ubuntu from 23.10 on, this runner included, has AppArmor keep a
+      # container from using user namespaces until a profile allows it. These are the README's
       # own commands, so the job tests what a user on that host is told to do.
       - name: Load the AppArmor profile --sandbox-apptainer needs on Ubuntu
         run: |

@@ -303,7 +303,7 @@ SECOPTS
                 fi
             fi
             # With Docker's masks over /proc in place the kernel refuses a
-            # nested PID namespace a /proc of its own. Ubuntu 24.04 does; the
+            # nested PID namespace a /proc of its own. CI's Ubuntu runner does; the
             # WSL2 kernel does not, which is how a probe that stopped short of
             # this passed on one and shipped broken for the other.
             case "$rest" in

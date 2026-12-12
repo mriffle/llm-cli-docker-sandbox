@@ -216,13 +216,14 @@ runs under `pwsh` on the Linux runner.
   `/proc` because that is what broke. v1.7.0 was pushed with a probe that
   stopped at the user namespace and without `systempaths=unconfined`; it passed
   everything on WSL2, whose kernel mounts a fresh `/proc` under Docker's masks,
-  and `apptainer exec --pid` then failed on Ubuntu 24.04, whose kernel does
-  not. Probe for what the feature is used for, not for its first step. The
+  and `apptainer exec --pid` then failed on CI's Ubuntu runner, whose kernel
+  does not. Probe for what the feature is used for, not for its first step. The
   integration tier
   stages every AppArmor case through the fake `docker`
   (`FAKE_DOCKER_APPARMOR*`, `FAKE_DOCKER_USERNS_RESTRICTED`), which encodes how
   those hosts are understood to behave. The one real check is the `e2e` CI job:
-  its runner is Ubuntu 24.04, it loads the profile exactly as the README says
+  its runner is `ubuntu-latest` (26.04 when this was written, so not the 24.04
+  most users will have), it loads the profile exactly as the README says
   to, and `SANDBOX_E2E_REQUIRE_APPTAINER=1` turns "this daemon cannot nest"
   from a skip into a failure. A WSL2 or Docker Desktop box has no AppArmor, so
   a green local run says nothing about that path.
