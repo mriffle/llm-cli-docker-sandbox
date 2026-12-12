@@ -325,13 +325,22 @@ If your administrator loads AppArmor profiles under their own names, set
   daemon that enforces SELinux.
 
 **What the flag changes.** A stock container may not create user namespaces,
-mount inside them, or open `/dev/fuse`; Apptainer needs all three. The flag
-allows exactly those: it replaces Docker's seccomp profile with a copy that
-also permits the namespace and mount calls (not `seccomp=unconfined`: everything
-else Docker blocks stays blocked), adds `/dev/fuse`, and on an AppArmor host
-runs the session under a profile that permits user namespaces. The dropped
-capabilities and `no-new-privileges` stay. See [Security notes](#security-notes)
-for what that costs.
+mount inside them, or open `/dev/fuse`, and Docker hides parts of `/proc` from
+it. Apptainer needs all of that to be otherwise, so the flag changes exactly
+those four things:
+
+- It replaces Docker's seccomp profile with a copy that also permits the
+  namespace and mount calls. This is not `seccomp=unconfined`: everything else
+  Docker blocks stays blocked.
+- It adds `/dev/fuse`, which is how Apptainer mounts an image file.
+- It turns off Docker's hiding of parts of `/proc` and `/sys`
+  (`systempaths=unconfined`). Without this, `apptainer exec --pid` and
+  `--containall` fail on Ubuntu, and `--pid` is how Nextflow runs Apptainer.
+- On an AppArmor host, it runs the session under a profile that permits user
+  namespaces.
+
+The dropped capabilities and `no-new-privileges` stay. See
+[Security notes](#security-notes) for what all this costs.
 
 ## Sharing read-only data
 
@@ -568,7 +577,7 @@ If something looks wrong, `claude-sandbox --sandbox-doctor` (or `codex-sandbox -
 - **Egress is unrestricted by default** in these launchers. For defense against exfiltration, adapt the default-deny firewall from Anthropic's [reference devcontainer](https://github.com/anthropics/claude-code/tree/main/.devcontainer) (`init-firewall.sh` + `NET_ADMIN`/`NET_RAW` caps) — and be prepared to maintain a domain allowlist for package registries your projects use.
 - **The Docker socket is a conscious opt-in, and it ends the sandbox.** By default no socket is mounted and no privileged flags are passed; the Docker CLI that ships in the image has no daemon to reach. `--sandbox-docker` changes that for one session, and with it an autonomous agent can start a sibling container that mounts any host path — that is a sandbox escape by design, not a bug in it. It escalates nothing you did not already hold (docker access without `sudo` is root-equivalent on a rootful daemon), but it delegates that to a session that can be prompt-injected. Use [rootless Docker](https://docs.docker.com/engine/security/rootless/) if you use the flag routinely, and see [Docker inside the sandbox](#docker-inside-the-sandbox). Mounting the socket `:ro` is not a mitigation — it restricts the mount, not the API.
 - **A GPU is passed through by default, and it is a smaller grant than it looks, but not none.** When docker can supply an NVIDIA GPU, the session gets it (see [GPUs](#gpus)). The NVIDIA toolkit adds the device nodes and bind-mounts the driver's libraries read-only; the hardening stays on, and the agent runs as your UID, so it gains a device and no way out of the container. What does change: the agent can reach the NVIDIA kernel driver, a large surface whose bugs are fixed in driver updates, so keep the driver current. It can also use GPU time and memory that other work on the machine wanted, which matters on a shared server. `SANDBOX_NO_GPU=1` turns it off for good.
-- **`--sandbox-apptainer` keeps the boundary but widens the kernel surface.** With it the agent can create user namespaces and become root *inside one*. That root maps to nothing outside the namespace, the capabilities stay dropped, and no host path or socket is added, so unlike `--sandbox-docker` the container remains the boundary. What changes is how much of the host's kernel a session can reach: namespace and mount code that an unprivileged container normally cannot call, which is where container escapes have historically been found and why Ubuntu restricts it. The seccomp filter stays on, as Docker's default plus those calls only. Opt-in per launch, and announced every time. On Ubuntu 23.10 and later the AppArmor profile it needs is one you load yourself, as root; it is unconfined apart from allowing user namespaces, and only containers started with the flag run under it.
+- **`--sandbox-apptainer` keeps the boundary but widens the kernel surface.** With it the agent can create user namespaces and become root *inside one*. That root maps to nothing outside the namespace, the capabilities stay dropped, and no host path or socket is added, so unlike `--sandbox-docker` the container remains the boundary. What changes is how much of the host's kernel a session can reach: namespace and mount code that an unprivileged container normally cannot call, which is where container escapes have historically been found and why Ubuntu restricts it. The seccomp filter stays on, as Docker's default plus those calls only. The flag also stops Docker hiding parts of `/proc` and `/sys`, because the kernel will not give a nested container its own `/proc` otherwise. The agent is not root and holds no capabilities, so this lets it read things Docker normally hides, such as `/proc/interrupts` and the names (not the contents) of your keyring entries in `/proc/keys`; the files that matter most there, like `/proc/kcore` and `/proc/sysrq-trigger`, are restricted to root by their own permissions. Opt-in per launch, and announced every time. On Ubuntu 23.10 and later the AppArmor profile it needs is one you load yourself, as root; it is unconfined apart from allowing user namespaces, and only containers started with the flag run under it.
 - **Non-root inside the container** (`agent` user) is required by Claude Code's bypass flag and is good hygiene for both agents regardless.
 - **About `curl … | bash`.** It's the same delivery Claude Code itself uses, and it deserves the same scrutiny as any other. The scripts are plain, readable, and at a stable URL, so you can look first:
 

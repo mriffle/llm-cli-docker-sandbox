@@ -250,15 +250,17 @@ run)
             fi
             printf '%s\n' "$FAKE_DOCKER_GPUS" | tr ';' '\n' | awk '{ printf "GPU %d: %s (UUID: GPU-fake-%d)\n", NR - 1, $0, NR - 1 }'
             exit 0 ;;
-        *"unshare -Urm"*)
+        *"unshare -Ur"*)
             # The nested-container probe: a user namespace mapped to root with
-            # a mount namespace inside it, which is what Apptainer does first.
-            # Answers the way a real daemon does for each thing in its way.
-            apparmor=''; seccomp=''
+            # mount and PID namespaces and a fresh /proc inside it, which is
+            # what Apptainer does. Answers the way a real daemon does for each
+            # thing in its way.
+            apparmor=''; seccomp=''; systempaths=''
             while IFS= read -r _o; do
                 case "$_o" in
                     apparmor=*) apparmor=${_o#apparmor=} ;;
                     seccomp=*)  seccomp=${_o#seccomp=} ;;
+                    systempaths=*) systempaths=${_o#systempaths=} ;;
                 esac
             done <<SECOPTS
 $secopts
@@ -300,6 +302,16 @@ SECOPTS
                     printf 'unshare: write failed /proc/self/uid_map: Operation not permitted\n' >&2; exit 1
                 fi
             fi
+            # With Docker's masks over /proc in place the kernel refuses a
+            # nested PID namespace a /proc of its own. Ubuntu 24.04 does; the
+            # WSL2 kernel does not, which is how a probe that stopped short of
+            # this passed on one and shipped broken for the other.
+            case "$rest" in
+                *--mount-proc*)
+                    if [ "$systempaths" != unconfined ]; then
+                        printf 'unshare: mount /proc failed: Operation not permitted\n' >&2; exit 1
+                    fi ;;
+            esac
             exit 0 ;;
         *docker.sock*)
             # The socket-group probe: `stat -c %g` on the socket as the daemon

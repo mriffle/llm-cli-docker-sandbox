@@ -198,11 +198,11 @@ runs under `pwsh` on the Linux runner.
   GPU would otherwise take a different path than CI. To assert that a session
   did *not* get `--gpus`, use `refute_session_flag`: the probe itself carries
   `--gpus`, so a bare `argv_lacks` fails for the wrong reason.
-- **Nested containers need three things, and which ones is the daemon's
+- **Nested containers need four things, and which ones is the daemon's
   answer.** `--sandbox-apptainer` exists because unprivileged Apptainer needs a
   user namespace and mounts inside it, and a hardened container is denied
-  those by seccomp, by a missing `/dev/fuse`, and on AppArmor hosts by the
-  profile.
+  those by seccomp, by a missing `/dev/fuse`, by Docker's masks over `/proc`,
+  and on AppArmor hosts by the profile.
   Do not reach for `seccomp=unconfined` or `apparmor=unconfined` as the fix:
   the first opens every other call Docker blocks, and the second does not even
   work on Ubuntu 23.10 and later, where an unconfined process gets no
@@ -211,8 +211,14 @@ runs under `pwsh` on the Linux runner.
   runs `sudo`. Whether a daemon enforces AppArmor comes from `docker info`, and
   whether a profile is loaded from `nest_probe`, which starts a container
   under it: the kernel's profile list is root-only and answers for the wrong
-  host. The probe's command is `unshare -Urm true` because the image has no
-  `mount` binary, and `unshare -m` remounts `/` itself. The integration tier
+  host. The probe is `unshare -Urpfm --mount-proc true`: `unshare` because the
+  image has no `mount` binary, and all the way to a PID namespace with its own
+  `/proc` because that is what broke. v1.7.0 was pushed with a probe that
+  stopped at the user namespace and without `systempaths=unconfined`; it passed
+  everything on WSL2, whose kernel mounts a fresh `/proc` under Docker's masks,
+  and `apptainer exec --pid` then failed on Ubuntu 24.04, whose kernel does
+  not. Probe for what the feature is used for, not for its first step. The
+  integration tier
   stages every AppArmor case through the fake `docker`
   (`FAKE_DOCKER_APPARMOR*`, `FAKE_DOCKER_USERNS_RESTRICTED`), which encodes how
   those hosts are understood to behave. The one real check is the `e2e` CI job:

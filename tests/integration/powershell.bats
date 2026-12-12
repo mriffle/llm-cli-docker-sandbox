@@ -741,6 +741,7 @@ ps_seccomp_file() { printf '%s/state/seccomp-nested-%s.json' "$HOME" "$(tr -d ' 
     run "$PWSH" -NoProfile -File "$LAUNCHER"
     assert_success
     ps_argv_lacks 'seccomp='
+    ps_argv_lacks 'systempaths='
     ps_argv_lacks '/dev/fuse'
     refute_docker_ran 'unshare'
 }
@@ -753,13 +754,14 @@ ps_seccomp_file() { printf '%s/state/seccomp-nested-%s.json' "$HOME" "$(tr -d ' 
     assert_success
     assert_session_flag "--security-opt=seccomp=$(ps_seccomp_file)" "claude-sandbox-testuser"
     assert_session_flag "--device=/dev/fuse" "claude-sandbox-testuser"
+    assert_session_flag "--security-opt=systempaths=unconfined" "claude-sandbox-testuser"
     grep -qxF -- "--cap-drop=ALL" "$FAKE_DOCKER_ARGV"
     grep -qxF -- "--security-opt=no-new-privileges" "$FAKE_DOCKER_ARGV"
     grep -qxF -- "--dangerously-skip-permissions" "$FAKE_DOCKER_ARGV"
     ps_argv_lacks '--sandbox-apptainer'
     ps_argv_lacks 'seccomp=unconfined'
     ps_argv_lacks 'apparmor='
-    assert_docker_ran "--device=/dev/fuse --cap-drop=ALL --security-opt=no-new-privileges claude-sandbox-testuser unshare -Urm true"
+    assert_docker_ran "--device=/dev/fuse --cap-drop=ALL --security-opt=no-new-privileges claude-sandbox-testuser unshare -Urpfm --mount-proc true"
     assert_output_contains 'can create user namespaces'
     # Not built with -WithApptainer, so it says how to get one.
     assert_output_contains 'this image has no Apptainer in it'

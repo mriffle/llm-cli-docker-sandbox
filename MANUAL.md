@@ -339,18 +339,19 @@ Notes:
   ```
 
   It works alongside `--cap-drop=ALL` and `--security-opt=no-new-privileges`, as the non-root agent user: the toolkit adds the device nodes and mounts the driver's `libcuda` and `nvidia-smi` from a hook on the host before the container's process starts. The image needs no CUDA of its own, since PyTorch and the like ship their CUDA runtime in their wheels. Check it with `docker run --rm --gpus all claude-sandbox-$USER nvidia-smi -L`. If the daemon cannot supply a GPU, `docker run` fails outright, so do not add the flag unconditionally on a machine that might not have one. The installed launcher checks first, passes the GPU through when it can, and has `--sandbox-no-gpu` and `--sandbox-gpu` to leave it out or require it.
-- **To let the agent run Apptainer**, build the image with `--build-arg WITH_APPTAINER=1`, fetch the seccomp profile the installed launcher uses, and add three options:
+- **To let the agent run Apptainer**, build the image with `--build-arg WITH_APPTAINER=1`, fetch the seccomp profile the installed launcher uses, and add four options:
 
   ```bash
   curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/src/assets/seccomp-nested.json \
     -o ~/claude-sandbox/seccomp-nested.json
   # ...then add to the docker run above:
   #   --security-opt=seccomp=$HOME/claude-sandbox/seccomp-nested.json \
+  #   --security-opt=systempaths=unconfined \
   #   --device=/dev/fuse \
   #   --security-opt=apparmor=sandbox-userns \
   ```
 
-  Unprivileged Apptainer creates a user namespace and mounts inside it, which a stock container is denied three ways. The seccomp profile is Docker's default with the namespace and mount calls allowed without `CAP_SYS_ADMIN`; it is not `seccomp=unconfined`, which would also open everything else Docker blocks. `/dev/fuse` is how Apptainer mounts an image file. The last option depends on the host: leave it out where Docker has no AppArmor (`docker info` lists none), use `apparmor=unconfined` on Debian or Ubuntu 22.04 and earlier, and on Ubuntu 23.10 and later load the `sandbox-userns` profile shown in the [README](README.md#apptainer-inside-the-sandbox) first, because there an unconfined process gets no capabilities in a user namespace it creates. Keep `--cap-drop=ALL` and `--security-opt=no-new-privileges`; it works with both. Check it with `docker run --rm <those options> claude-sandbox-$USER unshare -Urm true`. The installed launcher does all of this behind `--sandbox-apptainer`, and works out the AppArmor case by asking the daemon.
+  Unprivileged Apptainer creates a user namespace and mounts inside it, which a stock container is denied four ways. The seccomp profile is Docker's default with the namespace and mount calls allowed without `CAP_SYS_ADMIN`; it is not `seccomp=unconfined`, which would also open everything else Docker blocks. `/dev/fuse` is how Apptainer mounts an image file. `systempaths=unconfined` stops Docker mounting over parts of `/proc` and `/sys`: with those masks in place the kernel refuses a nested PID namespace a `/proc` of its own, so `apptainer exec --pid` and `--containall` fail (on Ubuntu 24.04, at least; a WSL2 kernel lets it through). The last option depends on the host: leave it out where Docker has no AppArmor (`docker info` lists none), use `apparmor=unconfined` on Debian or Ubuntu 22.04 and earlier, and on Ubuntu 23.10 and later load the `sandbox-userns` profile shown in the [README](README.md#apptainer-inside-the-sandbox) first, because there an unconfined process gets no capabilities in a user namespace it creates. Keep `--cap-drop=ALL` and `--security-opt=no-new-privileges`; it works with both. Check it with `docker run --rm <those options> claude-sandbox-$USER unshare -Urpfm --mount-proc true`. The installed launcher does all of this behind `--sandbox-apptainer`, and works out the AppArmor case by asking the daemon.
 - No resource limits are set. If runaway sessions on a shared box ever become a problem, add `--memory`, `--cpus`, and `--pids-limit` here.
 
 ### Setup (per user)

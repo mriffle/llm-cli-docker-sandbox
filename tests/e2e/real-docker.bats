@@ -588,7 +588,7 @@ e2e_nest_opts() {
     case "$out" in *"nested containers   ok"*) ;; *) return 1 ;; esac
     seccomp="${XDG_CACHE_HOME:-$HOME/.cache}/agent-sandbox/seccomp-nested-$(tr -d ' \n' < "$REPO_ROOT/VERSION").json"
     [ -f "$seccomp" ] || return 1
-    E2E_NEST_OPTS=("--security-opt=seccomp=$seccomp" --device=/dev/fuse)
+    E2E_NEST_OPTS=("--security-opt=seccomp=$seccomp" --security-opt=systempaths=unconfined --device=/dev/fuse)
     case "$out" in
         *"(AppArmor: unconfined)"*)
             E2E_NEST_OPTS+=(--security-opt=apparmor=unconfined) ;;
@@ -633,14 +633,16 @@ e2e_need_nesting() {
     # The control for the tests below: without the flag's options the hardened
     # container cannot do what Apptainer needs, so they are what makes it work.
     run docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
-        "$CLAUDE_IMAGE" unshare -Urm true
+        "$CLAUDE_IMAGE" unshare -Urpfm --mount-proc true
     [ "$status" -ne 0 ] || fail_with "a user namespace worked in a stock session; the tests below prove nothing"
 }
 
 @test "e2e: --sandbox-apptainer's options allow nesting and leave the rest of the hardening on" {
     e2e_need_nesting
+    # What the launcher's own probe runs: a user namespace, and inside it a
+    # PID namespace with a /proc of its own.
     run docker run --rm "${E2E_NEST_OPTS[@]}" --cap-drop=ALL --security-opt=no-new-privileges \
-        "$CLAUDE_IMAGE" unshare -Urm true
+        "$CLAUDE_IMAGE" unshare -Urpfm --mount-proc true
     assert_success
     # Still filtered (mode 2), not unconfined; still no capabilities; still
     # the host's UID.
@@ -660,7 +662,10 @@ e2e_need_nesting() {
             set -e
             apptainer pull -F base.sif docker://alpine:3.20 >/dev/null 2>&1
             printf "ran: "; apptainer exec base.sif cat /etc/alpine-release
-            # --containall adds a PID namespace and a private /proc.
+            # A PID namespace with a private /proc, which the kernel refuses
+            # while Docker masks parts of the outer one. --pid is how Nextflow
+            # runs Apptainer, and Ubuntu 24.04 is where this failed.
+            apptainer exec --pid base.sif true && echo pid-ok
             apptainer exec --containall base.sif true && echo contained-ok
             # A build runs %post as root in the nested namespace. Alpine is
             # musl, so the host fakeroot helper cannot be used inside it.
@@ -670,6 +675,7 @@ e2e_need_nesting() {
         '
     assert_success
     assert_output_contains "ran: 3.20"
+    assert_output_contains "pid-ok"
     assert_output_contains "contained-ok"
     assert_output_contains "built as uid: 0"
 }

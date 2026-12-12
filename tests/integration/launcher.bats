@@ -1045,7 +1045,7 @@ gpu_probes() { count_docker_calls "nvidia-smi -L"; }
 # Which AppArmor profile it takes, if any, is the daemon's answer. These pin
 # down each kind of daemon, and that nothing changes without the flag.
 
-nest_probes() { count_docker_calls "unshare -Urm true"; }
+nest_probes() { count_docker_calls "unshare -Urpfm --mount-proc true"; }
 seccomp_file() { printf '%s/agent-sandbox/seccomp-nested-%s.json' "$XDG_CACHE_HOME" "$(tr -d ' \n' < "$REPO_ROOT/VERSION")"; }
 
 @test "without --sandbox-apptainer nothing is probed and nothing is loosened" {
@@ -1054,6 +1054,7 @@ seccomp_file() { printf '%s/agent-sandbox/seccomp-nested-%s.json' "$XDG_CACHE_HO
     assert_success
     argv_lacks "seccomp="
     argv_lacks "apparmor="
+    argv_lacks "systempaths="
     argv_lacks "/dev/fuse"
     [ "$(nest_probes)" -eq 0 ] || fail_with "probed the daemon without being asked"
     assert_file_missing "$(seccomp_file)"
@@ -1065,6 +1066,9 @@ seccomp_file() { printf '%s/agent-sandbox/seccomp-nested-%s.json' "$XDG_CACHE_HO
     assert_success
     assert_session_flag "--security-opt=seccomp=$(seccomp_file)" "claude-sandbox-testuser"
     assert_session_flag "--device=/dev/fuse" "claude-sandbox-testuser"
+    # Without this a nested PID namespace gets no /proc, and `apptainer exec
+    # --pid` — which is how Nextflow runs it — fails on Ubuntu.
+    assert_session_flag "--security-opt=systempaths=unconfined" "claude-sandbox-testuser"
     # A profile, never the absence of one.
     argv_lacks "seccomp=unconfined"
     # No AppArmor on this daemon, so nothing is said about it.
@@ -1086,7 +1090,7 @@ seccomp_file() { printf '%s/agent-sandbox/seccomp-nested-%s.json' "$XDG_CACHE_HO
     cd "$PROJECT"
     run bash "$LAUNCH" --sandbox-apptainer
     assert_success
-    assert_docker_ran "--device=/dev/fuse --cap-drop=ALL --security-opt=no-new-privileges claude-sandbox-testuser unshare -Urm true"
+    assert_docker_ran "--device=/dev/fuse --cap-drop=ALL --security-opt=no-new-privileges claude-sandbox-testuser unshare -Urpfm --mount-proc true"
     [ "$(nest_probes)" -eq 1 ] || fail_with "expected one probe, got $(nest_probes)"
 }
 

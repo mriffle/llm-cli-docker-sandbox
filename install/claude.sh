@@ -1734,7 +1734,7 @@ gpu_args() {
 # --sandbox-apptainer lets the agent run Apptainer inside the session. Without
 # a setuid helper — which no-new-privileges rules out, and should — Apptainer
 # works by creating a user namespace and mounting inside it, and a stock
-# container is denied that three times over:
+# container is denied that four times over:
 #
 #   seccomp   Docker's default profile allows unshare, mount, setns and the
 #             namespace flags of clone only with CAP_SYS_ADMIN, which
@@ -1742,6 +1742,14 @@ gpu_args() {
 #             those calls allowed (see seccomp_profile), not `unconfined`:
 #             bpf, perf_event_open, keyctl and the rest stay blocked.
 #   /dev/fuse Unprivileged Apptainer mounts a SIF through squashfuse.
+#   /proc     Docker hides parts of /proc and /sys from a container by
+#             mounting over them. The kernel then refuses a fresh /proc to a
+#             nested PID namespace, since that would be a way around the
+#             hiding — so `apptainer exec --pid` and --containall fail, and
+#             Nextflow passes --pid by default. `systempaths=unconfined` drops
+#             the masks. For an unprivileged process that is information
+#             (/proc/interrupts, the names in /proc/keys), not control: what
+#             they covered that matters is root-only by its file mode.
 #   AppArmor  Where the daemon enforces it, docker-default denies mount. And
 #             Ubuntu 23.10 and later strip the capabilities from a user
 #             namespace made by an unconfined process, so `apparmor=unconfined`
@@ -2171,16 +2179,18 @@ daemon_has_apparmor() {
 }
 
 # Start a container with the given options plus the session's own hardening,
-# and do in it what Apptainer does first: a user namespace mapped to root, and
-# a mount namespace inside it (`unshare -m` remounts / private, so the mount
-# call itself is exercised). Covers every way this can fail at once — the
-# seccomp file, a missing /dev/fuse, an AppArmor profile that is not loaded or
-# does not allow user namespaces, and a host with them switched off.
+# and do in it what Apptainer does: a user namespace mapped to root, and
+# inside it a mount namespace and a PID namespace with a /proc of its own.
+# Covers every way this can fail at once — the seccomp file, a missing
+# /dev/fuse, an AppArmor profile that is not loaded or does not allow user
+# namespaces, a host with them switched off, and a /proc the kernel will not
+# mount. The last is why the probe goes as far as a PID namespace: stopping
+# at the user namespace passed on a host where --pid then failed.
 nest_probe() {
     local out
     NEST_ERR=''
     if out=$(docker run --rm "$@" --cap-drop=ALL --security-opt=no-new-privileges \
-        "$IMAGE" unshare -Urm true 2>&1); then
+        "$IMAGE" unshare -Urpfm --mount-proc true 2>&1); then
         return 0
     fi
     NEST_ERR=$(printf '%s\n' "$out" | grep -v -e '^[[:space:]]*$' -e "^Run 'docker run --help'" | tail -1)
@@ -2198,7 +2208,7 @@ nest_resolve() {
         NEST_ERR="could not write $seccomp"; NEST_WHY=other
         return 1
     fi
-    NEST_ARGS=("--security-opt=seccomp=$seccomp" --device=/dev/fuse)
+    NEST_ARGS=("--security-opt=seccomp=$seccomp" --security-opt=systempaths=unconfined --device=/dev/fuse)
 
     if ! daemon_has_apparmor; then
         if nest_probe "${NEST_ARGS[@]}"; then return 0; fi
@@ -2802,9 +2812,10 @@ refuses to start without a GPU rather than carrying on quietly.
 
 --sandbox-apptainer lets the agent run Apptainer containers inside the
 session. It allows what unprivileged Apptainer needs and a stock container is
-denied: creating user namespaces, mounting inside them, and /dev/fuse. The
-sandbox stays the boundary, with the same dropped capabilities, but more of
-the host's kernel is reachable from inside it, so it is opt-in. On Ubuntu
+denied: creating user namespaces, mounting inside them, /dev/fuse, and a
+/proc that Docker has not partly hidden. The sandbox stays the boundary, with
+the same dropped capabilities, but more of the host's kernel is reachable
+from inside it, so it is opt-in. On Ubuntu
 23.10 and later AppArmor needs a profile loaded once, as root; the launcher
 notices, prints the two commands, and stops. Apptainer itself is in the image
 only if the installer was run with --with-apptainer.

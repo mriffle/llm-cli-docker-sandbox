@@ -1313,8 +1313,9 @@ function Get-GpuArgs {
 # The mirror of nest_args in the shell launcher, which carries the full note:
 # --sandbox-apptainer swaps in a seccomp profile that allows user namespaces
 # and mounts inside them (Docker's default with those calls opened, nothing
-# else), adds /dev/fuse, and, where the daemon enforces AppArmor, runs under a
-# profile that permits it. Capabilities stay dropped. What the daemon needs is
+# else), adds /dev/fuse, drops Docker's masking of /proc so that a nested PID
+# namespace can have a /proc of its own, and, where the daemon enforces
+# AppArmor, runs under a profile that permits it. Capabilities stay dropped. What the daemon needs is
 # asked of the daemon, with a probe container under the session's hardening.
 
 # The profile the setup instructions create. SANDBOX_APPARMOR_PROFILE names
@@ -1716,15 +1717,15 @@ function Test-ImageHasApptainer {
 }
 
 # Start a container with the given options plus the session's hardening, and
-# do in it what Apptainer does first: a user namespace mapped to root, with a
-# mount namespace inside it. Returns @{ Ok = $bool; Error = "the last line" }.
+# do in it what Apptainer does: a user namespace mapped to root, with a mount
+# namespace and a PID namespace with its own /proc inside it. Returns @{ Ok = $bool; Error = "the last line" }.
 # See Invoke-GpuProbe for why stderr lines are read through Exception.Message.
 function Invoke-NestProbe {
     param([string[]]$Options)
     $ok = $false
     try {
         $lines = @(& docker run --rm @Options --cap-drop=ALL --security-opt=no-new-privileges `
-                       $Image unshare -Urm true 2>&1 | ForEach-Object {
+                       $Image unshare -Urpfm --mount-proc true 2>&1 | ForEach-Object {
                            if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
                        })
         $ok = ($LASTEXITCODE -eq 0)
@@ -1746,7 +1747,7 @@ function Resolve-NestArgs {
         $r.Error = "could not write the seccomp profile under $(Get-StateDirPath)"
         return $r
     }
-    $base = @("--security-opt=seccomp=$file", '--device=/dev/fuse')
+    $base = @("--security-opt=seccomp=$file", '--security-opt=systempaths=unconfined', '--device=/dev/fuse')
 
     $secopts = (& docker info --format '{{.SecurityOptions}}' 2>$null | Out-String)
     if ($secopts -notmatch 'name=apparmor') {
@@ -2042,9 +2043,10 @@ no driver shows here, and refuses to start without a GPU.
 
 --sandbox-apptainer lets the agent run Apptainer containers inside the
 session. It allows what unprivileged Apptainer needs and a stock container is
-denied: creating user namespaces, mounting inside them, and /dev/fuse. The
-sandbox stays the boundary, with the same dropped capabilities, but more of
-the kernel is reachable from inside it, so it is opt-in. Apptainer itself is
+denied: creating user namespaces, mounting inside them, /dev/fuse, and a
+/proc that Docker has not partly hidden. The sandbox stays the boundary, with
+the same dropped capabilities, but more of the kernel is reachable from
+inside it, so it is opt-in. Apptainer itself is
 in the image only if the installer was run with -WithApptainer.
 
 --sandbox-ro PATH (or --sandbox-ro=PATH) mounts a host directory or file into
