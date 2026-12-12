@@ -240,13 +240,25 @@ The agent can run [Apptainer](https://apptainer.org/) containers inside its
 session: pull and run images, and build them from definition files. It is off
 by default and takes two steps.
 
-**1. Put Apptainer in the image.** Once; later upgrades remember it. It adds
-about 200 MB, which is why it is not there by default.
+**1. Put Apptainer in the image.** You do this once; later upgrades remember
+it. It adds about 200 MB, which is why it is not there by default.
+
+If the sandbox is already installed, run:
 
 ```bash
-curl -fsSL .../install/claude.sh | bash -s -- --with-apptainer   # new install
-claude-sandbox --sandbox-upgrade --with-apptainer                # existing install
+claude-sandbox --sandbox-upgrade --with-apptainer
 ```
+
+If you have not installed the sandbox yet, use the normal install command with
+`--with-apptainer` added on the end:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.sh | bash -s -- --with-apptainer
+```
+
+The `bash -s --` part is how an option is handed to a script that is piped into
+bash: everything after it goes to the installer. For Codex, use
+`codex-sandbox` in the first command and `codex.sh` in the second.
 
 **2. Start the session with `--sandbox-apptainer`.**
 
