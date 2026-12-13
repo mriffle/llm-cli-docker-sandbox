@@ -614,6 +614,170 @@ argv_lacks() {
     argv_has "GIT_CONFIG_KEY_0=credential.https://github.com.helper"
 }
 
+# --- --sandbox-git from a directory above several clones -------------------
+# A directory holding several clones is not a repository, so it has no origin
+# to read a host from, and --sandbox-git used to forward nothing there: the
+# agent was handed every repository and could push from none. The hosts now
+# come from the clones directly below, one credential per host.
+
+@test "--sandbox-git above several clones forwards a credential for the host they share" {
+    cd "$PROJECT"
+    fake_clone engine https://github.com/ada/engine.git
+    fake_clone looms https://github.com/ada/looms.git
+    export FAKE_GIT_CRED_USER=ada FAKE_GIT_CRED_PASS=s3cret
+    run bash "$LAUNCH" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_USER=ada"
+    container_env_has "SANDBOX_GIT_TOKEN=s3cret"
+    argv_has "GIT_CONFIG_KEY_0=credential.https://github.com.helper"
+    # One host, however many clones use it: one helper, one pair of variables.
+    argv_has "GIT_CONFIG_COUNT=1"
+    argv_lacks "SANDBOX_GIT_TOKEN_2"
+    argv_lacks "s3cret"
+    # Nobody typed this host, so the launcher has to say which one it found.
+    assert_output_contains "forwarding a credential for github.com"
+}
+
+@test "--sandbox-git above clones of two hosts gives each host its own credential" {
+    cd "$PROJECT"
+    fake_clone engine https://gitlab.example.org/ada/engine.git
+    fake_clone looms https://github.com/ada/looms.git
+    export FAKE_GIT_CRED_STORE="$TESTDIR/creds"
+    printf '%s\n' 'github.com ada gh-s3cret' 'gitlab.example.org lovelace gl-s3cret' \
+        > "$FAKE_GIT_CRED_STORE"
+    run bash "$LAUNCH" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_USER=lovelace"
+    container_env_has "SANDBOX_GIT_TOKEN=gl-s3cret"
+    container_env_has "SANDBOX_GIT_USER_2=ada"
+    container_env_has "SANDBOX_GIT_TOKEN_2=gh-s3cret"
+    argv_has "GIT_CONFIG_KEY_0=credential.https://gitlab.example.org.helper"
+    argv_has "GIT_CONFIG_KEY_1=credential.https://github.com.helper"
+    argv_has "GIT_CONFIG_COUNT=2"
+    # Each helper reads its own pair. Sharing one would hand github.com's
+    # token to gitlab.example.org, or the other way round.
+    argv_has 'GIT_CONFIG_VALUE_0=!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER" "$SANDBOX_GIT_TOKEN"; }; f'
+    argv_has 'GIT_CONFIG_VALUE_1=!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER_2" "$SANDBOX_GIT_TOKEN_2"; }; f'
+    # Still by name only, for every host.
+    argv_lacks "s3cret"
+    argv_lacks "SANDBOX_GIT_TOKEN="
+    argv_lacks "SANDBOX_GIT_TOKEN_2="
+    assert_output_contains "forwarding a credential for gitlab.example.org"
+    assert_output_contains "forwarding a credential for github.com"
+}
+
+@test "--sandbox-git above clones names a host with nothing stored and forwards the rest" {
+    cd "$PROJECT"
+    fake_clone engine https://gitlab.example.org/ada/engine.git
+    fake_clone looms https://github.com/ada/looms.git
+    export FAKE_GIT_CRED_STORE="$TESTDIR/creds"
+    printf '%s\n' 'github.com ada gh-s3cret' > "$FAKE_GIT_CRED_STORE"
+    run bash "$LAUNCH" --sandbox-git
+    assert_success
+    assert_output_contains "no credential stored for gitlab.example.org"
+    container_env_has "SANDBOX_GIT_TOKEN=gh-s3cret"
+    argv_has "GIT_CONFIG_KEY_0=credential.https://github.com.helper"
+    argv_has "GIT_CONFIG_COUNT=1"
+    argv_lacks "gitlab.example.org"
+    argv_lacks "SANDBOX_GIT_TOKEN_2"
+}
+
+@test "--sandbox-git above clones with no https remote says where it looked" {
+    cd "$PROJECT"
+    fake_clone looms git@github.com:ada/looms.git
+    fake_clone scratch
+    mkdir notes
+    export FAKE_GIT_CRED_USER=ada FAKE_GIT_CRED_PASS=s3cret
+    run bash "$LAUNCH" --sandbox-git
+    assert_success
+    assert_output_contains "no https remote here or in a repository directly below"
+    argv_lacks "SANDBOX_GIT_TOKEN"
+    argv_has "--cap-drop=ALL"
+}
+
+@test "a repository's own remote is never widened by the clones below it" {
+    cd "$PROJECT"
+    fake_clone vendored https://gitlab.example.org/ada/engine.git
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git
+    export FAKE_GIT_CRED_STORE="$TESTDIR/creds" FAKE_GIT_LOG="$TESTDIR/git.log"
+    printf '%s\n' 'github.com ada gh-s3cret' 'gitlab.example.org lovelace gl-s3cret' \
+        > "$FAKE_GIT_CRED_STORE"
+    run bash "$LAUNCH" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=gh-s3cret"
+    argv_lacks "gitlab.example.org"
+    argv_lacks "SANDBOX_GIT_TOKEN_2"
+    refute_output_contains "forwarding a credential"
+    if grep -qF -- ' -C ' "$FAKE_GIT_LOG"; then
+        fail_with "the clones below a repository were consulted: $(cat "$FAKE_GIT_LOG")"
+    fi
+
+    # An ssh origin is still an origin: nothing to forward, and no going
+    # looking for something else to forward instead.
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_GIT_LOG"
+    export FAKE_GIT_ORIGIN=git@github.com:ada/looms.git
+    run bash "$LAUNCH" --sandbox-git
+    assert_success
+    assert_output_contains "no https remote here; nothing to forward"
+    argv_lacks "SANDBOX_GIT_TOKEN"
+    if grep -qF -- ' -C ' "$FAKE_GIT_LOG"; then
+        fail_with "the clones below an ssh repository were consulted: $(cat "$FAKE_GIT_LOG")"
+    fi
+}
+
+@test "only the repositories directly below are consulted, and only repositories" {
+    cd "$PROJECT"
+    fake_clone looms https://github.com/ada/looms.git
+    fake_clone deep/nested https://gitlab.example.org/ada/engine.git
+    mkdir plain
+    export FAKE_GIT_CRED_USER=ada FAKE_GIT_CRED_PASS=s3cret
+    export FAKE_GIT_LOG="$TESTDIR/git.log"
+    run bash "$LAUNCH" --sandbox-git
+    assert_success
+    argv_has "GIT_CONFIG_KEY_0=credential.https://github.com.helper"
+    argv_lacks "gitlab.example.org"
+    # git is asked about `looms` and nothing else. Asked about a plain
+    # directory, real git answers for whatever repository encloses it.
+    [ "$(grep -cF -- ' -C ' "$FAKE_GIT_LOG")" -eq 1 ] \
+        || fail_with "expected one clone to be consulted: $(cat "$FAKE_GIT_LOG")"
+    grep -qF -- ' -C ./looms/ ' "$FAKE_GIT_LOG" \
+        || fail_with "the clone was not consulted: $(cat "$FAKE_GIT_LOG")"
+}
+
+@test "without --sandbox-git the clones below are not even looked at" {
+    cd "$PROJECT"
+    fake_clone looms https://github.com/ada/looms.git
+    export FAKE_GIT_CRED_USER=ada FAKE_GIT_CRED_PASS=s3cret
+    export FAKE_GIT_LOG="$TESTDIR/git.log"
+    run bash "$LAUNCH"
+    assert_success
+    argv_lacks "SANDBOX_GIT_TOKEN"
+    argv_lacks "credential."
+    if grep -qF -e ' -C ' -e 'credential' "$FAKE_GIT_LOG"; then
+        fail_with "a plain launch went looking for credentials: $(cat "$FAKE_GIT_LOG")"
+    fi
+}
+
+@test "--sandbox-doctor above several clones reports each host, never a token" {
+    cd "$PROJECT"
+    fake_clone engine https://gitlab.example.org/ada/engine.git
+    fake_clone looms https://github.com/ada/looms.git
+    export FAKE_GIT_CRED_STORE="$TESTDIR/creds"
+    printf '%s\n' 'github.com ada gh-s3cret' > "$FAKE_GIT_CRED_STORE"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains "available for github.com (a repository below this directory)"
+    assert_output_contains "none stored for gitlab.example.org (a repository below this directory)"
+    refute_output_contains "s3cret"
+}
+
+@test "--sandbox-doctor in a directory with no clones says where it looked" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains "no https remote here or in a repository directly below"
+}
+
 @test "--sandbox-git composes with --sandbox-tmux by way of the session env" {
     cd "$PROJECT"
     export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git

@@ -169,6 +169,18 @@ runs under `pwsh` on the Linux runner.
   fills from its own environment (`/proc/PID/environ` is owner-only). The fake
   `docker` resolves bare names into `$FAKE_DOCKER_ENV`, so tests assert "in
   the container" and "not in argv" separately.
+- **The launch directory is not always a repository.** `--sandbox-git` read
+  `remote.origin.url` where it was started and nowhere else, so from a
+  directory holding several clones it found no host and forwarded nothing: the
+  agent was handed every repository and could push from none. `git_find_hosts`
+  falls back to the repositories directly below, but only when the launch
+  directory has no origin at all. A repository answers for itself, ssh origin
+  included, and is never widened by what is checked out under it. Each further
+  host gets its own numbered pair (`SANDBOX_GIT_USER_2` / `SANDBOX_GIT_TOKEN_2`)
+  and a helper that names only that pair; one shared pair would offer the
+  first host's token to the second. A host nobody typed is announced on stderr.
+  In tests, build the tree with `fake_clone` and give the hosts different
+  tokens through `FAKE_GIT_CRED_STORE`, or a mix-up between them cannot fail.
 - **The agent must not be PID 1.** The entrypoint ends in `exec "$@"`, so
   without `--init` the agent *is* PID 1, and every process orphaned inside the
   container is reparented to it. Neither Claude Code nor node reaps children

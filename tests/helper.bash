@@ -45,7 +45,7 @@ common_setup() {
     # The fake git on PATH answers from these; tests that want an identity or a
     # credential set them explicitly.
     unset FAKE_GIT_NAME FAKE_GIT_EMAIL FAKE_GIT_ORIGIN
-    unset FAKE_GIT_CRED_USER FAKE_GIT_CRED_PASS
+    unset FAKE_GIT_CRED_USER FAKE_GIT_CRED_PASS FAKE_GIT_CRED_STORE
     unset FAKE_GH_TOKEN
     # Pin the GPU gate too. The launcher probes the daemon only on a host that
     # shows an NVIDIA driver, so unpinned, the suite would take a different
@@ -112,6 +112,13 @@ path_without() {
         command -v "$t" >/dev/null 2>&1 && ln -sf "$(command -v "$t")" "$dir/$t"
     done
     printf '%s' "$dir"
+}
+
+# fake_clone DIR URL — a directory the fake git treats as a clone of URL. With
+# no URL it is a repository that has no origin.
+fake_clone() {
+    mkdir -p "$1/.git"
+    [ -z "${2:-}" ] || printf '%s\n' "$2" > "$1/.git/origin"
 }
 
 # --- assertions ------------------------------------------------------------

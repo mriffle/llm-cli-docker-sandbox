@@ -11,11 +11,24 @@
 #   FAKE_GIT_ORIGIN     value for `git config --get remote.origin.url`
 #   FAKE_GIT_CRED_USER  username `git credential fill` reports
 #   FAKE_GIT_CRED_PASS  password it reports (unset = no credential stored)
+#   FAKE_GIT_CRED_STORE file of `host user password` lines; when set it is the
+#                       whole store, so a host missing from it has no credential
 #   FAKE_GIT_LOG        file every invocation is appended to
+#
+# `git -C <dir> config --get remote.origin.url` answers from <dir>/.git/origin
+# and from nothing else, so a test builds a tree of clones by writing that file
+# (see fake_clone in tests/helper.bash). FAKE_GIT_ORIGIN stays the answer for
+# the directory git was started in.
 set -u
 
 if [ -n "${FAKE_GIT_LOG:-}" ]; then
     printf 'git %s\n' "$*" >> "$FAKE_GIT_LOG"
+fi
+
+dir=''
+if [ "${1:-}" = "-C" ]; then
+    dir=${2:-}
+    shift 2
 fi
 
 case "${1:-}" in
@@ -25,7 +38,15 @@ case "${1:-}" in
         case "${3:-}" in
             user.name)         v=${FAKE_GIT_NAME:-} ;;
             user.email)        v=${FAKE_GIT_EMAIL:-} ;;
-            remote.origin.url) v=${FAKE_GIT_ORIGIN:-} ;;
+            remote.origin.url)
+                if [ -z "$dir" ]; then
+                    v=${FAKE_GIT_ORIGIN:-}
+                elif [ -r "${dir%/}/.git/origin" ]; then
+                    v=$(head -1 "${dir%/}/.git/origin")
+                else
+                    v=''
+                fi
+                ;;
             *)                 v='' ;;
         esac
         [ -n "$v" ] || exit 1
@@ -33,10 +54,28 @@ case "${1:-}" in
         ;;
     credential)
         [ "${2:-}" = "fill" ] || exit 1
+        # The request first: which host is being asked about decides the answer
+        # once there is a per-host store.
+        req=''; host=''
+        while IFS= read -r line; do
+            [ -n "$line" ] || break
+            req="$req$line
+"
+            case "$line" in host=*) host=${line#host=} ;; esac
+        done
+        user=${FAKE_GIT_CRED_USER:-fakeuser}
+        pass=${FAKE_GIT_CRED_PASS:-}
+        if [ -n "${FAKE_GIT_CRED_STORE:-}" ]; then
+            user=''; pass=''
+            while read -r h u p; do
+                [ "$h" = "$host" ] || continue
+                user=$u; pass=$p
+            done < "$FAKE_GIT_CRED_STORE"
+        fi
         # Real git refuses to prompt when GIT_TERMINAL_PROMPT=0; mimic that
         # rather than blocking, so a regression shows up as a failure and not
         # as a wedged test run.
-        if [ -z "${FAKE_GIT_CRED_PASS:-}" ]; then
+        if [ -z "$pass" ]; then
             if [ "${GIT_TERMINAL_PROMPT:-}" = "0" ]; then
                 printf 'fatal: could not read Username: terminal prompts disabled\n' >&2
                 exit 128
@@ -45,12 +84,9 @@ case "${1:-}" in
             exit 128
         fi
         # Echo the request back with the answer appended, as git does.
-        while IFS= read -r line; do
-            [ -n "$line" ] || break
-            printf '%s\n' "$line"
-        done
-        printf 'username=%s\n' "${FAKE_GIT_CRED_USER:-fakeuser}"
-        printf 'password=%s\n' "$FAKE_GIT_CRED_PASS"
+        printf '%s' "$req"
+        printf 'username=%s\n' "$user"
+        printf 'password=%s\n' "$pass"
         ;;
     --version)
         printf 'git version 2.99.0-fake\n'

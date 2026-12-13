@@ -376,6 +376,33 @@ zombies_left() {
     case "$output" in *s3cret*) fail_with "the token leaked to another host" ;; esac
 }
 
+# Launched above clones of two hosts, the launcher sends a second helper that
+# reads a second pair of variables. The integration tier proves the launcher
+# builds that; this proves a real git, asked about either host, is given that
+# host's token and not the other's.
+@test "e2e: two forwarded credentials each answer for their own host only" {
+    local h1 h2 ask
+    h1='!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER" "$SANDBOX_GIT_TOKEN"; }; f'
+    h2='!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER_2" "$SANDBOX_GIT_TOKEN_2"; }; f'
+    ask='for h in github.com gitlab.com; do printf "protocol=https\nhost=%s\n\n" "$h" | git credential fill | tr "\n" " "; echo; done'
+
+    SANDBOX_GIT_USER=ada SANDBOX_GIT_TOKEN=gh-s3cret \
+    SANDBOX_GIT_USER_2=lovelace SANDBOX_GIT_TOKEN_2=gl-s3cret \
+    run docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+        -e SANDBOX_GIT_USER -e SANDBOX_GIT_TOKEN \
+        -e SANDBOX_GIT_USER_2 -e SANDBOX_GIT_TOKEN_2 \
+        -e GIT_TERMINAL_PROMPT=0 \
+        -e GIT_CONFIG_COUNT=2 \
+        -e "GIT_CONFIG_KEY_0=credential.https://github.com.helper" \
+        -e "GIT_CONFIG_VALUE_0=$h1" \
+        -e "GIT_CONFIG_KEY_1=credential.https://gitlab.com.helper" \
+        -e "GIT_CONFIG_VALUE_1=$h2" \
+        "$CLAUDE_IMAGE" sh -c "$ask"
+    assert_success
+    assert_output_contains "host=github.com username=ada password=gh-s3cret"
+    assert_output_contains "host=gitlab.com username=lovelace password=gl-s3cret"
+}
+
 # --- --sandbox-docker against the real daemon ------------------------------
 # The socket path the launcher would hand to --sandbox-docker, or non-zero when
 # this host's daemon is not on a unix socket (ssh://, tcp://, a Windows pipe).

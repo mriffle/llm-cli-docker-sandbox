@@ -535,6 +535,78 @@ ps_argv_lacks() {
     ps_argv_lacks "--sandbox-git"
 }
 
+@test "ps launcher: --sandbox-git above clones of two hosts gives each its own credential" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    fake_clone engine https://gitlab.example.org/ada/engine.git
+    fake_clone looms https://github.com/ada/looms.git
+    fake_clone other https://github.com/ada/other.git
+    fake_clone deep/nested https://bitbucket.example.org/ada/deep.git
+    mkdir plain
+    export FAKE_GIT_CRED_STORE="$TESTDIR/creds"
+    printf '%s\n' 'github.com ada gh-s3cret' 'gitlab.example.org lovelace gl-s3cret' \
+        > "$FAKE_GIT_CRED_STORE"
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_USER=lovelace"
+    container_env_has "SANDBOX_GIT_TOKEN=gl-s3cret"
+    container_env_has "SANDBOX_GIT_USER_2=ada"
+    container_env_has "SANDBOX_GIT_TOKEN_2=gh-s3cret"
+    grep -qxF -- "GIT_CONFIG_KEY_0=credential.https://gitlab.example.org.helper" "$FAKE_DOCKER_ARGV"
+    grep -qxF -- "GIT_CONFIG_KEY_1=credential.https://github.com.helper" "$FAKE_DOCKER_ARGV"
+    grep -qxF -- "GIT_CONFIG_COUNT=2" "$FAKE_DOCKER_ARGV"
+    # Each helper reads its own pair of variables.
+    grep -qxF -- 'GIT_CONFIG_VALUE_0=!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER" "$SANDBOX_GIT_TOKEN"; }; f' "$FAKE_DOCKER_ARGV"
+    grep -qxF -- 'GIT_CONFIG_VALUE_1=!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER_2" "$SANDBOX_GIT_TOKEN_2"; }; f' "$FAKE_DOCKER_ARGV"
+    ps_argv_lacks "s3cret"
+    ps_argv_lacks "SANDBOX_GIT_TOKEN_2="
+    # One level only.
+    ps_argv_lacks "bitbucket.example.org"
+    assert_output_contains "forwarding a credential for gitlab.example.org"
+    assert_output_contains "forwarding a credential for github.com"
+}
+
+@test "ps launcher: a repository's own remote is not widened by the clones below it" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    fake_clone vendored https://gitlab.example.org/ada/engine.git
+    export FAKE_GIT_ORIGIN=git@github.com:ada/looms.git
+    export FAKE_GIT_CRED_USER=ada FAKE_GIT_CRED_PASS=s3cret
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    assert_output_contains "no https remote here; nothing to forward"
+    ps_argv_lacks "SANDBOX_GIT_TOKEN"
+    ps_argv_lacks "gitlab.example.org"
+}
+
+@test "ps launcher: --sandbox-git above clones with no https remote says where it looked" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    fake_clone looms git@github.com:ada/looms.git
+    export FAKE_GIT_CRED_USER=ada FAKE_GIT_CRED_PASS=s3cret
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    assert_output_contains "no https remote here or in a repository directly below"
+    ps_argv_lacks "SANDBOX_GIT_TOKEN"
+}
+
+@test "ps launcher: --sandbox-doctor above several clones reports each host" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    fake_clone engine https://gitlab.example.org/ada/engine.git
+    fake_clone looms https://github.com/ada/looms.git
+    export FAKE_GIT_CRED_STORE="$TESTDIR/creds"
+    printf '%s\n' 'github.com ada gh-s3cret' > "$FAKE_GIT_CRED_STORE"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_success
+    assert_output_contains 'available for github.com (a repository below this directory)'
+    assert_output_contains 'none stored for gitlab.example.org (a repository below this directory)'
+    refute_output_contains 's3cret'
+}
+
 @test "ps launcher: no credential without the flag" {
     ps_install claude
     mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"

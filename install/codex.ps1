@@ -2,7 +2,7 @@
 #
 #  THIS FILE IS GENERATED — do not edit it directly.
 #  Source: src/, assembled by tools/build.sh. Edit there and rebuild.
-#  Version 1.7.0
+#  Version 1.7.1
 #
 #
 #   irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.ps1 | iex
@@ -28,7 +28,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-$script:InstallerVersion = '1.7.0'
+$script:InstallerVersion = '1.7.1'
 $script:RawBase          = 'https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main'
 $script:RepoUrl          = 'https://github.com/mriffle/llm-cli-docker-sandbox'
 $script:Agent            = 'codex'
@@ -727,7 +727,7 @@ $AssetDockerfile = @'
 # NOTE: Codex has no auto-updater — version is baked at build time.
 # The launcher rebuilds when a new version ships.
 #
-# Managed by the agent-sandbox installer (v1.7.0). Re-running the
+# Managed by the agent-sandbox installer (v1.7.1). Re-running the
 # installer rewrites this file; local edits are backed up first.
 
 FROM node:24-slim
@@ -809,14 +809,14 @@ ENV PATH=/home/agent/.npm-global/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin
 $AssetLauncher = @'
 # codex-sandbox.ps1 — run Codex CLI sandboxed in the current directory.
 #
-# Installed by the agent-sandbox installer (v1.7.0):
+# Installed by the agent-sandbox installer (v1.7.1):
 #   irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.ps1 | iex
 # Edits here are backed up, not preserved, when you upgrade.
 #
 # Autonomy comes from ~/.codex/config.toml inside the container, not a flag.
 $ErrorActionPreference = 'Stop'
 
-$SandboxVersion = '1.7.0'
+$SandboxVersion = '1.7.1'
 $RawBase        = 'https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main'
 $RepoUrl        = 'https://github.com/mriffle/llm-cli-docker-sandbox'
 $Agent          = 'codex'
@@ -969,8 +969,15 @@ function Test-SandboxUpdate {
 # host-scoped credential helper, no new mounts. See that file for why
 # GIT_CONFIG_* is used rather than GIT_AUTHOR_*.
 
-# Single-quoted on purpose: these expand in the container's shell.
-$GitCredHelper = '!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER" "$SANDBOX_GIT_TOKEN"; }; f'
+# The helper git runs in the container for one host. $Suffix names the pair of
+# variables that host's credential travels in: empty for the first host, _2,
+# _3 and so on for any others. Single-quoted on purpose: those variables expand
+# in the container's shell.
+function Get-GitCredHelper {
+    param([string]$Suffix)
+    return '!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER' + $Suffix +
+           '" "$SANDBOX_GIT_TOKEN' + $Suffix + '"; }; f'
+}
 
 function Get-GitConfigValue {
     param([string]$Key)
@@ -980,14 +987,43 @@ function Get-GitConfigValue {
     return $v
 }
 
-# The origin's host, https only — an ssh remote never consults a helper.
-function Get-GitOriginHost {
-    $url = (& git config --get remote.origin.url 2>$null | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or -not $url) { return '' }
-    if ($url -notmatch '^https?://') { return '' }
-    $rest = $url -replace '^https?://', ''
+# A remote URL's host, https only — an ssh remote never consults a helper.
+function Get-GitUrlHost {
+    param([string]$Url)
+    if ($Url -notmatch '^https?://') { return '' }
+    $rest = $Url -replace '^https?://', ''
     $hostPart = ($rest -split '/')[0]
     return ($hostPart -replace '^.*@', '')
+}
+
+# The hosts a credential could be forwarded for; the mirror of git_find_hosts
+# in the shell launcher. A repository answers for itself. A directory with no
+# origin at all is taken to be an umbrella over several clones, and the hosts
+# come from the repositories directly below it — one level, and only then.
+# $script:GitHostsBelow says which case it was.
+$script:GitHostsBelow = $false
+function Get-GitOriginHosts {
+    $script:GitHostsBelow = $false
+    $found = @()
+
+    $url = (& git config --get remote.origin.url 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -eq 0 -and $url) {
+        $h = Get-GitUrlHost $url
+        if ($h) { $found += $h }
+        return ,$found
+    }
+
+    $script:GitHostsBelow = $true
+    foreach ($d in @(Get-ChildItem -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        # A .git entry first, so git is never asked about a plain directory —
+        # there it would answer for whatever repository encloses this one.
+        if (-not (Test-Path -LiteralPath (Join-Path $d.FullName '.git'))) { continue }
+        $url = (& git -C $d.FullName config --get remote.origin.url 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or -not $url) { continue }
+        $h = Get-GitUrlHost $url
+        if ($h -and ($found -cnotcontains $h)) { $found += $h }
+    }
+    return ,$found
 }
 
 # Returns @(user, token), or @() when nothing is available.
@@ -1037,24 +1073,39 @@ function Get-GitEnvArgs {
     }
 
     if ($script:SandboxGit) {
-        $gitHost = Get-GitOriginHost
-        if (-not $gitHost) {
-            Write-Note "--sandbox-git: no https remote here; nothing to forward"
-        } else {
-            $cred = Get-GitCredential $gitHost
-            if ($cred.Count -eq 2) {
-                # By name only: docker copies a bare `-e NAME` from the
-                # environment it inherits. `-e NAME=value` would put the token
-                # on docker's command line, which other users can read for as
-                # long as the session runs.
-                $env:SANDBOX_GIT_USER = $cred[0]
-                $env:SANDBOX_GIT_TOKEN = $cred[1]
-                $envArgs += @('-e', 'SANDBOX_GIT_USER', '-e', 'SANDBOX_GIT_TOKEN')
-                $envArgs += @('-e', "GIT_CONFIG_KEY_$n=credential.https://$gitHost.helper",
-                              '-e', "GIT_CONFIG_VALUE_$n=$GitCredHelper")
-                $n++
+        $gitHosts = Get-GitOriginHosts
+        if ($gitHosts.Count -eq 0) {
+            if ($script:GitHostsBelow) {
+                Write-Note "--sandbox-git: no https remote here or in a repository directly below; nothing to forward"
             } else {
+                Write-Note "--sandbox-git: no https remote here; nothing to forward"
+            }
+        }
+        $c = 0
+        foreach ($gitHost in $gitHosts) {
+            $cred = Get-GitCredential $gitHost
+            if ($cred.Count -ne 2) {
                 Write-Note "--sandbox-git: no credential stored for $gitHost; pushing will fail"
+                continue
+            }
+            # The first credential keeps the plain names; each further host
+            # gets a numbered pair of its own, so its helper can only ever
+            # hand out its own token.
+            $c++
+            $sfx = if ($c -eq 1) { '' } else { "_$c" }
+            # By name only: docker copies a bare `-e NAME` from the
+            # environment it inherits. `-e NAME=value` would put the token
+            # on docker's command line, which other users can read for as
+            # long as the session runs.
+            Set-Item -Path "Env:SANDBOX_GIT_USER$sfx" -Value $cred[0]
+            Set-Item -Path "Env:SANDBOX_GIT_TOKEN$sfx" -Value $cred[1]
+            $envArgs += @('-e', "SANDBOX_GIT_USER$sfx", '-e', "SANDBOX_GIT_TOKEN$sfx")
+            $envArgs += @('-e', "GIT_CONFIG_KEY_$n=credential.https://$gitHost.helper",
+                          '-e', "GIT_CONFIG_VALUE_$n=$(Get-GitCredHelper $sfx)")
+            $n++
+            # Found rather than asked for, so said out loud.
+            if ($script:GitHostsBelow) {
+                Write-Note "--sandbox-git: forwarding a credential for $gitHost, the remote of a repository below this directory"
             }
         }
     }
@@ -1911,13 +1962,21 @@ function Show-Doctor {
         } else {
             Write-Host "  git identity        NONE configured — commits will fail"
         }
-        $gitHost = Get-GitOriginHost
-        if (-not $gitHost) {
-            Write-Host "  git credential      no https remote here"
-        } elseif ((Get-GitCredential $gitHost).Count -eq 2) {
-            Write-Host "  git credential      available for $gitHost — forward with --sandbox-git"
-        } else {
-            Write-Host "  git credential      none stored for $gitHost"
+        $gitHosts = Get-GitOriginHosts
+        if ($gitHosts.Count -eq 0) {
+            if ($script:GitHostsBelow) {
+                Write-Host "  git credential      no https remote here or in a repository directly below"
+            } else {
+                Write-Host "  git credential      no https remote here"
+            }
+        }
+        $below = if ($script:GitHostsBelow) { ' (a repository below this directory)' } else { '' }
+        foreach ($gitHost in $gitHosts) {
+            if ((Get-GitCredential $gitHost).Count -eq 2) {
+                Write-Host "  git credential      available for $gitHost$below — forward with --sandbox-git"
+            } else {
+                Write-Host "  git credential      none stored for $gitHost$below"
+            }
         }
     }
 
@@ -1964,7 +2023,9 @@ which are only recognised in first position:
 Your git name and email are always passed through, so the agent can commit.
 --sandbox-git additionally forwards a credential for the origin remote's host,
 so it can push. That credential is scoped to that one host, but within it the
-token's own permissions apply — prefer a fine-grained one.
+token's own permissions apply — prefer a fine-grained one. Started in a
+directory that is not a repository, it looks at the repositories directly
+below instead, and forwards one credential for each host they push to.
 
 An NVIDIA GPU is passed through automatically when Windows has the NVIDIA
 driver and Docker Desktop (on its WSL 2 backend) can hand the GPU over; the
@@ -2170,7 +2231,7 @@ Invoke-LauncherMain @args
 $AssetShim = @'
 @echo off
 rem Shim so `codex-sandbox` works from cmd.exe and never trips execution policy.
-rem Installed by the agent-sandbox installer (v1.7.0).
+rem Installed by the agent-sandbox installer (v1.7.1).
 setlocal
 set "SANDBOX_PS1=%~dp0codex-sandbox.ps1"
 where pwsh >nul 2>nul
@@ -2184,7 +2245,7 @@ exit /b %ERRORLEVEL%
 $AssetConfigToml = @'
 # Codex autonomy inside the container. The container is the security
 # boundary, so Codex's own OS-level sandbox is turned off and approvals
-# are disabled. Seeded by the agent-sandbox installer (v1.7.0);
+# are disabled. Seeded by the agent-sandbox installer (v1.7.1);
 # your edits here are preserved across upgrades.
 approval_policy = "never"
 sandbox_mode = "danger-full-access"

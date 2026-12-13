@@ -160,10 +160,17 @@ container_workdir() {
 GIT_ENV_ARGS=()
 GIT_ENV_COUNT=0
 
-# Single quotes are deliberate: these variables expand in the container's shell,
-# from the environment passed alongside — not here, and not at build time.
-# shellcheck disable=SC2016  # the $VARs belong to the container, not this shell
-GIT_CRED_HELPER='!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER" "$SANDBOX_GIT_TOKEN"; }; f'
+# The helper git runs in the container for one host. $1 is the suffix of the
+# pair of variables that host's credential travels in: empty for the first
+# host, _2, _3 and so on for any others.
+#
+# Single quotes are deliberate: those variables expand in the container's
+# shell, from the environment passed alongside — not here, and not at build
+# time.
+git_cred_helper() {
+    # shellcheck disable=SC2016  # the $VARs belong to the container, not this shell
+    printf '!f(){ test "$1" = get && printf "username=%%s\\npassword=%%s\\n" "$SANDBOX_GIT_USER%s" "$SANDBOX_GIT_TOKEN%s"; }; f' "$1" "$1"
+}
 
 git_env_add() {
     GIT_ENV_ARGS+=(-e "GIT_CONFIG_KEY_$GIT_ENV_COUNT=$1" \
@@ -175,18 +182,60 @@ git_env_add() {
 # failure worth reporting.
 git_config_get() { git config --get "$1" 2>/dev/null || printf ''; }
 
-# The origin's host, and only for https — an ssh or scp-style remote never
+# A remote URL's host, and only for https — an ssh or scp-style remote never
 # consults a credential helper, so there is nothing useful to forward.
-git_origin_host() {
-    local url
-    url=$(git config --get remote.origin.url 2>/dev/null) || return 1
+git_url_host() {
+    local url=$1
     case "$url" in
         https://*|http://*) ;;
         *) return 1 ;;
     esac
     url=${url#*://}
     url=${url%%/*}
-    printf '%s' "${url#*@}"
+    url=${url#*@}
+    [ -n "$url" ] || return 1
+    printf '%s' "$url"
+}
+
+# The hosts a credential could be forwarded for, into GIT_HOSTS.
+#
+# A repository answers for itself: its origin's host, or nothing when that is
+# not https. A directory with no origin at all is taken to be an umbrella over
+# several clones, and the hosts come from the repositories directly below it.
+# Without that, --sandbox-git forwarded nothing from such a directory, and the
+# agent could push from none of the repositories it had been handed.
+#
+# One level, and only when there is no origin here: a repository's own remote
+# is never widened by whatever happens to be checked out underneath it.
+# GIT_HOSTS_BELOW says which case it was, so the caller can name what it found.
+GIT_HOSTS=()
+GIT_HOSTS_BELOW=''
+git_find_hosts() {
+    local url d h seen
+    GIT_HOSTS=()
+    GIT_HOSTS_BELOW=''
+
+    url=$(git config --get remote.origin.url 2>/dev/null) || url=''
+    if [ -n "$url" ]; then
+        h=$(git_url_host "$url") || return 0
+        GIT_HOSTS=("$h")
+        return 0
+    fi
+
+    GIT_HOSTS_BELOW=1
+    for d in ./*/; do
+        # A .git entry first, so git is never asked about a plain directory —
+        # there it would answer for whatever repository encloses this one.
+        [ -e "$d.git" ] || continue
+        url=$(git -C "$d" config --get remote.origin.url 2>/dev/null) || continue
+        h=$(git_url_host "$url") || continue
+        # ${arr[@]+...}: expanding an empty array under `set -u` is fatal on
+        # bash 3.2.
+        for seen in ${GIT_HOSTS[@]+"${GIT_HOSTS[@]}"}; do
+            [ "$seen" != "$h" ] || continue 2
+        done
+        GIT_HOSTS+=("$h")
+    done
 }
 
 GIT_CRED_USER=''
@@ -228,7 +277,7 @@ EOF
 }
 
 git_env_args() {
-    local name email host
+    local name email host sfx n=0
     GIT_ENV_ARGS=()
     GIT_ENV_COUNT=0
     [ -z "${SANDBOX_NO_GIT:-}" ] || return 0
@@ -240,20 +289,38 @@ git_env_args() {
     [ -z "$email" ] || git_env_add user.email "$email"
 
     if [ -n "${SANDBOX_GIT:-}" ]; then
-        host=$(git_origin_host) || host=''
-        if [ -z "$host" ]; then
-            lwarn "--sandbox-git: no https remote here; nothing to forward"
-        elif git_resolve_cred "$host"; then
-            # By name only: docker copies a bare `-e NAME` from its own
-            # environment. `-e NAME=value` would put the token in the docker
-            # CLI's argv, which stays attached all session, and any user on
-            # the host can read argv with `ps` (/proc/PID/cmdline is 0444;
-            # /proc/PID/environ is readable only by its owner).
-            export SANDBOX_GIT_USER="$GIT_CRED_USER" SANDBOX_GIT_TOKEN="$GIT_CRED_TOKEN"
-            GIT_ENV_ARGS+=(-e SANDBOX_GIT_USER -e SANDBOX_GIT_TOKEN)
-            git_env_add "credential.https://$host.helper" "$GIT_CRED_HELPER"
+        git_find_hosts
+        if [ "${#GIT_HOSTS[@]}" -eq 0 ]; then
+            if [ -n "$GIT_HOSTS_BELOW" ]; then
+                lwarn "--sandbox-git: no https remote here or in a repository directly below; nothing to forward"
+            else
+                lwarn "--sandbox-git: no https remote here; nothing to forward"
+            fi
         else
-            lwarn "--sandbox-git: no credential stored for $host; pushing will fail"
+            for host in "${GIT_HOSTS[@]}"; do
+                if ! git_resolve_cred "$host"; then
+                    lwarn "--sandbox-git: no credential stored for $host; pushing will fail"
+                    continue
+                fi
+                # The first credential keeps the plain names; each further
+                # host gets a numbered pair of its own, so its helper can
+                # only ever hand out its own token.
+                n=$((n + 1))
+                sfx=''
+                [ "$n" -eq 1 ] || sfx="_$n"
+                # By name only: docker copies a bare `-e NAME` from its own
+                # environment. `-e NAME=value` would put the token in the docker
+                # CLI's argv, which stays attached all session, and any user on
+                # the host can read argv with `ps` (/proc/PID/cmdline is 0444;
+                # /proc/PID/environ is readable only by its owner).
+                export "SANDBOX_GIT_USER$sfx=$GIT_CRED_USER" "SANDBOX_GIT_TOKEN$sfx=$GIT_CRED_TOKEN"
+                GIT_ENV_ARGS+=(-e "SANDBOX_GIT_USER$sfx" -e "SANDBOX_GIT_TOKEN$sfx")
+                git_env_add "credential.https://$host.helper" "$(git_cred_helper "$sfx")"
+                # Found rather than asked for, so said out loud: which hosts
+                # get a credential is no longer readable off one remote.
+                [ -z "$GIT_HOSTS_BELOW" ] \
+                    || lwarn "--sandbox-git: forwarding a credential for $host, the remote of a repository below this directory"
+            done
         fi
     fi
 
@@ -951,7 +1018,7 @@ doctor_host_mounts() {
 }
 
 doctor() {
-    local manifest vol owner latest label_uid name email host sock gid
+    local manifest vol owner latest label_uid name email host below sock gid
     printf '%s sandbox — doctor\n' "$AGENT_NAME"
     printf '  launcher version    %s (%s)\n' "$SANDBOX_VERSION" "$(launcher_self)"
     printf '  user / uid          %s / %s\n' "$(sandbox_user)" "$(id -u)"
@@ -1095,13 +1162,23 @@ doctor() {
         else
             printf '  git identity        NONE configured — commits will fail\n'
         fi
-        host=$(git_origin_host) || host=''
-        if [ -z "$host" ]; then
-            printf '  git credential      no https remote here\n'
-        elif git_resolve_cred "$host"; then
-            printf '  git credential      available for %s — forward with --sandbox-git\n' "$host"
+        git_find_hosts
+        if [ "${#GIT_HOSTS[@]}" -eq 0 ]; then
+            if [ -n "$GIT_HOSTS_BELOW" ]; then
+                printf '  git credential      no https remote here or in a repository directly below\n'
+            else
+                printf '  git credential      no https remote here\n'
+            fi
         else
-            printf '  git credential      none stored for %s\n' "$host"
+            below=''
+            [ -z "$GIT_HOSTS_BELOW" ] || below=' (a repository below this directory)'
+            for host in "${GIT_HOSTS[@]}"; do
+                if git_resolve_cred "$host"; then
+                    printf '  git credential      available for %s%s — forward with --sandbox-git\n' "$host" "$below"
+                else
+                    printf '  git credential      none stored for %s%s\n' "$host" "$below"
+                fi
+            done
         fi
     fi
 
@@ -1147,7 +1224,9 @@ which are only recognised in first position:
 Your git name and email are always passed through, so the agent can commit.
 --sandbox-git additionally forwards a credential for the origin remote's host,
 so it can push. That credential is scoped to that one host, but within it the
-token's own permissions apply — prefer a fine-grained one.
+token's own permissions apply — prefer a fine-grained one. Started in a
+directory that is not a repository, it looks at the repositories directly
+below instead, and forwards one credential for each host they push to.
 
 --sandbox-docker lets the agent use Docker, by mounting the host's socket. Be
 deliberate about it: the containers it starts are siblings on your daemon and
