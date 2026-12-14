@@ -337,6 +337,29 @@ ensure_volume() {
     ok "created volume $1"
 }
 
+# The login profiles the launcher's --sandbox-profile has created for this
+# user and agent, as volume names, one per line. The launcher names them
+# <agent>-profile-<name>-<user>, and a profile name is lowercase letters,
+# digits and _ only: the characters are spelled out because a range in a case
+# pattern also matches capitals in some locales. A name with a dash in it is
+# another user's volume (for bob, claude-profile-a-work-bob is profile "a" of
+# the user work-bob), and is left alone.
+profile_volumes() {
+    local prefix suffix vol name
+    prefix="$AGENT-profile-"
+    suffix="-$(sandbox_user)"
+    docker volume ls -q 2>/dev/null | while IFS= read -r vol; do
+        case "$vol" in "$prefix"*"$suffix") ;; *) continue ;; esac
+        name=${vol#"$prefix"}
+        name=${name%"$suffix"}
+        case "$name" in
+            ''|_*|*[!abcdefghijklmnopqrstuvwxyz0123456789_]*) continue ;;
+        esac
+        [ "${#name}" -le 32 ] || continue
+        printf '%s\n' "$vol"
+    done
+}
+
 # UID owning a volume's contents, via a throwaway root container. Empty when
 # it cannot be determined (no helper image, daemon hiccup) — callers treat
 # "unknown" as "leave it alone".
@@ -816,6 +839,11 @@ setup_volumes() {
     for vol in $VOLUME_BASENAMES; do
         repair_volume_owner "$vol-$(sandbox_user)" "$helper"
     done
+    # The launcher creates a profile's volume, but a UID that has changed
+    # since strands those logins exactly as it strands the default one.
+    for vol in $(profile_volumes); do
+        repair_volume_owner "$vol" "$helper"
+    done
 }
 
 # ---- network --------------------------------------------------------------
@@ -959,6 +987,10 @@ do_check() {
         fi
     done
 
+    for vol in $(profile_volumes); do
+        printf '  login profile       %s\n' "$vol"
+    done
+
     agent_check_extra
 
     latest=$(latest_version || printf '')
@@ -978,7 +1010,7 @@ do_check() {
 }
 
 do_uninstall() {
-    local vol launcher dockerfile
+    local vol launcher dockerfile purge_vols
 
     if ! is_installed; then
         say "$AGENT_NAME sandbox is not installed (no manifest at $(manifest_path))."
@@ -1006,11 +1038,17 @@ do_uninstall() {
 
     if [ -n "${PURGE:-}" ]; then
         blank
+        # Every login goes, the --sandbox-profile ones included: a credential
+        # left behind in a volume nothing lists any more is the worst outcome.
+        purge_vols=''
+        for vol in $VOLUME_BASENAMES; do purge_vols="$purge_vols $vol-$(sandbox_user)"; done
+        if have docker && docker info >/dev/null 2>&1; then
+            for vol in $(profile_volumes); do purge_vols="$purge_vols $vol"; done
+        fi
         warn "--purge will delete these volumes, including your $AGENT_NAME login:"
-        for vol in $VOLUME_BASENAMES; do say "    $vol-$(sandbox_user)"; done
+        for vol in $purge_vols; do say "    $vol"; done
         if confirm "Delete them?"; then
-            for vol in $VOLUME_BASENAMES; do
-                vol="$vol-$(sandbox_user)"
+            for vol in $purge_vols; do
                 volume_exists "$vol" || continue
                 if docker volume rm "$vol" >/dev/null 2>&1; then
                     ok "removed volume $vol"

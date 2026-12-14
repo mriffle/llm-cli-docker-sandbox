@@ -66,6 +66,17 @@ RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
         rm -rf /tmp/apptainer.deb /var/lib/apt/lists/*; \
         : > /etc/subuid; : > /etc/subgid; \
     fi
+
+# Codex autonomy, for every login. The container is the security boundary, so
+# Codex's own OS-level sandbox is off and approvals are disabled. Codex reads
+# this as a layer below ~/.codex/config.toml, so the config volume can still
+# override it. It is here, and not only in that volume, because a volume
+# nobody seeded would otherwise run Codex with approvals on and a sandbox it
+# cannot set up in this container, and every --sandbox-profile login starts
+# as one.
+RUN mkdir -p /etc/codex \
+    && printf '%s\n' 'approval_policy = "never"' 'sandbox_mode = "danger-full-access"' \
+        > /etc/codex/config.toml
 USER agent
 # Only the default, for a container run by hand. The launchers override it with
 # `docker run -w`, mounting the project at the same path it has on the host so

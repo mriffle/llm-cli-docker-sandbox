@@ -1091,3 +1091,264 @@ ps_ro_setup() {
     assert_output_contains 'read-write mount    C:\Users\mike -> /mnt/c/Users/mike (contains the project)'
     assert_output_contains 'read-write mount    D:\elsewhere\AppData REFUSED — '
 }
+
+# --- login profiles --------------------------------------------------------
+# The same feature as the shell launcher's, and the same volume names: a
+# profile made from WSL and one made from PowerShell must be one login.
+
+ps_profile_setup() {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"
+    cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_LOG"
+}
+
+@test "ps launcher: with no profile the volumes are the ones they have always been" {
+    ps_profile_setup
+    run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    grep -qxF -- "claude-config-testuser:/home/agent/.claude" "$FAKE_DOCKER_ARGV"
+    grep -qxF -- "claude-local-testuser:/home/agent/.local" "$FAKE_DOCKER_ARGV"
+    refute_output_contains 'profile'
+    refute_docker_ran 'volume create'
+}
+
+@test "ps launcher: --sandbox-profile swaps the config volume and keeps the binary volume" {
+    ps_profile_setup
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-profile work --dangerously-skip-permissions
+    assert_success
+    assert_output_contains 'profile work is new: it starts with no login and no settings'
+    assert_docker_ran 'docker volume create claude-profile-work-testuser'
+    grep -qxF -- "claude-profile-work-testuser:/home/agent/.claude" "$FAKE_DOCKER_ARGV"
+    grep -qxF -- "claude-local-testuser:/home/agent/.local" "$FAKE_DOCKER_ARGV"
+    # Asked of the session alone, the last invocation: the default login's
+    # volume is mounted, on its own, by the container that prepares the store.
+    if awk '/^--- invocation ---$/ { buf = ""; next } { buf = buf $0 "\n" } END { printf "%s", buf }' "$FAKE_DOCKER_ARGV" \
+        | grep -qxF -- "claude-config-testuser:/home/agent/.claude"; then fail_with "the default login was mounted too"; fi
+    if grep -qF -- "--sandbox-profile" "$FAKE_DOCKER_ARGV"; then fail_with "the flag reached docker"; fi
+    grep -qE '^claude-testuser-proj-work-[0-9]+$' "$FAKE_DOCKER_ARGV" || fail_with "no container name carrying the profile"
+    [ "$(tail -n 3 "$FAKE_DOCKER_ARGV" | tr '\n' ' ')" = "claude-sandbox-testuser claude --dangerously-skip-permissions " ] \
+        || fail_with "the agent's arguments are not what was passed"
+
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-profile=work
+    assert_success
+    assert_output_contains 'sandbox: profile work'
+    refute_output_contains 'is new'
+    [ "$(count_docker_calls 'docker volume create')" -eq 1 ] || fail_with "the volume was created more than once"
+}
+
+@test "ps launcher: SANDBOX_PROFILE selects a profile, the flag beats it, default undoes it" {
+    ps_profile_setup
+    SANDBOX_PROFILE=work run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    grep -qxF -- "claude-profile-work-testuser:/home/agent/.claude" "$FAKE_DOCKER_ARGV"
+    : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_PROFILE=work run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-profile personal
+    assert_success
+    grep -qxF -- "claude-profile-personal-testuser:/home/agent/.claude" "$FAKE_DOCKER_ARGV"
+    : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_PROFILE=work run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-profile default
+    assert_success
+    grep -qxF -- "claude-config-testuser:/home/agent/.claude" "$FAKE_DOCKER_ARGV"
+}
+
+@test "ps launcher: an unusable profile name is refused, capitals included" {
+    ps_profile_setup
+    local bad
+    # "Work" is the one that matters here: PowerShell matches without regard
+    # to case unless told otherwise, and would let it through as a second
+    # spelling of "work".
+    for bad in Work my-work a.b _x abcdefghijklmnopqrstuvwxyz0123456; do
+        : > "$FAKE_DOCKER_LOG"
+        run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-profile "$bad"
+        assert_failure
+        assert_output_contains "\"$bad\" is not a usable profile name"
+        refute_docker_ran 'docker run'
+        refute_docker_ran 'volume create'
+    done
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-profile
+    assert_failure
+    assert_output_contains '--sandbox-profile needs a name'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-profile=
+    assert_failure
+    assert_output_contains '--sandbox-profile needs a name'
+}
+
+@test "ps launcher: --sandbox-doctor names the profile and lists this user's others" {
+    ps_profile_setup
+    docker volume create claude-profile-personal-testuser >/dev/null
+    docker volume create claude-profile-a-work-testuser >/dev/null
+    docker volume create codex-profile-side-testuser >/dev/null
+    : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-profile work --sandbox-doctor
+    assert_success
+    assert_output_contains 'login profile       work'
+    assert_output_contains 'volume claude-profile-work-testuser not created yet'
+    assert_output_contains 'other profiles      personal (--sandbox-profile NAME)'
+    refute_docker_ran 'volume create'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_success
+    assert_output_contains 'login profile       default'
+}
+
+@test "ps launcher: the codex launcher takes --sandbox-profile too" {
+    ps_install codex
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -File "$HOME/bin/codex-sandbox.ps1" --sandbox-profile work
+    assert_success
+    grep -qxF -- "codex-profile-work-testuser:/home/agent/.codex" "$FAKE_DOCKER_ARGV"
+}
+
+@test "ps: -Purge deletes the login profiles too, and -Check lists them" {
+    ps_install claude
+    docker volume create claude-profile-work-testuser >/dev/null
+    docker volume create claude-profile-a-work-testuser >/dev/null
+    ps_install claude -Check
+    assert_output_contains 'login profile       claude-profile-work-testuser'
+    refute_output_contains 'claude-profile-a-work-testuser'
+    ps_install claude -Uninstall -Purge -Yes
+    assert_docker_ran 'volume rm claude-config-testuser'
+    assert_docker_ran 'volume rm claude-profile-work-testuser'
+    refute_docker_ran 'volume rm claude-profile-a-work-testuser'
+}
+
+# --- what every Claude login shares ----------------------------------------
+# The mount strings must be the shell launcher's own: a profile used from WSL
+# and from PowerShell is one login with one memory.
+
+@test "ps launcher: a profile session mounts each shared directory out of the default volume" {
+    ps_profile_setup
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-profile work
+    assert_success
+    local dir
+    for dir in projects file-history plans paste-cache; do
+        grep -qxF -- "type=volume,src=claude-config-testuser,dst=/home/agent/.claude/$dir,volume-subpath=$dir" "$FAKE_DOCKER_ARGV" \
+            || fail_with "the session does not mount the shared $dir"
+    done
+    assert_session_flag "--mount" "claude-sandbox-testuser"
+    assert_docker_ran 'docker run --rm --cap-drop=ALL --security-opt=no-new-privileges -v claude-config-testuser:/home/agent/.claude claude-sandbox-testuser sh -c cd /home/agent/.claude && mkdir -p projects file-history plans paste-cache'
+    # The default login's volume is mounted whole only to prepare it, never
+    # into the session of another account.
+    local session
+    session=$(awk '/^--- invocation ---$/ { buf = ""; next } { buf = buf $0 "\n" } END { printf "%s", buf }' "$FAKE_DOCKER_ARGV")
+    if printf '%s' "$session" | grep -qF -- "claude-config-testuser:"; then
+        fail_with "the default login's whole volume is mounted into a profile session"
+    fi
+}
+
+@test "ps launcher: the default login mounts nothing extra and prepares nothing" {
+    ps_profile_setup
+    run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    if grep -qF -- "volume-subpath" "$FAKE_DOCKER_ARGV"; then fail_with "the default login mounts a shared directory"; fi
+    refute_docker_ran 'mkdir -p projects'
+}
+
+@test "ps launcher: a docker too old to share refuses the profile and leaves nothing behind" {
+    ps_profile_setup
+    FAKE_DOCKER_API_VERSION=1.44 run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-profile work
+    assert_failure
+    assert_output_contains 'Docker Engine 26'
+    assert_output_contains 'this docker speaks API 1.44'
+    refute_docker_ran 'volume create'
+    refute_docker_ran 'docker run'
+    FAKE_DOCKER_API_VERSION=1.44 run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    FAKE_DOCKER_API_VERSION=1.45 run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-profile work
+    assert_success
+}
+
+@test "ps launcher: a store that cannot be prepared stops the launch before the profile exists" {
+    ps_profile_setup
+    FAKE_DOCKER_STORE_RC=1 run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-profile work
+    assert_failure
+    assert_output_contains 'could not prepare the shared project store in claude-config-testuser'
+    refute_docker_ran 'volume create claude-profile-work-testuser'
+    refute_docker_ran 'docker run -it'
+}
+
+@test "ps launcher: a Codex profile shares nothing, and doctor says what Claude shares" {
+    ps_install codex
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_LOG"
+    FAKE_DOCKER_API_VERSION=1.44 run "$PWSH" -NoProfile -File "$HOME/bin/codex-sandbox.ps1" --sandbox-profile work
+    assert_success
+    if grep -qF -- "volume-subpath" "$FAKE_DOCKER_ARGV"; then fail_with "a Codex profile mounts a shared directory"; fi
+    refute_docker_ran 'mkdir -p'
+    run "$PWSH" -NoProfile -File "$HOME/bin/codex-sandbox.ps1" --sandbox-doctor
+    refute_output_contains 'shared by logins'
+
+    ps_install claude
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_success
+    assert_output_contains 'shared by logins    projects file-history plans paste-cache'
+    assert_output_contains 'kept in claude-config-testuser, whichever login is used'
+    FAKE_DOCKER_API_VERSION=1.44 run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_success
+    assert_output_contains 'shared by logins    not possible here'
+}
+
+# --- listing and deleting logins -------------------------------------------
+
+@test "ps launcher: --sandbox-list-profiles names every login and who each is" {
+    ps_profile_setup
+    docker volume create claude-profile-work-testuser >/dev/null
+    docker volume create claude-profile-personal-testuser >/dev/null
+    printf '%s\n' 'Login method: Claude Team Account' 'Email: me@acme.example' \
+        > "$FAKE_DOCKER_STATE/volumes/claude-profile-work-testuser.login"
+    : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-profile ghost --sandbox-list-profiles
+    assert_success
+    assert_output_contains 'Claude Code logins for testuser'
+    assert_output_contains '  default        claude-config-testuser'
+    assert_output_contains '  work           claude-profile-work-testuser'
+    assert_output_contains '                 Email: me@acme.example'
+    assert_output_contains '  personal       claude-profile-personal-testuser'
+    assert_output_contains '                 not logged in'
+    refute_output_contains 'claude auth login'
+    refute_output_contains 'ghost'
+    refute_docker_ran 'volume create'
+    assert_docker_ran 'docker run --rm --cap-drop=ALL --security-opt=no-new-privileges -v claude-profile-work-testuser:/home/agent/.claude -v claude-local-testuser:/home/agent/.local claude-sandbox-testuser claude auth status --text'
+}
+
+@test "ps launcher: --sandbox-delete-profile asks, refuses what it must, and removes one volume" {
+    ps_profile_setup
+    docker volume create claude-profile-work-testuser >/dev/null
+    : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-delete-profile work </dev/null
+    assert_failure
+    assert_output_contains 'this deletes the Claude Code login "work"'
+    assert_output_contains 'add --yes'
+    refute_docker_ran 'volume rm'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-delete-profile default --yes
+    assert_failure
+    assert_output_contains 'the default login is not a profile'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-delete-profile nope --yes
+    assert_failure
+    assert_output_contains 'there is no profile called nope'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-delete-profile
+    assert_failure
+    assert_output_contains '--sandbox-delete-profile needs a name'
+    refute_docker_ran 'volume rm'
+    FAKE_DOCKER_VOL_IN_USE=claude-profile-work-testuser run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-delete-profile work --yes
+    assert_failure
+    assert_output_contains 'is a session still running under that profile?'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-delete-profile work --yes
+    assert_success
+    assert_output_contains 'deleted profile work'
+    assert_docker_ran 'docker volume rm claude-profile-work-testuser'
+}
+
+@test "ps launcher: Codex lists and deletes its own profiles" {
+    ps_install codex
+    docker volume create codex-profile-work-testuser >/dev/null
+    printf 'Logged in using ChatGPT\n' > "$FAKE_DOCKER_STATE/volumes/codex-profile-work-testuser.login"
+    run "$PWSH" -NoProfile -File "$HOME/bin/codex-sandbox.ps1" --sandbox-list-profiles
+    assert_success
+    assert_output_contains 'Codex CLI logins for testuser'
+    assert_output_contains '                 Logged in using ChatGPT'
+    run "$PWSH" -NoProfile -File "$HOME/bin/codex-sandbox.ps1" --sandbox-delete-profile work --yes
+    assert_success
+    assert_docker_ran 'docker volume rm codex-profile-work-testuser'
+}

@@ -2,7 +2,7 @@
 #
 #  THIS FILE IS GENERATED — do not edit it directly.
 #  Source: src/, assembled by tools/build.sh. Edit there and rebuild.
-#  Version 1.7.1
+#  Version 1.8.0
 #
 #
 #   irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.ps1 | iex
@@ -28,7 +28,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-$script:InstallerVersion = '1.7.1'
+$script:InstallerVersion = '1.8.0'
 $script:RawBase          = 'https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main'
 $script:RepoUrl          = 'https://github.com/mriffle/llm-cli-docker-sandbox'
 $script:Agent            = 'codex'
@@ -241,6 +241,29 @@ function Get-ImageLabel {
     $v = (& docker image inspect -f "{{index .Config.Labels `"$Label`"}}" $Image 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) { return '' }
     return $v
+}
+
+# The login profiles the launcher's --sandbox-profile has created for this
+# user and agent, as volume names. The launcher names them
+# <agent>-profile-<name>-<user>, and a profile name is lowercase letters,
+# digits and _ only. A name with a dash in it is another user's volume (for
+# bob, claude-profile-a-work-bob is profile "a" of the user work-bob), and is
+# left alone.
+function Get-ProfileVolumes {
+    $prefix = "$script:Agent-profile-"
+    $suffix = "-$(Get-SandboxUser)"
+    $found = @()
+    $out = (& docker volume ls -q 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) { return ,$found }
+    foreach ($v in ($out -split "`n")) {
+        $v = "$v".Trim()
+        if ($v.Length -le ($prefix.Length + $suffix.Length)) { continue }
+        if (-not $v.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
+        if (-not $v.EndsWith($suffix, [StringComparison]::Ordinal)) { continue }
+        $name = $v.Substring($prefix.Length, $v.Length - $prefix.Length - $suffix.Length)
+        if ($name -cmatch '^[a-z0-9][a-z0-9_]{0,31}$') { $found += $v }
+    }
+    return ,$found
 }
 
 function New-DockerVolume {
@@ -665,6 +688,7 @@ function Invoke-Check {
         if (Test-DockerVolume $vol) { Write-Host "  volume $vol present" }
         else { Write-Host "  volume $vol missing"; $rc = 1 }
     }
+    foreach ($vol in (Get-ProfileVolumes)) { Write-Host "  login profile       $vol" }
 
     Show-AgentCheckExtra
 
@@ -704,11 +728,14 @@ function Invoke-Uninstall {
 
     if ($script:Purge) {
         Say ''
+        # Every login goes, the --sandbox-profile ones included: a credential
+        # left behind in a volume nothing lists any more is the worst outcome.
+        $purgeVols = @($script:VolumeBasenames | ForEach-Object { "$_-$(Get-SandboxUser)" })
+        if (Test-HaveCommand 'docker') { $purgeVols += @(Get-ProfileVolumes) }
         Warn "-Purge will delete these volumes, including your $script:AgentName login:"
-        foreach ($v in $script:VolumeBasenames) { Say "    $v-$(Get-SandboxUser)" }
+        foreach ($vol in $purgeVols) { Say "    $vol" }
         if (Confirm-Action 'Delete them?') {
-            foreach ($v in $script:VolumeBasenames) {
-                $vol = "$v-$(Get-SandboxUser)"
+            foreach ($vol in $purgeVols) {
                 if (-not (Test-DockerVolume $vol)) { continue }
                 & docker volume rm $vol 2>&1 | Out-Null
                 if ($LASTEXITCODE -eq 0) { Ok "removed volume $vol" } else { Warn "could not remove volume $vol" }
@@ -727,7 +754,7 @@ $AssetDockerfile = @'
 # NOTE: Codex has no auto-updater — version is baked at build time.
 # The launcher rebuilds when a new version ships.
 #
-# Managed by the agent-sandbox installer (v1.7.1). Re-running the
+# Managed by the agent-sandbox installer (v1.8.0). Re-running the
 # installer rewrites this file; local edits are backed up first.
 
 FROM node:24-slim
@@ -791,6 +818,17 @@ RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
         rm -rf /tmp/apptainer.deb /var/lib/apt/lists/*; \
         : > /etc/subuid; : > /etc/subgid; \
     fi
+
+# Codex autonomy, for every login. The container is the security boundary, so
+# Codex's own OS-level sandbox is off and approvals are disabled. Codex reads
+# this as a layer below ~/.codex/config.toml, so the config volume can still
+# override it. It is here, and not only in that volume, because a volume
+# nobody seeded would otherwise run Codex with approvals on and a sandbox it
+# cannot set up in this container, and every --sandbox-profile login starts
+# as one.
+RUN mkdir -p /etc/codex \
+    && printf '%s\n' 'approval_policy = "never"' 'sandbox_mode = "danger-full-access"' \
+        > /etc/codex/config.toml
 USER agent
 # Only the default, for a container run by hand. The launchers override it with
 # `docker run -w`, mounting the project at the same path it has on the host so
@@ -809,14 +847,16 @@ ENV PATH=/home/agent/.npm-global/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin
 $AssetLauncher = @'
 # codex-sandbox.ps1 — run Codex CLI sandboxed in the current directory.
 #
-# Installed by the agent-sandbox installer (v1.7.1):
+# Installed by the agent-sandbox installer (v1.8.0):
 #   irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.ps1 | iex
 # Edits here are backed up, not preserved, when you upgrade.
 #
-# Autonomy comes from ~/.codex/config.toml inside the container, not a flag.
+# Autonomy comes from Codex's configuration inside the container, not a flag:
+# /etc/codex/config.toml in the image sets it for every login, and
+# ~/.codex/config.toml in the config volume overrides it.
 $ErrorActionPreference = 'Stop'
 
-$SandboxVersion = '1.7.1'
+$SandboxVersion = '1.8.0'
 $RawBase        = 'https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main'
 $RepoUrl        = 'https://github.com/mriffle/llm-cli-docker-sandbox'
 $Agent          = 'codex'
@@ -830,6 +870,90 @@ function Get-User {
     if ($env:SANDBOX_FAKE_USER) { return $env:SANDBOX_FAKE_USER }
     if ($env:USERNAME) { return $env:USERNAME }
     return 'user'
+}
+
+# --- login profiles --------------------------------------------------------
+# A profile is a second login for the same user: its own config volume and
+# nothing else. Both agents keep a login, and everything recorded under it, in
+# one directory, and that directory is the config volume. The shell launcher
+# carries the full note; the names must stay identical to its own, so that a
+# profile made from WSL and one made from PowerShell are the same volume.
+$script:SandboxProfile = ''
+
+# -cmatch, not -match: PowerShell matches case-insensitively by default, and
+# "Work" and "work" must not be two spellings of one login.
+function Test-ProfileName {
+    param([string]$Name)
+    return ($Name -cmatch '^[a-z0-9][a-z0-9_]{0,31}$')
+}
+
+# The default login keeps the name it has always had. A profile gets a prefix
+# of its own, not a suffix on that name: user names go in unchanged and may
+# contain dashes, so claude-config-bob-work could be bob's profile "work" or
+# the default login of a user called bob-work.
+function Get-ConfigVolumeName {
+    if ($script:SandboxProfile) { return "$Agent-profile-$($script:SandboxProfile)-$(Get-User)" }
+    return "$Agent-config-$(Get-User)"
+}
+
+# This user's profiles for this agent. A name that does not validate is
+# somebody else's volume: for bob, claude-profile-a-work-bob reads as
+# "a-work", and is in fact profile "a" of the user work-bob.
+function Get-ProfileNames {
+    $prefix = "$Agent-profile-"
+    $suffix = "-$(Get-User)"
+    $names = @()
+    $out = (& docker volume ls -q 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) { return ,$names }
+    foreach ($v in ($out -split "`n")) {
+        $v = "$v".Trim()
+        if ($v.Length -le ($prefix.Length + $suffix.Length)) { continue }
+        if (-not $v.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
+        if (-not $v.EndsWith($suffix, [StringComparison]::Ordinal)) { continue }
+        $name = $v.Substring($prefix.Length, $v.Length - $prefix.Length - $suffix.Length)
+        if (Test-ProfileName $name) { $names += $name }
+    }
+    return ,$names
+}
+
+# Says which login this session uses, every time: the mistake to guard against
+# is a work repository opened under the personal account. A profile whose
+# volume does not exist yet is created here, out loud, so that a mistyped name
+# is noticed and not just met with a login prompt.
+#
+# Initialize-AgentProfile is what the agent's own launcher needs done first.
+# It runs before the profile's volume is created, so that a launch it refuses
+# leaves nothing behind. claude-sandbox.ps1 overrides it.
+function Assert-ProfileVolume {
+    if (-not $script:SandboxProfile) { return }
+    Initialize-AgentProfile
+    & docker volume inspect $script:ConfigVol 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Note "profile $($script:SandboxProfile)"
+        return
+    }
+    Write-Note "profile $($script:SandboxProfile) is new: it starts with no login and no settings of its own"
+    Write-Note "  (not the name you meant? remove it with: $LauncherName --sandbox-delete-profile $($script:SandboxProfile))"
+    & docker volume create $script:ConfigVol 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { Stop-Launcher "could not create the docker volume $($script:ConfigVol)" }
+}
+
+function Initialize-AgentProfile { }
+
+# Whether docker can mount one directory of a volume (--mount ...,
+# volume-subpath=DIR), which arrived with Docker Engine 26, API 1.45. The
+# client's figure is the one to read: it is the version the client and the
+# daemon have agreed to speak, so it is too low when either of them is too old.
+$script:DockerSubpathApi = '1.45'
+function Get-DockerApiVersion {
+    $v = (& docker version -f '{{.Client.APIVersion}}' 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { return '' }
+    return $v
+}
+function Test-DockerSubpath {
+    $api = Get-DockerApiVersion
+    if (-not $api) { return $false }
+    return ((Compare-SandboxVersion $api $script:DockerSubpathApi) -ge 0)
 }
 
 function Get-SandboxHomeDir {
@@ -926,7 +1050,14 @@ function Get-ContainerWorkdir {
     return $p
 }
 
+# Listing the logins needs the image, to ask the agent who each one is, but
+# must not create the profile it was started under; hence two functions.
 function Assert-DockerAndImage {
+    Assert-Image
+    Assert-ProfileVolume
+}
+
+function Assert-Image {
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
         Stop-Launcher "docker is not installed or not on PATH — see $RepoUrl"
     }
@@ -1822,7 +1953,8 @@ function Get-NestArgs {
 
 function Invoke-Container {
     param([string[]]$Passthrough)
-    $name = "$Agent-$(Get-User)-$(Get-ProjectSlug)-$([DateTimeOffset]::Now.ToUnixTimeSeconds())"
+    $profilePart = if ($script:SandboxProfile) { "-$($script:SandboxProfile)" } else { '' }
+    $name = "$Agent-$(Get-User)-$(Get-ProjectSlug)$profilePart-$([DateTimeOffset]::Now.ToUnixTimeSeconds())"
     $workdir = Get-ContainerWorkdir
     # --init puts docker-init (tini) at PID 1, so processes orphaned inside the
     # container are reaped. With the agent at PID 1 they stayed zombies, since
@@ -1844,10 +1976,79 @@ function Invoke-Container {
 # Overridden by codex-sandbox.ps1, which has no self-updater to lean on.
 function Invoke-PreRun { }
 
+# --- listing and deleting logins ---------------------------------------------
+# Who a config volume is logged in as, in the agent's own words: it is asked,
+# in a container with that volume mounted, and what it prints is passed on.
+# Each launcher supplies the command by overriding Get-ProfileLoginStatus.
+function Get-ProfileLoginStatus { param([string]$Volume) return @() }
+
+function Show-OneProfile {
+    param([string]$Name, [string]$Volume)
+    Write-Host ("  {0,-14} {1}" -f $Name, $Volume)
+    & docker volume inspect $Volume 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "                 no volume yet: never used"
+        return
+    }
+    $lines = @(Get-ProfileLoginStatus $Volume | ForEach-Object { "$_".TrimEnd() } | Where-Object { $_ })
+    if ($lines.Count -eq 0) { $lines = @('could not be determined') }
+    elseif ($lines[0] -clike 'Not logged in*') { $lines = @('not logged in') }
+    foreach ($l in $lines) { Write-Host "                 $l" }
+}
+
+function Show-Profiles {
+    Assert-Image
+    Write-Host "$AgentName logins for $(Get-User)"
+    Show-OneProfile 'default' "$Agent-config-$(Get-User)"
+    foreach ($name in (Get-ProfileNames)) {
+        Show-OneProfile $name "$Agent-profile-$name-$(Get-User)"
+    }
+    Write-Host ''
+    Write-Host 'Use one with --sandbox-profile NAME; remove one with --sandbox-delete-profile NAME.'
+}
+
+# Deleting a profile deletes a login, and whatever settings were made under
+# it, for good. So it asks, and with no terminal to ask on it wants --yes
+# rather than guessing either way.
+function Remove-Profile {
+    param([string]$Name, [string]$Yes)
+    if (-not $Name) { Stop-Launcher "--sandbox-delete-profile needs a name" }
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        Stop-Launcher "docker is not installed or not on PATH — see $RepoUrl"
+    }
+    if ($Name -ceq 'default') {
+        Write-Note "the default login is not a profile, and is not deleted this way"
+        if ($script:SharedDirs) { Write-Note "  (its volume also holds what every login shares: $($script:SharedDirs -join ' '))" }
+        Stop-Launcher "  to remove the sandbox and every login: the installer's -Uninstall -Purge"
+    }
+    if (-not (Test-ProfileName $Name)) { Stop-Launcher "`"$Name`" is not a profile name" }
+    $vol = "$Agent-profile-$Name-$(Get-User)"
+    & docker volume inspect $vol 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Note "there is no profile called $Name"
+        Stop-Launcher "  $LauncherName --sandbox-list-profiles shows the ones there are"
+    }
+    if ($Yes -cne '--yes') {
+        Write-Note "this deletes the $AgentName login `"$Name`": its account, and the settings and"
+        Write-Note "  plugins set up under it (volume $vol)."
+        if ($script:SharedDirs) { Write-Note "  Project memory and session history are shared by every login, and are kept." }
+        if ([Console]::IsInputRedirected) { Stop-Launcher "  not deleting without being asked to: add --yes" }
+        $reply = Read-Host 'sandbox: delete it? [y/N]'
+        if ($reply -notmatch '^(y|yes)$') { Write-Note 'kept'; exit 1 }
+    }
+    $out = (& docker volume rm $vol 2>&1 |
+        ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } } |
+        Out-String).Trim()
+    if ($LASTEXITCODE -eq 0) { Write-Note "deleted profile $Name"; exit 0 }
+    if ($out) { [Console]::Error.WriteLine($out) }
+    Stop-Launcher "could not delete $vol — is a session still running under that profile?"
+}
+
 function Show-Doctor {
     Write-Host "$AgentName sandbox — doctor"
     Write-Host "  launcher version    $SandboxVersion"
     Write-Host "  user                $(Get-User)"
+    Write-Host "  login profile       $(if ($script:SandboxProfile) { $script:SandboxProfile } else { 'default' })"
     Write-Host "  project mount       $(Get-HostWorkdir) -> $(Get-ContainerWorkdir)"
     # What --sandbox-ro or --sandbox-rw would mount, or why it would refuse.
     # Reported, never fatal.
@@ -1926,7 +2127,35 @@ function Show-Doctor {
     foreach ($v in $Volumes) {
         & docker volume inspect $v 2>&1 | Out-Null
         if ($LASTEXITCODE -eq 0) { Write-Host "  volume $v ok" }
+        elseif ($script:SandboxProfile -and $v -eq $ConfigVol) {
+            Write-Host "  volume $v not created yet — the first launch under this profile does it"
+        }
         else { Write-Host "  volume $v MISSING" }
+    }
+
+    # What every login of this agent has in common, and where it is kept.
+    # Reported for the default login too: it is the one whose volume holds it.
+    if ($script:SharedDirs) {
+        if (Test-DockerSubpath) {
+            Write-Host "  shared by logins    $($script:SharedDirs -join ' ')"
+            Write-Host "                      kept in $($script:StoreVol), whichever login is used"
+        } else {
+            $api = Get-DockerApiVersion
+            if (-not $api) { $api = 'unknown' }
+            Write-Host "  shared by logins    not possible here: it needs Docker Engine 26 (API $($script:DockerSubpathApi)),"
+            Write-Host "                      and this docker speaks API $api. --sandbox-profile will"
+            Write-Host "                      refuse to start; the default login is unaffected"
+        }
+    }
+
+    # Every other login this user has for this agent, so that a profile made
+    # by a typo, or one no longer wanted, can be seen and removed.
+    $active = if ($script:SandboxProfile) { $script:SandboxProfile } else { 'default' }
+    $others = @((Get-ProfileNames) | Where-Object { $_ -cne $active })
+    if ($others.Count -gt 0) {
+        Write-Host "  other profiles      $($others -join ' ') (--sandbox-profile NAME)"
+        Write-Host "                      --sandbox-list-profiles shows who each is logged in as;"
+        Write-Host "                      --sandbox-delete-profile NAME removes one"
     }
 
     # State recorded before the mount mirrored the host path is pooled under one
@@ -2015,6 +2244,9 @@ which are only recognised in first position:
   --sandbox-apptainer [args...]      let Apptainer run inside the session (see below)
   --sandbox-ro PATH [args...]        also mount PATH read-only, repeatable (see below)
   --sandbox-rw PATH [args...]        also mount PATH read-write, repeatable (see below)
+  --sandbox-profile NAME [args...]   use the login called NAME, not the default (see below)
+  --sandbox-list-profiles            list the logins, and who each is logged in as
+  --sandbox-delete-profile NAME      delete a profile and the login in it (asks; --yes to skip)
   --sandbox-doctor                   report on image, volumes and versions
   --sandbox-upgrade [installer opts] re-run the installer to update
   --sandbox-version                  print the sandbox version
@@ -2061,6 +2293,20 @@ let the agent out of the sandbox. A path given to both flags is refused. A
 directory containing the project works, with a warning: everything under it
 becomes writable.
 
+--sandbox-profile NAME (or --sandbox-profile=NAME) runs the session under a
+second login. Each profile is its own config volume, so it has its own
+account, settings and plugins, kept from one launch to the next and never
+copied from another login. A name not used before starts a new, logged-out
+profile, and the launch says so. Names are lowercase letters, digits and _,
+at most 32 characters. "default" is the login used when no profile is named.
+--sandbox-doctor lists the profiles.
+
+Claude Code logins share what is recorded per project: memory, session
+history, file checkpoints and plans. A directory therefore has one memory,
+whichever login opens it. That is kept in the default login's volume, and
+mounting it into a profile needs Docker Engine 26 or later; on an older one a
+Claude profile refuses to start. Codex logins share nothing.
+
 There is no --sandbox-tmux on native Windows; for detachable sessions, run
 the sandbox from WSL instead (see WINDOWS.md, Route A). Nor is there a
 --sandbox-docker: Docker Desktop's daemon cannot resolve this container's
@@ -2079,6 +2325,8 @@ Environment:
   SANDBOX_GPU=1               same as --sandbox-gpu
   SANDBOX_NO_GPU=1            same as --sandbox-no-gpu
   SANDBOX_APPTAINER=1         same as --sandbox-apptainer
+  SANDBOX_PROFILE=NAME        same as --sandbox-profile NAME; the flag wins,
+                              and --sandbox-profile default overrides it
   SANDBOX_APPARMOR_PROFILE=N  with --sandbox-apptainer, the AppArmor profile to
                               run under, if not the default sandbox-userns
   SANDBOX_WORKDIR=/workspace  mount the project at this fixed path instead
@@ -2098,6 +2346,7 @@ function Invoke-LauncherMain {
     $script:SandboxApptainer = [bool]$env:SANDBOX_APPTAINER
     $script:ReadOnlyPaths = @()
     $script:ReadWritePaths = @()
+    $script:SandboxProfile = "$env:SANDBOX_PROFILE"
     while ($rest.Count -gt 0) {
         $a = $rest[0]
         if ($a -eq '--sandbox-git') {
@@ -2128,6 +2377,16 @@ function Invoke-LauncherMain {
         } elseif ($a -like '--sandbox-rw=*') {
             $script:ReadWritePaths += $a.Substring(13)
             $rest = @($rest | Select-Object -Skip 1)
+        } elseif ($a -eq '--sandbox-profile') {
+            # An empty name on the command line is a mistake, not a request
+            # for the default login; only the environment may be empty.
+            if ($rest.Count -lt 2 -or -not $rest[1]) { Stop-Launcher "--sandbox-profile needs a name" }
+            $script:SandboxProfile = "$($rest[1])"
+            $rest = @($rest | Select-Object -Skip 2)
+        } elseif ($a -like '--sandbox-profile=*') {
+            if ($a.Length -le 18) { Stop-Launcher "--sandbox-profile needs a name" }
+            $script:SandboxProfile = $a.Substring(18)
+            $rest = @($rest | Select-Object -Skip 1)
         } elseif ($a -eq '--sandbox-docker') {
             # There is no Docker-out-of-Docker on this route. Docker Desktop's
             # daemon runs in a Linux VM that cannot resolve this container's
@@ -2151,11 +2410,27 @@ function Invoke-LauncherMain {
         Stop-Launcher "SANDBOX_GPU and SANDBOX_NO_GPU are both set; pick one"
     }
 
+    # "default" names the login that has no name, so that the flag can undo a
+    # SANDBOX_PROFILE set in the environment.
+    if ($script:SandboxProfile -ceq 'default') { $script:SandboxProfile = '' }
+    if ($script:SandboxProfile -and -not (Test-ProfileName $script:SandboxProfile)) {
+        Write-Note "`"$($script:SandboxProfile)`" is not a usable profile name"
+        Stop-Launcher "  use lowercase letters, digits and _, starting with a letter or digit, at most 32 characters"
+    }
+    # Only now are the volumes known: the profile decides the config volume.
+    Set-AgentVolumes
+
     $first = if ($rest.Count -gt 0) { $rest[0] } else { '' }
     switch ($first) {
         '--sandbox-help'    { Show-LauncherUsage; exit 0 }
         '--sandbox-version' { Write-Host $SandboxVersion; exit 0 }
         '--sandbox-doctor'  { Show-Doctor; exit 0 }
+        '--sandbox-list-profiles' { Show-Profiles; exit 0 }
+        '--sandbox-delete-profile' {
+            $n = if ($rest.Count -gt 1) { "$($rest[1])" } else { '' }
+            $y = if ($rest.Count -gt 2) { "$($rest[2])" } else { '' }
+            Remove-Profile -Name $n -Yes $y
+        }
         '--sandbox-upgrade' { Invoke-Upgrade -Passthrough @($rest | Select-Object -Skip 1) }
     }
     # Resolve and refuse before anything slow or stateful (the image check, a
@@ -2167,10 +2442,22 @@ function Invoke-LauncherMain {
     Invoke-Container -Passthrough $rest
 }
 
-$Image     = "codex-sandbox-$(Get-User)"
-$ConfigVol = "codex-config-$(Get-User)"
-$Volumes   = @($ConfigVol)
-$MountArgs = @('-v', "${ConfigVol}:/home/agent/.codex")
+$Image = "codex-sandbox-$(Get-User)"
+
+# Called by Invoke-LauncherMain once it knows the login profile: the config
+# volume is the login, so --sandbox-profile picks a different one.
+function Set-AgentVolumes {
+    $script:ConfigVol = Get-ConfigVolumeName
+    $script:Volumes   = @($script:ConfigVol)
+    $script:MountArgs = @('-v', "$($script:ConfigVol):/home/agent/.codex")
+}
+
+function Get-ProfileLoginStatus {
+    param([string]$Volume)
+    return @(& docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
+        -v "${Volume}:/home/agent/.codex" $Image codex login status 2>&1 |
+        ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } })
+}
 
 function Get-CodexSrcDir {
     if ($env:CODEX_SANDBOX_SRC) { return $env:CODEX_SANDBOX_SRC }
@@ -2231,7 +2518,7 @@ Invoke-LauncherMain @args
 $AssetShim = @'
 @echo off
 rem Shim so `codex-sandbox` works from cmd.exe and never trips execution policy.
-rem Installed by the agent-sandbox installer (v1.7.1).
+rem Installed by the agent-sandbox installer (v1.8.0).
 setlocal
 set "SANDBOX_PS1=%~dp0codex-sandbox.ps1"
 where pwsh >nul 2>nul
@@ -2245,7 +2532,7 @@ exit /b %ERRORLEVEL%
 $AssetConfigToml = @'
 # Codex autonomy inside the container. The container is the security
 # boundary, so Codex's own OS-level sandbox is turned off and approvals
-# are disabled. Seeded by the agent-sandbox installer (v1.7.1);
+# are disabled. Seeded by the agent-sandbox installer (v1.8.0);
 # your edits here are preserved across upgrades.
 approval_policy = "never"
 sandbox_mode = "danger-full-access"

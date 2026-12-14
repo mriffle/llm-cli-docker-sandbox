@@ -13,6 +13,12 @@
 #   FAKE_DOCKER_BUILD_RC     exit code for `docker build`       (default 0)
 #   FAKE_DOCKER_BUILD_OUT    extra text emitted during a build
 #   FAKE_DOCKER_NEW_VOL_UID  owner recorded for newly created volumes
+#   FAKE_DOCKER_API_VERSION  the API version `docker version` reports; below
+#                            1.45 there is no --mount ... volume-subpath
+#   FAKE_DOCKER_STORE_RC     make creating the shared project store fail
+#   FAKE_DOCKER_VOL_IN_USE   a volume `docker volume rm` refuses to remove
+# A login is staged per volume: write what the agent would say about it to
+# $FAKE_DOCKER_STATE/volumes/<volume>.login; without one it is logged out.
 #   FAKE_DOCKER_LEGACY_PROJECTS  pretend the config volume still holds the
 #                            pooled projects/-workspace directory
 #   FAKE_DOCKER_ENDPOINT     what `docker context inspect` reports
@@ -105,7 +111,15 @@ info)
     ;;
 
 version)
-    if [ "${1:-}" = "-f" ] || [ "${1:-}" = "--format" ]; then printf '99.0.0-fake\n'; else printf 'fake docker\n'; fi
+    # FAKE_DOCKER_API_VERSION answers the API-version query, which is how the
+    # launcher learns whether --mount ... volume-subpath is available (1.45).
+    if [ "${1:-}" = "-f" ] || [ "${1:-}" = "--format" ]; then
+        case "${2:-}" in
+            *APIVersion*) printf '%s\n' "${FAKE_DOCKER_API_VERSION-99.0}" ;;
+            *) printf '99.0.0-fake\n' ;;
+        esac
+    else printf 'fake docker\n'
+    fi
     exit 0
     ;;
 
@@ -167,7 +181,10 @@ volume)
         printf '[{"Name":"%s"}]\n' "$1"; exit 0 ;;
     rm)
         [ -f "$(vol_owner "${1:-}")" ] || { printf 'Error: No such volume\n' >&2; exit 1; }
-        rm -f "$(vol_owner "$1")" "$(vol_files "$1")"; exit 0 ;;
+        if [ "${FAKE_DOCKER_VOL_IN_USE:-}" = "$1" ]; then
+            printf 'Error response from daemon: remove %s: volume is in use - [0123456789ab]\n' "$1" >&2; exit 1
+        fi
+        rm -f "$(vol_owner "$1")" "$(vol_files "$1")" "$S/volumes/$1.login"; exit 0 ;;
     ls)
         find "$S/volumes" -name '*.owner' 2>/dev/null | sed -e 's|.*/||' -e 's/\.owner$//' | sort -u; exit 0 ;;
     esac
@@ -206,14 +223,15 @@ build)
 run)
     # Only the shapes the installers actually use: inspecting or repairing a
     # volume's ownership, and seeding Codex's config.toml.
-    mounted=''; want_uid=''; rest=''; secopts=''; devices=''
+    mounted=''; first_mounted=''; want_uid=''; rest=''; secopts=''; devices=''
     while [ $# -gt 0 ]; do
         case "$1" in
             -v|--volume)
                 shift
                 case "${1:-}" in
                     /*|./*|~*) : ;;                      # host path bind mount
-                    *:*) mounted=${1%%:*} ;;             # named volume
+                    *:*) mounted=${1%%:*}                # named volume
+                         [ -n "$first_mounted" ] || first_mounted=$mounted ;;
                 esac ;;
             -e|--env)
                 shift
@@ -322,6 +340,27 @@ SECOPTS
             printf '%s\n' "${FAKE_DOCKER_SOCK_GID-999}"; exit 0 ;;
         *entrypoint*)
             printf '%s\n' "${FAKE_DOCKER_IMAGE_UID:-1001}"; exit 0 ;;
+        *"claude auth status"*|*"codex login status"*)
+            # Listing the logins: the agent says who the config volume, the
+            # first one mounted, is logged in as. Logged out is a failure
+            # status with the agent's own sentence, as the real ones give.
+            if [ -f "$S/volumes/$first_mounted.login" ]; then
+                cat "$S/volumes/$first_mounted.login"; exit 0
+            fi
+            case "$rest" in
+                *claude*) printf 'Not logged in. Run claude auth login to authenticate.\n' ;;
+                *) printf 'Not logged in\n' ;;
+            esac
+            exit 1 ;;
+        *"mkdir -p projects"*)
+            # The Claude launcher making the directories every login shares,
+            # in the default login's volume, before a profile mounts them.
+            # FAKE_DOCKER_STORE_RC makes it fail.
+            if [ "${FAKE_DOCKER_STORE_RC:-0}" -ne 0 ]; then
+                printf 'mkdir: cannot create directory: Permission denied\n' >&2
+                exit "$FAKE_DOCKER_STORE_RC"
+            fi
+            exit 0 ;;
         *projects/-workspace*)
             # `doctor` probing the config volume for state left behind by the
             # old fixed /workspace mount. Absent unless a test asks for it.

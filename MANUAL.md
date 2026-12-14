@@ -485,6 +485,17 @@ RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
         rm -rf /tmp/apptainer.deb /var/lib/apt/lists/*; \
         : > /etc/subuid; : > /etc/subgid; \
     fi
+
+# Codex autonomy, for every login. The container is the security boundary, so
+# Codex's own OS-level sandbox is off and approvals are disabled. Codex reads
+# this as a layer below ~/.codex/config.toml, so the config volume can still
+# override it. It is here, and not only in that volume, because a volume
+# nobody seeded would otherwise run Codex with approvals on and a sandbox it
+# cannot set up in this container, and every --sandbox-profile login starts
+# as one.
+RUN mkdir -p /etc/codex \
+    && printf '%s\n' 'approval_policy = "never"' 'sandbox_mode = "danger-full-access"' \
+        > /etc/codex/config.toml
 USER agent
 # Only the default, for a container run by hand. The launchers override it with
 # `docker run -w`, mounting the project at the same path it has on the host so
@@ -509,6 +520,12 @@ Save this as `~/codex-sandbox/config.toml` (seeded into the volume during setup)
 approval_policy = "never"
 sandbox_mode = "danger-full-access"
 ```
+
+The image above writes the same two lines to `/etc/codex/config.toml`, which
+Codex reads as a layer underneath the volume's own `config.toml`. The seeded
+file is where you add settings of your own; the image's copy is what keeps a
+config volume that was never seeded, such as a second login's, from running
+with approvals on.
 
 ### Launcher
 
@@ -624,6 +641,62 @@ tmux new-session -s "codex-$(basename "$PWD")" -c "$PWD" \
 Same mechanics as the Claude tmux section: you're attached immediately, `Ctrl-b d` detaches leaving it running, `tmux attach -t codex-<project>` reattaches, quitting Codex normally (`/exit`) ends the tmux session, and the pane waits for Enter only after an error exit. Add `-d` to start in the background without attaching.
 
 There is no Remote Control equivalent for Codex — remote steering is SSH + tmux.
+
+---
+
+## A second login
+
+The installed launchers do this with `--sandbox-profile NAME`. By hand it
+starts as one changed line: a login, and everything the agent records under
+it, lives in the config volume, so a different volume is a different account.
+
+```bash
+# in a copy of the launcher, e.g. ~/.local/bin/claude-sandbox-work
+CONFIG_VOL="claude-profile-work-$USER"      # Codex: codex-profile-work-$USER
+```
+
+`docker volume create` makes the volume, Docker fills it from the image's own
+`~/.claude` (or `~/.codex`) at the first mount, which is what leaves it owned
+by the agent user, and the first run asks you to log in. Keep
+`claude-local-$USER` as it is: the Claude Code binary holds no account, so
+every login can share one copy. A Codex volume made this way has no
+`config.toml`, and does not need one: the image's `/etc/codex/config.toml`
+supplies the autonomy settings.
+
+The name is `<agent>-profile-<name>-<user>`, not a suffix on the default
+volume's name, because user names may contain dashes:
+`claude-config-bob-work` could be bob's second login or the only login of a
+user called `bob-work`.
+
+### One memory for every Claude login
+
+Left like that, the second login would start with no memory of any project.
+Claude Code records memory and session history per project, under
+`~/.claude/projects`, with file checkpoints, plans and large pastes in three
+directories beside it. The installed launcher mounts those four directories
+of the default login's volume over the second login's own, so a directory has
+one memory whichever account opens it. Add to the `docker run` in the copy:
+
+```bash
+  --mount "type=volume,src=claude-config-$USER,dst=/home/agent/.claude/projects,volume-subpath=projects" \
+  --mount "type=volume,src=claude-config-$USER,dst=/home/agent/.claude/file-history,volume-subpath=file-history" \
+  --mount "type=volume,src=claude-config-$USER,dst=/home/agent/.claude/plans,volume-subpath=plans" \
+  --mount "type=volume,src=claude-config-$USER,dst=/home/agent/.claude/paste-cache,volume-subpath=paste-cache" \
+```
+
+Two things to know. `volume-subpath` needs Docker Engine 26 or later. And
+Docker refuses to mount a directory that does not exist yet, which is the case
+for any of the four that Claude Code has not had a reason to create, so make
+them first, as the agent user:
+
+```bash
+docker run --rm -v "claude-config-$USER:/home/agent/.claude" claude-sandbox-$USER \
+  sh -c 'cd /home/agent/.claude && mkdir -p projects file-history plans paste-cache'
+```
+
+Mount the four directories, never the default volume itself: that would put
+one account's credentials inside another account's session. Codex has no
+equivalent; its memory is tied to its session database.
 
 ---
 

@@ -59,6 +59,9 @@ common_setup() {
     unset SANDBOX_APPTAINER SANDBOX_APPARMOR_PROFILE WITH_APPTAINER
     unset FAKE_DOCKER_APPARMOR FAKE_DOCKER_APPARMOR_LOADED FAKE_DOCKER_USERNS_RESTRICTED
     unset FAKE_DOCKER_NO_FUSE FAKE_DOCKER_USERNS_OFF
+    # A developer who lives in a login profile exports this in their shell,
+    # and every volume name the suite asserts on would then be a different one.
+    unset SANDBOX_PROFILE
 }
 
 common_teardown() {

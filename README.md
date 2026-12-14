@@ -72,7 +72,7 @@ harmless in both files and never stacks a second copy.
 ```bash
 cd ~/some-project
 claude-sandbox --dangerously-skip-permissions
-codex-sandbox                     # no flag needed; autonomy comes from config.toml
+codex-sandbox                     # no flag needed; autonomy comes from Codex's config
 ```
 
 **In tmux, for sessions that survive an SSH disconnect** (Linux/macOS):
@@ -93,6 +93,8 @@ Everything else you pass is handed to the agent untouched. The launcher recognis
 | `--sandbox-apptainer` | let the agent run Apptainer containers inside the session — see [Apptainer](#apptainer-inside-the-sandbox) |
 | `--sandbox-ro PATH` | also mount a host directory or file read-only; repeatable — see [Sharing read-only data](#sharing-read-only-data) |
 | `--sandbox-rw PATH` | also mount a host directory or file read-write; repeatable — see [Sharing writable directories](#sharing-writable-directories) |
+| `--sandbox-profile NAME` | run under a second login instead of the default one — see [Multiple logins](#multiple-logins) |
+| `--sandbox-list-profiles` / `--sandbox-delete-profile NAME` | list the logins and who each is, or delete one |
 | `--sandbox-tmux` / `--sandbox-tmux-detached` | run inside a tmux session for this project |
 | `--sandbox-doctor` | report on image, volumes, UIDs, versions — start here when something's wrong |
 | `--sandbox-upgrade` | re-run the installer to update |
@@ -150,6 +152,88 @@ out underneath it.
 
 `--sandbox-doctor` reports what would be passed (never the credential itself),
 and `SANDBOX_NO_GIT=1` turns the whole thing off.
+
+## Multiple logins
+
+One login per agent is the default, and for most people the only one. When you
+have two accounts (a work subscription and a personal one, or a subscription
+and an API key), name a profile:
+
+```bash
+claude-sandbox --sandbox-profile work --dangerously-skip-permissions
+codex-sandbox --sandbox-profile work login --device-auth
+```
+
+The first launch under a new name says so and starts logged out: sign in once,
+and that login is kept for every later launch under the same name. Leave the
+flag off and you are in the default login, exactly as before.
+
+A profile is its own config volume, so it has its own account, settings,
+plugins and MCP servers, and none of that is copied from another login. The
+Claude Code binary is common to all of them; it holds no account.
+
+- **Names** are lowercase letters, digits and `_`, at most 32 characters.
+  `default` means the login with no name.
+- **`SANDBOX_PROFILE=work`** in the environment does the same as the flag, so
+  an alias or a tool like direnv can pick the profile for you. The flag wins,
+  and `--sandbox-profile default` overrides an exported variable.
+- **Every launch under a profile names it** on the first line, because the
+  mistake worth catching is a work repository opened under the wrong account.
+- **`--sandbox-tmux`** gives each profile its own session in a directory,
+  named `claude-<project>@<profile>`.
+
+**Seeing and removing them:**
+
+```bash
+claude-sandbox --sandbox-list-profiles           # every login, and who it is logged in as
+claude-sandbox --sandbox-delete-profile work     # asks first; add --yes to skip the question
+```
+
+The list asks the agent itself about each login (`claude auth status`,
+`codex login status`) and passes its answer on. Deleting a profile deletes
+that login and the settings made under it, and nothing else; the default login
+is not a profile and is only removed by the installer's `--uninstall --purge`.
+
+### What Claude Code logins share
+
+A directory has one memory, whichever login opens it. Claude Code logins share
+the four directories in which it records things per project:
+
+| Directory | What is in it |
+| --- | --- |
+| `projects/` | each project's memory, and its session history |
+| `file-history/` | file checkpoints, so rewind works on a session resumed under another login |
+| `plans/` | plan-mode plans |
+| `paste-cache/` | large pastes that a session refers back to |
+
+So what Claude has learned about a repository is there under every account,
+and `--resume` lists that repository's sessions whoever started them. (Claude
+Code asks before continuing a conversation under a different account.) Two
+sessions in one project can update the same memory without seeing each other's
+changes until they restart, exactly as two sessions under one login already
+can.
+
+These live in the **default login's volume**, `claude-config-$USER`, and a
+profile's session mounts those four directories out of it and nothing else, so
+one account's credentials are never inside another's session. Two things
+follow:
+
+- Deleting a profile never touches memory or history. Deleting
+  `claude-config-$USER` deletes them for every login.
+- Mounting one directory of a volume needs **Docker Engine 26 or later**. On
+  an older one a Claude profile refuses to start and says why; the default
+  login is unaffected.
+
+Everything a project keeps in its own repository (`CLAUDE.md`, `.claude/`,
+`.mcp.json`) was always common to every login. What stays per login, because
+Claude Code stores it with the account: user-scope MCP servers, the trust
+prompt for a project, and prompt history.
+
+**Codex logins share nothing.** Codex's memory is tied to its session database
+and cannot be mounted separately, so a Codex profile is a wholly separate
+login. Codex's own `--profile` is something else again: it selects a set of
+configuration, not a login, and works inside whichever sandbox profile you are
+in.
 
 ## Docker inside the sandbox
 
@@ -490,7 +574,7 @@ curl -fsSL .../install/claude.sh | bash -s -- --uninstall   # remove files and i
 curl -fsSL .../install/claude.sh | bash -s -- --uninstall --purge   # also delete the volumes
 ```
 
-`--uninstall` deliberately leaves the named volumes alone, so uninstalling doesn't log you out. `--purge` deletes them and asks first. Other flags: `--force`, `--prefix DIR`, `--src-dir DIR`, `--no-build`, `--no-path-edit`, `--yes`, `--quiet`, `--help`, and `--with-apptainer` / `--without-apptainer` (see [Apptainer](#apptainer-inside-the-sandbox)). In PowerShell they're `-Check`, `-Uninstall`, `-Purge`, `-Force`, `-Prefix`, `-PrintPath`, `-WithApptainer`, and so on; because a piped script can't take arguments, use:
+`--uninstall` deliberately leaves the named volumes alone, so uninstalling doesn't log you out. `--purge` deletes them, every [login profile](#multiple-logins) included, and asks first. Other flags: `--force`, `--prefix DIR`, `--src-dir DIR`, `--no-build`, `--no-path-edit`, `--yes`, `--quiet`, `--help`, and `--with-apptainer` / `--without-apptainer` (see [Apptainer](#apptainer-inside-the-sandbox)). In PowerShell they're `-Check`, `-Uninstall`, `-Purge`, `-Force`, `-Prefix`, `-PrintPath`, `-WithApptainer`, and so on; because a piped script can't take arguments, use:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.ps1))) -Check
@@ -501,7 +585,7 @@ curl -fsSL .../install/claude.sh | bash -s -- --uninstall --purge   # also delet
 ```
 ~/claude-sandbox/Dockerfile               image definition
 ~/codex-sandbox/Dockerfile                image definition
-~/codex-sandbox/config.toml               Codex autonomy settings — yours to edit
+~/codex-sandbox/config.toml               Codex settings seeded into the default login — yours to edit
 ~/.local/bin/claude-sandbox               launcher
 ~/.local/bin/codex-sandbox                launcher
 ~/.local/share/agent-sandbox/*.manifest   what was installed, and its hashes
@@ -519,8 +603,11 @@ Nothing outside these paths is touched, except one guarded two-line block append
 | --- | --- | --- |
 | your project's own path | bind mount of `$PWD` | your repo — permanent |
 | `~/.claude` | `claude-config-$USER` volume | auth, settings, plugins, session history — permanent |
+| `~/.claude`, under `--sandbox-profile NAME` | `claude-profile-NAME-$USER` volume | that login's auth, settings and plugins — permanent |
+| `~/.claude/projects`, `file-history`, `plans`, `paste-cache`, under a profile | those directories of `claude-config-$USER` | project memory and session history, shared by every Claude login — permanent |
 | `~/.local` | `claude-local-$USER` volume | auto-updated Claude binary — permanent |
 | `~/.codex` | `codex-config-$USER` volume | auth, `config.toml`, state DB — permanent |
+| `~/.codex`, under `--sandbox-profile NAME` | `codex-profile-NAME-$USER` volume | the same, for that login only — permanent |
 | git identity (and, with `--sandbox-git`, a credential) | environment only | that session — never written to a volume or a file |
 | `/var/run/docker.sock`, only with `--sandbox-docker` | bind mount of the host socket | that session — see [Docker inside the sandbox](#docker-inside-the-sandbox) |
 | each `--sandbox-ro` path, at its own path | read-only bind mount | that session — the agent can read it, never write it |

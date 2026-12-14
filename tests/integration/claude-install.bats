@@ -599,3 +599,70 @@ make_v2_installer() {
     refute_output_contains 'Log in once'
     assert_output_contains '--sandbox-doctor'
 }
+
+# --- login profiles --------------------------------------------------------
+# The launcher's --sandbox-profile creates these volumes; the installer never
+# does. It still has to repair them and, on --purge, to delete them: a login
+# left behind in a volume that nothing lists any more is the worst outcome.
+
+profile_fixture() {
+    docker volume create claude-profile-work-testuser >/dev/null
+    docker volume create claude-profile-personal-testuser >/dev/null
+    # Not Claude profiles of testuser: profile "a" of the user work-testuser,
+    # a Codex profile, and somebody else's volume altogether.
+    docker volume create claude-profile-a-work-testuser >/dev/null
+    docker volume create codex-profile-work-testuser >/dev/null
+    docker volume create claude-profile-work-someoneelse >/dev/null
+}
+
+@test "--uninstall --purge --yes deletes every login profile, and only this user's" {
+    run_install claude
+    profile_fixture
+    run_install claude --uninstall --purge --yes
+    assert_success
+    assert_output_contains '    claude-profile-work-testuser'
+    assert_output_contains '    claude-profile-personal-testuser'
+    assert_docker_ran 'volume rm claude-config-testuser'
+    assert_docker_ran 'volume rm claude-profile-work-testuser'
+    assert_docker_ran 'volume rm claude-profile-personal-testuser'
+    refute_docker_ran 'volume rm claude-profile-a-work-testuser'
+    refute_docker_ran 'volume rm codex-profile-work-testuser'
+    refute_docker_ran 'volume rm claude-profile-work-someoneelse'
+    [ -f "$FAKE_DOCKER_STATE/volumes/claude-profile-a-work-testuser.owner" ]
+}
+
+@test "--uninstall without --purge keeps the login profiles" {
+    run_install claude
+    profile_fixture
+    run_install claude --uninstall
+    assert_success
+    refute_docker_ran 'volume rm'
+    [ -f "$FAKE_DOCKER_STATE/volumes/claude-profile-work-testuser.owner" ]
+}
+
+@test "a login profile owned by the wrong UID is repaired like the default login" {
+    run_install claude
+    FAKE_DOCKER_NEW_VOL_UID=1001 profile_fixture
+    run_install claude
+    assert_success
+    assert_output_contains 'volume claude-profile-work-testuser is owned by UID 1001'
+    [ "$(cat "$FAKE_DOCKER_STATE/volumes/claude-profile-work-testuser.owner")" = 4242 ]
+    [ "$(cat "$FAKE_DOCKER_STATE/volumes/claude-profile-personal-testuser.owner")" = 4242 ]
+    # Another user's volume is not this installer's to chown.
+    [ "$(cat "$FAKE_DOCKER_STATE/volumes/claude-profile-a-work-testuser.owner")" = 1001 ]
+    [ "$(cat "$FAKE_DOCKER_STATE/volumes/claude-profile-work-someoneelse.owner")" = 1001 ]
+}
+
+@test "--check lists the login profiles without failing over them" {
+    run_install claude
+    PATH="$HOME/.local/bin:$PATH" run_install claude --check
+    assert_success
+    refute_output_contains 'login profile'
+    profile_fixture
+    PATH="$HOME/.local/bin:$PATH" run_install claude --check
+    assert_success
+    assert_output_contains 'login profile       claude-profile-work-testuser'
+    assert_output_contains 'login profile       claude-profile-personal-testuser'
+    refute_output_contains 'claude-profile-a-work-testuser'
+    refute_output_contains 'codex-profile'
+}

@@ -14,6 +14,91 @@ sandbox_user() {
     fi
 }
 
+# --- login profiles --------------------------------------------------------
+# A profile is a second login for the same host user: its own config volume
+# and nothing else. Both agents keep a login, and everything recorded under
+# it, in one directory (CLAUDE_CONFIG_DIR, CODEX_HOME), and that directory is
+# the config volume, so a different volume is a different account. Nothing
+# is shared or copied between profiles.
+#
+# The characters are spelled out, not written as a-z: in some locales a range
+# in a case pattern also matches capitals. No dash is allowed, because the
+# volume name below is parsed back apart at its dashes.
+profile_valid() {
+    case "$1" in
+        ''|_*|*[!abcdefghijklmnopqrstuvwxyz0123456789_]*) return 1 ;;
+    esac
+    [ "${#1}" -le 32 ]
+}
+
+# The default login keeps the name it has always had. A profile gets a prefix
+# of its own rather than a suffix on that name: user names go into these
+# unchanged and may contain dashes, so claude-config-bob-work could be bob's
+# profile "work" or the default login of a user called bob-work.
+config_volume_name() {
+    if [ -n "${SANDBOX_PROFILE:-}" ]; then
+        printf '%s-profile-%s-%s' "$AGENT" "$SANDBOX_PROFILE" "$(sandbox_user)"
+    else
+        printf '%s-config-%s' "$AGENT" "$(sandbox_user)"
+    fi
+}
+
+# This user's profiles for this agent, one per line. A name that does not
+# validate is somebody else's volume: for bob, claude-profile-a-work-bob
+# reads as "a-work", which no profile can be called, and it is in fact
+# profile "a" of the user work-bob.
+profile_names() {
+    local prefix suffix vol name
+    prefix="$AGENT-profile-"
+    suffix="-$(sandbox_user)"
+    docker volume ls -q 2>/dev/null | while IFS= read -r vol; do
+        case "$vol" in "$prefix"*"$suffix") ;; *) continue ;; esac
+        name=${vol#"$prefix"}
+        name=${name%"$suffix"}
+        if profile_valid "$name"; then printf '%s\n' "$name"; fi
+    done
+}
+
+# Whether docker can mount one directory of a volume (`--mount ...,
+# volume-subpath=DIR`), which arrived with Docker Engine 26, API 1.45. The
+# client's figure is the one to read: it is the version the client and the
+# daemon have agreed to speak, so it is too low when either of them is too old.
+DOCKER_SUBPATH_API=1.45
+docker_api_version() {
+    docker version -f '{{.Client.APIVersion}}' 2>/dev/null | tr -d ' \r\n'
+}
+docker_has_subpath() {
+    local api
+    api=$(docker_api_version)
+    [ -n "$api" ] || return 1
+    ! version_gt "$DOCKER_SUBPATH_API" "$api"
+}
+
+# What an agent's launcher needs done before a session runs under a profile.
+# Called before the profile's own volume is created, so that a launch it
+# refuses leaves nothing behind. Overridden by claude-sandbox.
+# shellcheck disable=SC2317
+agent_profile_prepare() { :; }
+
+# Says which login this session uses, every time: the mistake to guard against
+# is a work repository opened under the personal account. A profile whose
+# volume does not exist yet is created here, out loud, so that a mistyped name
+# is noticed and not just met with a login prompt. Docker fills the empty
+# volume from the image at its first mount, which is what makes it the agent
+# user's.
+ensure_profile_volume() {
+    [ -n "${SANDBOX_PROFILE:-}" ] || return 0
+    agent_profile_prepare
+    if docker volume inspect "$CONFIG_VOL" >/dev/null 2>&1; then
+        lwarn "profile $SANDBOX_PROFILE"
+        return 0
+    fi
+    lwarn "profile $SANDBOX_PROFILE is new: it starts with no login and no settings of its own"
+    lwarn "  (not the name you meant? remove it with: $LAUNCHER_NAME --sandbox-delete-profile $SANDBOX_PROFILE)"
+    docker volume create "$CONFIG_VOL" >/dev/null \
+        || ldie "could not create the docker volume $CONFIG_VOL"
+}
+
 version_gt() {
     local a=${1#v} b=${2#v} i a_i b_i
     [ -n "$a" ] || return 1
@@ -63,7 +148,14 @@ update_check() {
     fi
 }
 
+# Listing the logins needs the image, to ask the agent who each one is, but
+# must not create the profile it was started under; hence two functions.
 ensure_docker_and_image() {
+    require_image
+    ensure_profile_volume
+}
+
+require_image() {
     have docker || ldie "docker is not installed or not on PATH — see $REPO_URL"
     if docker image inspect "$IMAGE" >/dev/null 2>&1; then return 0; fi
     if ! docker info >/dev/null 2>&1; then
@@ -84,7 +176,8 @@ project_slug() {
 }
 
 container_name() {
-    printf '%s-%s-%s-%s' "$AGENT" "$(sandbox_user)" "$(project_slug)" "$(date +%s)"
+    printf '%s-%s-%s%s-%s' "$AGENT" "$(sandbox_user)" "$(project_slug)" \
+        "${SANDBOX_PROFILE:+-$SANDBOX_PROFILE}" "$(date +%s)"
 }
 
 short_hash() {
@@ -916,10 +1009,13 @@ pre_run_hook() { :; }
 # --- tmux ------------------------------------------------------------------
 # A session per project directory. Two directories with the same basename get
 # distinct sessions (the second is suffixed with a hash of its path) rather
-# than one silently hijacking the other's session.
+# than one silently hijacking the other's session. A profile is part of the
+# name for the same reason: without it, a second login started in the same
+# directory would attach to the first one's session. The @ cannot appear in a
+# project slug, so "proj@work" is never also some directory's own name.
 tmux_session_for_pwd() {
     local base session stored
-    base="$AGENT-$(project_slug)"
+    base="$AGENT-$(project_slug)${SANDBOX_PROFILE:+@$SANDBOX_PROFILE}"
     if ! tmux has-session -t "=$base" 2>/dev/null; then
         printf '%s' "$base"; return 0
     fi
@@ -942,7 +1038,7 @@ tmux_launch() {
         return $?
     fi
 
-    local session self cmd gpu_env nest_env
+    local session self cmd gpu_env nest_env profile_env
     session=$(tmux_session_for_pwd)
 
     if tmux has-session -t "=$session" 2>/dev/null; then
@@ -978,7 +1074,12 @@ tmux_launch() {
             nest_env="${nest_env}SANDBOX_APPARMOR_PROFILE=$(printf '%q' "$SANDBOX_APPARMOR_PROFILE") "
         fi
     fi
-    cmd="SANDBOX_IN_TMUX=1 ${SANDBOX_GIT:+SANDBOX_GIT=1 }${SANDBOX_DOCKER:+SANDBOX_DOCKER=1 }$gpu_env$nest_env$cmd; ec=\$?; if [ \$ec -ne 0 ]; then printf 'exited with status %s — press Enter to close\\n' \"\$ec\"; read -r _; fi"
+    # The profile always travels, and as an empty value when there is none: a
+    # tmux server started earlier would otherwise hand the pane whatever
+    # SANDBOX_PROFILE it was started with, and the session would log in as
+    # somebody else.
+    profile_env="SANDBOX_PROFILE=$(printf '%q' "${SANDBOX_PROFILE:-}") "
+    cmd="SANDBOX_IN_TMUX=1 ${SANDBOX_GIT:+SANDBOX_GIT=1 }${SANDBOX_DOCKER:+SANDBOX_DOCKER=1 }$gpu_env$nest_env$profile_env$cmd; ec=\$?; if [ \$ec -ne 0 ]; then printf 'exited with status %s — press Enter to close\\n' \"\$ec\"; read -r _; fi"
 
     tmux new-session -d -s "$session" -c "$PWD" "$cmd" \
         || ldie "could not create the tmux session $session"
@@ -989,6 +1090,82 @@ tmux_launch() {
         return 0
     fi
     exec tmux attach-session -t "=$session"
+}
+
+# --- listing and deleting logins ---------------------------------------------
+# Who a config volume is logged in as, in the agent's own words: it is asked,
+# in a container with that volume mounted, and what it prints is passed on.
+# Its account file is not read here, because how that file is laid out is the
+# agent's business and changes. Each launcher supplies the command.
+# shellcheck disable=SC2317
+profile_login_status() { :; }
+
+list_one_profile() {
+    local name=$1 vol=$2 status
+    printf '  %-14s %s\n' "$name" "$vol"
+    if ! docker volume inspect "$vol" >/dev/null 2>&1; then
+        printf '                 no volume yet: never used\n'
+        return 0
+    fi
+    status=$(profile_login_status "$vol" | tr -d '\r')
+    case "$status" in
+        '') status='could not be determined' ;;
+        'Not logged in'*) status='not logged in' ;;
+    esac
+    printf '%s\n' "$status" | while IFS= read -r line; do
+        [ -z "$line" ] || printf '                 %s\n' "$line"
+    done
+}
+
+list_profiles() {
+    local name
+    require_image
+    printf '%s logins for %s\n' "$AGENT_NAME" "$(sandbox_user)"
+    list_one_profile default "$AGENT-config-$(sandbox_user)"
+    for name in $(profile_names); do
+        list_one_profile "$name" "$AGENT-profile-$name-$(sandbox_user)"
+    done
+    printf '\nUse one with --sandbox-profile NAME; remove one with --sandbox-delete-profile NAME.\n'
+}
+
+# Deleting a profile deletes a login, and whatever settings were made under
+# it, for good. So it asks, and with no terminal to ask on it wants --yes
+# rather than guessing either way.
+delete_profile() {
+    local name=${1:-} yes=${2:-} vol reply out
+    [ -n "$name" ] || ldie "--sandbox-delete-profile needs a name"
+    have docker || ldie "docker is not installed or not on PATH — see $REPO_URL"
+    if [ "$name" = default ]; then
+        lwarn "the default login is not a profile, and is not deleted this way"
+        [ -z "${SHARED_DIRS:-}" ] || lwarn "  (its volume also holds what every login shares: $SHARED_DIRS)"
+        ldie "  to remove the sandbox and every login: the installer's --uninstall --purge"
+    fi
+    profile_valid "$name" || ldie "\"$name\" is not a profile name"
+    vol="$AGENT-profile-$name-$(sandbox_user)"
+    if ! docker volume inspect "$vol" >/dev/null 2>&1; then
+        lwarn "there is no profile called $name"
+        ldie "  $LAUNCHER_NAME --sandbox-list-profiles shows the ones there are"
+    fi
+    if [ "$yes" != --yes ]; then
+        lwarn "this deletes the $AGENT_NAME login \"$name\": its account, and the settings and"
+        lwarn "  plugins set up under it (volume $vol)."
+        [ -z "${SHARED_DIRS:-}" ] || lwarn "  Project memory and session history are shared by every login, and are kept."
+        if [ ! -t 0 ]; then
+            ldie "  not deleting without being asked to: add --yes"
+        fi
+        printf 'sandbox: delete it? [y/N] ' >&2
+        read -r reply || reply=''
+        case "$reply" in
+            y|Y|yes|YES) ;;
+            *) lwarn "kept"; return 1 ;;
+        esac
+    fi
+    if out=$(docker volume rm "$vol" 2>&1); then
+        lwarn "deleted profile $name"
+        return 0
+    fi
+    [ -z "$out" ] || printf '%s\n' "$out" >&2
+    ldie "could not delete $vol — is a session still running under that profile?"
 }
 
 # --- doctor ----------------------------------------------------------------
@@ -1018,10 +1195,11 @@ doctor_host_mounts() {
 }
 
 doctor() {
-    local manifest vol owner latest label_uid name email host below sock gid
+    local manifest vol owner latest label_uid name email host below sock gid others api
     printf '%s sandbox — doctor\n' "$AGENT_NAME"
     printf '  launcher version    %s (%s)\n' "$SANDBOX_VERSION" "$(launcher_self)"
     printf '  user / uid          %s / %s\n' "$(sandbox_user)" "$(id -u)"
+    printf '  login profile       %s\n' "${SANDBOX_PROFILE:-default}"
     printf '  project mount       %s -> %s\n' "$(host_workdir)" "$(container_workdir)"
     doctor_host_mounts ro ${RO_PATHS[@]+"${RO_PATHS[@]}"}
     doctor_host_mounts rw ${RW_PATHS[@]+"${RW_PATHS[@]}"}
@@ -1125,10 +1303,35 @@ doctor() {
             else
                 printf '  volume %-12s ok\n' "$vol"
             fi
+        elif [ -n "${SANDBOX_PROFILE:-}" ] && [ "$vol" = "$CONFIG_VOL" ]; then
+            printf '  volume %-12s not created yet — the first launch under this profile does it\n' "$vol"
         else
             printf '  volume %-12s MISSING\n' "$vol"
         fi
     done
+
+    # What every login of this agent has in common, and where it is kept.
+    # Reported for the default login too: it is the one whose volume holds it.
+    if [ -n "${SHARED_DIRS:-}" ]; then
+        if docker_has_subpath; then
+            printf '  shared by logins    %s\n' "$SHARED_DIRS"
+            printf '                      kept in %s, whichever login is used\n' "$STORE_VOL"
+        else
+            printf '  shared by logins    not possible here: it needs Docker Engine 26 (API %s),\n' "$DOCKER_SUBPATH_API"
+            api=$(docker_api_version)
+            printf '                      and this docker speaks API %s. --sandbox-profile will\n' "${api:-unknown}"
+            printf '                      refuse to start; the default login is unaffected\n'
+        fi
+    fi
+
+    # Every other login this user has for this agent, so that a profile made
+    # by a typo, or one no longer wanted, can be seen and removed.
+    others=$(profile_names | grep -vx -- "${SANDBOX_PROFILE:-default}" | tr '\n' ' ')
+    if [ -n "$others" ]; then
+        printf '  other profiles      %s(--sandbox-profile NAME)\n' "$others"
+        printf '                      --sandbox-list-profiles shows who each is logged in as;\n'
+        printf '                      --sandbox-delete-profile NAME removes one\n'
+    fi
 
     # State recorded before the mount mirrored the host path is pooled under one
     # directory named for the old fixed mount. Nothing can attribute any of it
@@ -1214,6 +1417,9 @@ which are only recognised in first position:
   --sandbox-apptainer [args...]      let Apptainer run inside the session (see below)
   --sandbox-ro PATH [args...]        also mount PATH read-only, repeatable (see below)
   --sandbox-rw PATH [args...]        also mount PATH read-write, repeatable (see below)
+  --sandbox-profile NAME [args...]   use the login called NAME, not the default (see below)
+  --sandbox-list-profiles            list the logins, and who each is logged in as
+  --sandbox-delete-profile NAME      delete a profile and the login in it (asks; --yes to skip)
   --sandbox-tmux [args...]           run inside a tmux session for this project
   --sandbox-tmux-detached [args...]  same, but do not attach
   --sandbox-doctor                   report on image, volumes, UIDs and versions
@@ -1274,6 +1480,20 @@ mount would let the agent out of the sandbox. A path given to both flags is
 refused. A directory containing the project works, with a warning: everything
 under it becomes writable.
 
+--sandbox-profile NAME (or --sandbox-profile=NAME) runs the session under a
+second login. Each profile is its own config volume, so it has its own
+account, settings and plugins, kept from one launch to the next and never
+copied from another login. A name not used before starts a new, logged-out
+profile, and the launch says so. Names are lowercase letters, digits and _,
+at most 32 characters. "default" is the login used when no profile is named.
+--sandbox-doctor lists the profiles.
+
+Claude Code logins share what is recorded per project: memory, session
+history, file checkpoints and plans. A directory therefore has one memory,
+whichever login opens it. That is kept in the default login's volume, and
+mounting it into a profile needs Docker Engine 26 or later; on an older one a
+Claude profile refuses to start. Codex logins share nothing.
+
 The project is mounted inside the container at the same path it has on the
 host, so each project keeps its own agent memory, session history and
 approvals. SANDBOX_WORKDIR overrides that if you need the old fixed path.
@@ -1286,6 +1506,8 @@ Environment:
   SANDBOX_GPU=1               same as --sandbox-gpu
   SANDBOX_NO_GPU=1            same as --sandbox-no-gpu
   SANDBOX_APPTAINER=1         same as --sandbox-apptainer
+  SANDBOX_PROFILE=NAME        same as --sandbox-profile NAME; the flag wins,
+                              and --sandbox-profile default overrides it
   SANDBOX_APPARMOR_PROFILE=N  with --sandbox-apptainer, the AppArmor profile to
                               run under, if not the default sandbox-userns
   SANDBOX_WORKDIR=/workspace  mount the project at this fixed path instead
@@ -1296,6 +1518,7 @@ USAGE
 
 launcher_main() {
     IMAGE="$IMAGE_BASENAME-$(sandbox_user)"
+    SANDBOX_PROFILE=${SANDBOX_PROFILE:-}
     # Consumed before the dispatch below, so they compose in any order:
     # `--sandbox-docker --sandbox-git --sandbox-tmux` works. The loop stops at
     # the first argument that is not one of them, so a flag still only counts
@@ -1315,9 +1538,24 @@ launcher_main() {
             --sandbox-rw)     [ $# -ge 2 ] || ldie "--sandbox-rw needs a path"
                               RW_PATHS+=("$2"); shift 2 ;;
             --sandbox-rw=*)   RW_PATHS+=("${1#*=}"); shift ;;
+            # An empty name on the command line is a mistake, not a request
+            # for the default login; only the environment may be empty.
+            --sandbox-profile) [ -n "${2:-}" ] || ldie "--sandbox-profile needs a name"
+                              SANDBOX_PROFILE=$2; shift 2 ;;
+            --sandbox-profile=*) [ -n "${1#*=}" ] || ldie "--sandbox-profile needs a name"
+                              SANDBOX_PROFILE=${1#*=}; shift ;;
             *) break ;;
         esac
     done
+    # "default" names the login that has no name, so that the flag can undo a
+    # SANDBOX_PROFILE exported in the environment.
+    [ "$SANDBOX_PROFILE" != default ] || SANDBOX_PROFILE=''
+    if [ -n "$SANDBOX_PROFILE" ] && ! profile_valid "$SANDBOX_PROFILE"; then
+        lwarn "\"$SANDBOX_PROFILE\" is not a usable profile name"
+        ldie "  use lowercase letters, digits and _, starting with a letter or digit, at most 32 characters"
+    fi
+    # Only now are the volumes known: the profile decides the config volume.
+    set_volumes
     # Only the environment can set both; neither reading is safe to guess.
     if [ -n "${SANDBOX_GPU:-}" ] && [ -n "${SANDBOX_NO_GPU:-}" ]; then
         ldie "SANDBOX_GPU and SANDBOX_NO_GPU are both set; pick one"
@@ -1326,6 +1564,8 @@ launcher_main() {
         --sandbox-help)           launcher_usage; exit 0 ;;
         --sandbox-version)        printf '%s\n' "$SANDBOX_VERSION"; exit 0 ;;
         --sandbox-doctor)         doctor; exit $? ;;
+        --sandbox-list-profiles)  list_profiles; exit $? ;;
+        --sandbox-delete-profile) shift; delete_profile "${1:-}" "${2:-}"; exit $? ;;
     esac
     # Resolve and refuse here, before a tmux session exists: a bad path should
     # fail at the prompt, not inside a pane waiting for Enter.

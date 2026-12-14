@@ -204,6 +204,29 @@ function Get-ImageLabel {
     return $v
 }
 
+# The login profiles the launcher's --sandbox-profile has created for this
+# user and agent, as volume names. The launcher names them
+# <agent>-profile-<name>-<user>, and a profile name is lowercase letters,
+# digits and _ only. A name with a dash in it is another user's volume (for
+# bob, claude-profile-a-work-bob is profile "a" of the user work-bob), and is
+# left alone.
+function Get-ProfileVolumes {
+    $prefix = "$script:Agent-profile-"
+    $suffix = "-$(Get-SandboxUser)"
+    $found = @()
+    $out = (& docker volume ls -q 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) { return ,$found }
+    foreach ($v in ($out -split "`n")) {
+        $v = "$v".Trim()
+        if ($v.Length -le ($prefix.Length + $suffix.Length)) { continue }
+        if (-not $v.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
+        if (-not $v.EndsWith($suffix, [StringComparison]::Ordinal)) { continue }
+        $name = $v.Substring($prefix.Length, $v.Length - $prefix.Length - $suffix.Length)
+        if ($name -cmatch '^[a-z0-9][a-z0-9_]{0,31}$') { $found += $v }
+    }
+    return ,$found
+}
+
 function New-DockerVolume {
     param([string]$Volume)
     if (Test-DockerVolume $Volume) { return }
@@ -626,6 +649,7 @@ function Invoke-Check {
         if (Test-DockerVolume $vol) { Write-Host "  volume $vol present" }
         else { Write-Host "  volume $vol missing"; $rc = 1 }
     }
+    foreach ($vol in (Get-ProfileVolumes)) { Write-Host "  login profile       $vol" }
 
     Show-AgentCheckExtra
 
@@ -665,11 +689,14 @@ function Invoke-Uninstall {
 
     if ($script:Purge) {
         Say ''
+        # Every login goes, the --sandbox-profile ones included: a credential
+        # left behind in a volume nothing lists any more is the worst outcome.
+        $purgeVols = @($script:VolumeBasenames | ForEach-Object { "$_-$(Get-SandboxUser)" })
+        if (Test-HaveCommand 'docker') { $purgeVols += @(Get-ProfileVolumes) }
         Warn "-Purge will delete these volumes, including your $script:AgentName login:"
-        foreach ($v in $script:VolumeBasenames) { Say "    $v-$(Get-SandboxUser)" }
+        foreach ($vol in $purgeVols) { Say "    $vol" }
         if (Confirm-Action 'Delete them?') {
-            foreach ($v in $script:VolumeBasenames) {
-                $vol = "$v-$(Get-SandboxUser)"
+            foreach ($vol in $purgeVols) {
                 if (-not (Test-DockerVolume $vol)) { continue }
                 & docker volume rm $vol 2>&1 | Out-Null
                 if ($LASTEXITCODE -eq 0) { Ok "removed volume $vol" } else { Warn "could not remove volume $vol" }

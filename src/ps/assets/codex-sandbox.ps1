@@ -4,7 +4,9 @@
 #   irm @@RAW_BASE@@/install/codex.ps1 | iex
 # Edits here are backed up, not preserved, when you upgrade.
 #
-# Autonomy comes from ~/.codex/config.toml inside the container, not a flag.
+# Autonomy comes from Codex's configuration inside the container, not a flag:
+# /etc/codex/config.toml in the image sets it for every login, and
+# ~/.codex/config.toml in the config volume overrides it.
 $ErrorActionPreference = 'Stop'
 
 $SandboxVersion = '@@VERSION@@'
@@ -17,10 +19,22 @@ $LauncherName   = 'codex-sandbox'
 
 # @include ps/assets/launcher-common.ps1
 
-$Image     = "codex-sandbox-$(Get-User)"
-$ConfigVol = "codex-config-$(Get-User)"
-$Volumes   = @($ConfigVol)
-$MountArgs = @('-v', "${ConfigVol}:/home/agent/.codex")
+$Image = "codex-sandbox-$(Get-User)"
+
+# Called by Invoke-LauncherMain once it knows the login profile: the config
+# volume is the login, so --sandbox-profile picks a different one.
+function Set-AgentVolumes {
+    $script:ConfigVol = Get-ConfigVolumeName
+    $script:Volumes   = @($script:ConfigVol)
+    $script:MountArgs = @('-v', "$($script:ConfigVol):/home/agent/.codex")
+}
+
+function Get-ProfileLoginStatus {
+    param([string]$Volume)
+    return @(& docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
+        -v "${Volume}:/home/agent/.codex" $Image codex login status 2>&1 |
+        ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } })
+}
 
 function Get-CodexSrcDir {
     if ($env:CODEX_SANDBOX_SRC) { return $env:CODEX_SANDBOX_SRC }

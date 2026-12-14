@@ -5,9 +5,10 @@
 #   curl -fsSL @@RAW_BASE@@/install/codex.sh | bash
 # Edits here are backed up, not preserved, when you upgrade.
 #
-# Autonomy comes from ~/.codex/config.toml inside the container
+# Autonomy comes from Codex's configuration inside the container
 # (approval_policy = "never", sandbox_mode = "danger-full-access"),
-# not from a command-line flag.
+# not from a command-line flag: /etc/codex/config.toml in the image sets it
+# for every login, and ~/.codex/config.toml in the config volume overrides it.
 set -uo pipefail
 
 AGENT=codex
@@ -18,9 +19,18 @@ LAUNCHER_NAME=codex-sandbox
 
 # @include assets/launcher-common.sh
 
-CONFIG_VOL="codex-config-$(sandbox_user)"
-VOLUMES=("$CONFIG_VOL")
-MOUNT_ARGS=(-v "$CONFIG_VOL:/home/agent/.codex")
+# Called by launcher_main once it knows the login profile: the config volume
+# is the login, so --sandbox-profile picks a different one.
+set_volumes() {
+    CONFIG_VOL=$(config_volume_name)
+    VOLUMES=("$CONFIG_VOL")
+    MOUNT_ARGS=(-v "$CONFIG_VOL:/home/agent/.codex")
+}
+
+profile_login_status() {
+    docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
+        -v "$1:/home/agent/.codex" "$IMAGE" codex login status 2>&1
+}
 
 # Where the installer put the Dockerfile. Absolute, because this script runs
 # from arbitrary project directories.

@@ -307,3 +307,88 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
             "$REPO_ROOT/install/$inst" || fail_with "install/$inst does not carry the profile"
     done
 }
+
+@test "the docs document --sandbox-profile as all four launchers implement it" {
+    local f
+    assert_file_contains "$REPO_ROOT/README.md" '--sandbox-profile'
+    assert_file_contains "$REPO_ROOT/README.md" 'SANDBOX_PROFILE'
+    assert_file_contains "$REPO_ROOT/WINDOWS.md" '--sandbox-profile'
+    for f in claude.sh codex.sh; do
+        grep -qF -- '--sandbox-profile)' "$REPO_ROOT/install/$f" \
+            || fail_with "the launcher in install/$f does not handle --sandbox-profile"
+        # The volume name the README's table gives is the one the launcher builds.
+        grep -qF -- "'%s-profile-%s-%s'" "$REPO_ROOT/install/$f" \
+            || fail_with "install/$f does not name a profile volume <agent>-profile-<name>-<user>"
+    done
+    for f in claude.ps1 codex.ps1; do
+        grep -qF -- "'--sandbox-profile'" "$REPO_ROOT/install/$f" \
+            || fail_with "the PowerShell launcher in install/$f does not handle --sandbox-profile"
+    done
+    assert_file_contains "$REPO_ROOT/README.md" 'claude-profile-NAME-$USER'
+    assert_file_contains "$REPO_ROOT/README.md" 'codex-profile-NAME-$USER'
+    # The hand-build reference shows the same volume, and why it is not a
+    # suffix on the default one's name.
+    assert_file_contains "$REPO_ROOT/MANUAL.md" 'claude-profile-work-$USER'
+    assert_file_contains "$REPO_ROOT/MANUAL.md" 'claude-config-bob-work'
+}
+
+@test "the Codex image's system config is in MANUAL.md, line for line" {
+    # A --sandbox-profile login is a volume nobody seeded; this layer is what
+    # keeps Codex from running there with approvals on. The existing
+    # Dockerfile comparison only covers the Claude image.
+    local line n=0
+    while IFS= read -r line; do
+        n=$((n + 1))
+        grep -qF -- "$line" "$REPO_ROOT/MANUAL.md" \
+            || fail_with "MANUAL.md is missing a Codex Dockerfile line the installer ships: $line"
+    done < <(grep -F -B2 '/etc/codex/config.toml' "$REPO_ROOT/src/assets/codex.Dockerfile" | grep -vE '^[[:space:]]*(#|--|$)')
+    [ "$n" -ge 3 ] || fail_with "found only $n lines of the system config step in the Codex Dockerfile"
+}
+
+@test "the directories Claude logins share are the same list everywhere it is written" {
+    # The shell launcher's list is the reference; the PowerShell launcher, the
+    # README's table and MANUAL.md's hand-built mounts must each have every
+    # entry, or a login on one route has a different memory from the other.
+    local dirs dir
+    dirs=$(sed -n 's/^SHARED_DIRS="\(.*\)"$/\1/p' "$REPO_ROOT/install/claude.sh" | head -n 1)
+    [ -n "$dirs" ] || fail_with "no SHARED_DIRS in the Claude launcher"
+    for dir in $dirs; do
+        grep -qF -- "'$dir'" "$REPO_ROOT/src/ps/assets/claude-sandbox.ps1" \
+            || fail_with "the PowerShell launcher does not share $dir"
+        grep -qF -- "| \`$dir/\` |" "$REPO_ROOT/README.md" \
+            || fail_with "the README's table of shared directories omits $dir"
+        grep -qF -- "volume-subpath=$dir\"" "$REPO_ROOT/MANUAL.md" \
+            || fail_with "MANUAL.md does not show the mount for $dir"
+    done
+    # Codex shares nothing, in either shell.
+    if grep -q '^SHARED_DIRS=' "$REPO_ROOT/install/codex.sh"; then fail_with "the Codex launcher has shared directories"; fi
+    if grep -qF 'script:SharedDirs = @(' "$REPO_ROOT/install/codex.ps1"; then fail_with "the PowerShell Codex launcher has shared directories"; fi
+}
+
+@test "the docs say where shared memory lives, what deleting touches, and what docker it needs" {
+    assert_file_contains "$REPO_ROOT/README.md" 'A directory has one memory, whichever login opens it'
+    assert_file_contains "$REPO_ROOT/README.md" 'Deleting a profile never touches memory or history'
+    assert_file_contains "$REPO_ROOT/README.md" 'deletes them for every login'
+    assert_file_contains "$REPO_ROOT/README.md" 'Docker Engine 26 or later'
+    assert_file_contains "$REPO_ROOT/README.md" 'Codex logins share nothing'
+    assert_file_contains "$REPO_ROOT/MANUAL.md" 'never the default volume itself'
+    # The version the docs name is the one the launchers check for.
+    grep -qF 'DOCKER_SUBPATH_API=1.45' "$REPO_ROOT/install/claude.sh"
+    grep -qF "DockerSubpathApi = '1.45'" "$REPO_ROOT/install/claude.ps1"
+}
+
+@test "listing and deleting profiles are documented, and all four launchers do both" {
+    local f flag
+    for flag in --sandbox-list-profiles --sandbox-delete-profile; do
+        assert_file_contains "$REPO_ROOT/README.md" "$flag"
+        for f in claude.sh codex.sh; do
+            grep -qF -- "$flag)" "$REPO_ROOT/install/$f" || fail_with "install/$f does not handle $flag"
+        done
+        for f in claude.ps1 codex.ps1; do
+            grep -qF -- "'$flag'" "$REPO_ROOT/install/$f" || fail_with "install/$f does not handle $flag"
+        done
+    done
+    # The README shows the agents' own status commands; the launchers run them.
+    grep -qF 'claude auth status --text' "$REPO_ROOT/install/claude.sh"
+    grep -qF 'codex login status' "$REPO_ROOT/install/codex.sh"
+}

@@ -18,12 +18,76 @@ LAUNCHER_NAME=claude-sandbox
 
 # @include assets/launcher-common.sh
 
-CONFIG_VOL="claude-config-$(sandbox_user)"
-LOCAL_VOL="claude-local-$(sandbox_user)"
-VOLUMES=("$CONFIG_VOL" "$LOCAL_VOL")
-MOUNT_ARGS=(
-    -v "$CONFIG_VOL:/home/agent/.claude"
-    -v "$LOCAL_VOL:/home/agent/.local"
-)
+# What every login shares: the directories in which Claude Code records things
+# per project. projects/ holds each project's memory and its session
+# transcripts, in one directory per project whose name is Claude's to work out
+# (it follows the git repository, so that worktrees share), which is why the
+# whole directory is shared and not one project's part of it. The other three
+# are keyed by session, and go along so that a session resumed under another
+# login still has its file checkpoints, its plan and what was pasted into it.
+SHARED_DIRS="projects file-history plans paste-cache"
+
+# Called by launcher_main once it knows the login profile. The config volume
+# is the login, so --sandbox-profile picks a different one; the volume holding
+# the claude binary has no account in it and is shared by every profile.
+#
+# STORE_VOL is where the shared directories live: in the default login's
+# volume, because that is where they already are. Nothing has to be moved, and
+# someone who never names a profile is not affected at all.
+set_volumes() {
+    CONFIG_VOL=$(config_volume_name)
+    STORE_VOL="claude-config-$(sandbox_user)"
+    LOCAL_VOL="claude-local-$(sandbox_user)"
+    VOLUMES=("$CONFIG_VOL" "$LOCAL_VOL")
+    MOUNT_ARGS=(
+        -v "$CONFIG_VOL:/home/agent/.claude"
+        -v "$LOCAL_VOL:/home/agent/.local"
+    )
+}
+
+# A profile's session gets each shared directory mounted over its own, out of
+# the default login's volume. One directory at a time and never the volume
+# itself: that would put the default login's credentials inside the session of
+# another account.
+#
+# Docker refuses to mount a directory that is not there, and it is not there
+# until Claude Code has had a reason to make it: none of them on a default
+# login that has never been run, plans/ on one that has never planned. So
+# they are made first, by the agent user in a container of its own, and on
+# every launch, because nothing cheaper can say whether they still exist. The
+# tmux pane skips it: the launch that created the pane has just done it.
+agent_profile_prepare() {
+    local dir out api
+    if ! docker_has_subpath; then
+        api=$(docker_api_version)
+        lwarn "--sandbox-profile: a Claude Code login shares its project memory with your other"
+        lwarn "  logins, by mounting one directory of a volume. That needs Docker Engine 26"
+        lwarn "  (API $DOCKER_SUBPATH_API) or later, and this docker speaks API ${api:-unknown}."
+        ldie "  upgrade docker to use a profile; the default login works as it is"
+    fi
+    if ! docker volume inspect "$STORE_VOL" >/dev/null 2>&1; then
+        docker volume create "$STORE_VOL" >/dev/null \
+            || ldie "could not create the docker volume $STORE_VOL"
+    fi
+    if [ -z "${SANDBOX_IN_TMUX:-}" ]; then
+        if ! out=$(docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
+                -v "$STORE_VOL:/home/agent/.claude" "$IMAGE" \
+                sh -c "cd /home/agent/.claude && mkdir -p $SHARED_DIRS" 2>&1); then
+            [ -z "$out" ] || printf '%s\n' "$out" >&2
+            ldie "could not prepare the shared project store in $STORE_VOL (see $LAUNCHER_NAME --sandbox-doctor)"
+        fi
+    fi
+    for dir in $SHARED_DIRS; do
+        MOUNT_ARGS+=(--mount "type=volume,src=$STORE_VOL,dst=/home/agent/.claude/$dir,volume-subpath=$dir")
+    done
+}
+
+# The binary volume is mounted too, or the entrypoint would find no claude in
+# it and install one before answering.
+profile_login_status() {
+    docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
+        -v "$1:/home/agent/.claude" -v "$LOCAL_VOL:/home/agent/.local" \
+        "$IMAGE" claude auth status --text 2>&1
+}
 
 launcher_main "$@"

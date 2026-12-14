@@ -179,3 +179,28 @@ MANIFEST() { printf '%s/.local/share/agent-sandbox/codex.manifest' "$HOME"; }
     assert_success
     refute_docker_ran 'docker build'
 }
+
+# --- login profiles --------------------------------------------------------
+
+@test "the image carries the autonomy settings, so an unseeded volume has them" {
+    # A --sandbox-profile login starts as a volume nobody seeded. Without this
+    # layer Codex runs there with approvals on and its own sandbox enabled.
+    run_install codex
+    assert_file_contains "$(DF)" '/etc/codex/config.toml'
+    assert_file_contains "$(DF)" 'approval_policy = "never"'
+    assert_file_contains "$(DF)" 'sandbox_mode = "danger-full-access"'
+    # Written as root: after USER agent the directory could not be created.
+    awk '/\/etc\/codex\/config.toml/ { seen = 1 } /^USER agent/ { if (!seen) bad = 1 } END { exit bad }' "$(DF)" \
+        || fail_with "/etc/codex/config.toml is written after USER agent"
+}
+
+@test "--uninstall --purge --yes deletes the Codex login profiles, and no Claude one" {
+    run_install codex
+    docker volume create codex-profile-work-testuser >/dev/null
+    docker volume create claude-profile-work-testuser >/dev/null
+    run_install codex --uninstall --purge --yes
+    assert_success
+    assert_docker_ran 'volume rm codex-config-testuser'
+    assert_docker_ran 'volume rm codex-profile-work-testuser'
+    refute_docker_ran 'volume rm claude-profile-work-testuser'
+}

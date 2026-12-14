@@ -244,6 +244,56 @@ runs under `pwsh` on the Linux runner.
   `newuidmap`, which cannot gain privilege, and `apptainer build` and
   `--fakeroot` fail with a `newgidmap` error. The image's Apptainer step empties
   both files, so it maps the agent to root in the namespace directly.
+- **A second login is a second config volume, and nothing less.** Both agents
+  keep a login in one directory (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) and offer
+  no other seam, so `--sandbox-profile NAME` swaps the config volume and shares
+  only `claude-local`. Do not try to swap the credential file alone: Claude's
+  login is split between `.credentials.json` and `.claude.json`, which also
+  holds MCP servers and per-project trust, and a token refresh is reported to
+  replace a symlinked `.credentials.json` with a real file. Three things that
+  each looked optional and are not:
+  the volume is `<agent>-profile-<name>-<user>` with no dash allowed in the
+  name, because user names go into volume names unchanged and
+  `claude-config-bob-work` is ambiguous between two users; the profile is
+  part of the tmux session name, or a second login started in the same
+  directory attaches to the first one's session; and the Codex image carries
+  `/etc/codex/config.toml`, because a volume nobody seeded (every new profile)
+  otherwise runs Codex with approvals on and a sandbox it cannot set up here.
+  The same naming rule is written four times, in both launchers and both
+  installers, and `--purge` only deletes what the installer's copy recognises:
+  change them together. `common_setup` unsets `SANDBOX_PROFILE`, since a
+  developer who lives in a profile exports it.
+- **Claude logins share what is recorded per project, by mounting directories
+  of the default login's volume.** A directory has one memory whichever
+  account opens it: a profile's session gets `projects`, `file-history`,
+  `plans` and `paste-cache` mounted out of `claude-config-$USER` with
+  `--mount ...,volume-subpath=DIR`. The choices behind that, each of which has
+  a tempting alternative:
+  the store is the default login's own volume, not a new one, so nothing is
+  migrated and someone who never names a profile is untouched; it is whole
+  directories, not one project's memory, because the per-project directory
+  name is Claude's to compute (it follows the git repository) and memory sits
+  beside the transcripts; and it is mounts, not symlinks, because Claude's own
+  Edit tool refuses a symlinked file and Codex refuses a symlinked memory root.
+  **Never mount the whole default volume into a profile's session**: that puts
+  one account's credentials inside another account's session. The container
+  that prepares the store mounts it whole, on its own, and that is the only
+  place. Docker refuses a subpath that does not exist, and none of the four
+  exists until Claude Code has needed it (`plans/` on a login that never
+  planned), so `agent_profile_prepare` creates them on every profile launch;
+  nothing cheaper can tell. `volume-subpath` needs API 1.45, and an older
+  docker refuses the profile outright, before anything is created: running
+  unshared would quietly give that login a second memory, hidden again the
+  day docker is upgraded. Codex shares nothing: its memory needs its session
+  database, and the user shelved it. In tests, assert on the session's own
+  arguments with `session_argv`; the preparing container mounts the default
+  volume, so a bare `argv_lacks` on that volume fails for the wrong reason.
+- **Who a profile is logged in as is the agent's answer, not a file's.**
+  `--sandbox-list-profiles` runs `claude auth status` / `codex login status`
+  against each volume and passes the output on. Parsing `.claude.json` or
+  `auth.json` would read a private format that changes; and for Claude the
+  binary volume has to be mounted too, or the entrypoint installs Claude Code
+  before answering.
 - **In pwsh, `"$_"` of a native stderr line is not its text.** An empty stderr
   line comes through `2>&1` as an ErrorRecord that stringifies to
   `System.Management.Automation.RemoteException`. Docker prints one just before

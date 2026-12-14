@@ -117,6 +117,8 @@ codex-sandbox login --device-auth                  # device code, approve at cha
 
 Daily use: `claude-sandbox --dangerously-skip-permissions` / `codex-sandbox` from a project directory. `claude-sandbox --sandbox-doctor` reports on the image, volumes and versions; `claude-sandbox --sandbox-upgrade` re-runs the installer.
 
+A second account works here as it does everywhere else: `claude-sandbox --sandbox-profile work` (or `$env:SANDBOX_PROFILE = 'work'`) runs under a separate, persistent login, `--sandbox-list-profiles` shows them and `--sandbox-delete-profile NAME` removes one — see [Multiple logins](README.md#multiple-logins). Claude Code logins share their project memory, which needs Docker Desktop 4.29 or later (Docker Engine 26). The volume names are the same on both routes, so a profile created from WSL and one created from PowerShell against the same Docker Desktop are one login.
+
 ### Native-route caveats
 
 - **Bind-mount performance.** Mounting Windows directories (`C:\...`) into Linux containers goes through a filesystem translation layer and is noticeably slower than Linux-native mounts — the same tax as `/mnt/c` in WSL, because under the hood it *is* the same mechanism. Heavy npm/cargo workloads feel it. This is the main reason Route A is recommended.

@@ -2007,3 +2007,548 @@ ro_setup() {
     argv_has "codex-config-testuser:/home/agent/.codex"
     argv_lacks "--sandbox-rw"
 }
+
+# --- login profiles --------------------------------------------------------
+# --sandbox-profile NAME is a second login: a different config volume, and
+# nothing else different. The default login must not move by a character, or
+# everybody who upgrades is logged out.
+
+@test "with no profile the launch names none and creates no volume" {
+    cd "$PROJECT"
+    run bash "$LAUNCH"
+    assert_success
+    argv_has "claude-config-testuser:/home/agent/.claude"
+    refute_output_contains 'profile'
+    refute_docker_ran 'volume create'
+    grep -qE '^claude-testuser-my-project-[0-9]+$' "$FAKE_DOCKER_ARGV" \
+        || fail_with "the default container name changed"
+}
+
+@test "--sandbox-profile swaps the config volume and keeps the shared binary volume" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-profile work --dangerously-skip-permissions
+    assert_success
+    argv_has "claude-profile-work-testuser:/home/agent/.claude"
+    argv_has "claude-local-testuser:/home/agent/.local"
+    # (Asked of the session alone: the default login's volume is mounted, on
+    # its own, by the container that prepares the shared store.)
+    if session_argv | grep -qxF -- "claude-config-testuser:/home/agent/.claude"; then
+        fail_with "the default login's config volume is mounted into the profile's session"
+    fi
+    # Consumed by the launcher: the agent sees neither the flag nor the name.
+    argv_lacks "--sandbox-profile"
+    [ "$(tail -n 3 "$FAKE_DOCKER_ARGV" | tr '\n' ' ')" = "claude-sandbox-testuser claude --dangerously-skip-permissions " ] \
+        || fail_with "the agent's arguments are not what was passed: $(tail -n 3 "$FAKE_DOCKER_ARGV" | tr '\n' ' ')"
+}
+
+@test "--sandbox-profile=NAME is the same flag" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-profile=work
+    assert_success
+    argv_has "claude-profile-work-testuser:/home/agent/.claude"
+}
+
+@test "SANDBOX_PROFILE selects a profile, the flag beats it, and default undoes it" {
+    cd "$PROJECT"
+    SANDBOX_PROFILE=work run bash "$LAUNCH"
+    assert_success
+    argv_has "claude-profile-work-testuser:/home/agent/.claude"
+
+    : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_PROFILE=work run bash "$LAUNCH" --sandbox-profile personal
+    assert_success
+    argv_has "claude-profile-personal-testuser:/home/agent/.claude"
+    argv_lacks "claude-profile-work-testuser:/home/agent/.claude"
+
+    : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_PROFILE=work run bash "$LAUNCH" --sandbox-profile default
+    assert_success
+    argv_has "claude-config-testuser:/home/agent/.claude"
+    refute_output_contains 'profile'
+
+    : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_PROFILE='' run bash "$LAUNCH"
+    assert_success
+    argv_has "claude-config-testuser:/home/agent/.claude"
+}
+
+@test "a new profile is created out loud, and a known one is only named" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-profile work
+    assert_success
+    assert_output_contains 'profile work is new: it starts with no login and no settings'
+    assert_output_contains 'claude-sandbox --sandbox-delete-profile work'
+    assert_docker_ran 'docker volume create claude-profile-work-testuser'
+
+    run bash "$LAUNCH" --sandbox-profile work
+    assert_success
+    assert_output_contains 'sandbox: profile work'
+    refute_output_contains 'is new'
+    [ "$(count_docker_calls 'docker volume create')" -eq 1 ] \
+        || fail_with "the volume was created more than once"
+}
+
+@test "a name that is not a usable profile is refused before docker runs anything" {
+    cd "$PROJECT"
+    local bad
+    for bad in Work my-work a.b _x 'two words' 'a/b' abcdefghijklmnopqrstuvwxyz0123456; do
+        : > "$FAKE_DOCKER_LOG"
+        run bash "$LAUNCH" --sandbox-profile "$bad"
+        assert_failure
+        assert_output_contains "\"$bad\" is not a usable profile name"
+        refute_docker_ran 'docker run'
+        refute_docker_ran 'volume create'
+    done
+    # 32 characters is the limit, and is allowed.
+    run bash "$LAUNCH" --sandbox-profile abcdefghijklmnopqrstuvwxyz012345
+    assert_success
+}
+
+@test "a bad name in the environment is refused too, not quietly ignored" {
+    cd "$PROJECT"
+    SANDBOX_PROFILE=Work run bash "$LAUNCH"
+    assert_failure
+    assert_output_contains '"Work" is not a usable profile name'
+    refute_docker_ran 'docker run'
+}
+
+@test "--sandbox-profile with no name is a mistake, not the default login" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-profile
+    assert_failure
+    assert_output_contains '--sandbox-profile needs a name'
+    run bash "$LAUNCH" --sandbox-profile=
+    assert_failure
+    assert_output_contains '--sandbox-profile needs a name'
+    run bash "$LAUNCH" --sandbox-profile ''
+    assert_failure
+    assert_output_contains '--sandbox-profile needs a name'
+    refute_docker_ran 'docker run'
+}
+
+@test "the container is named for its profile" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-profile work
+    assert_success
+    grep -qE '^claude-testuser-my-project-work-[0-9]+$' "$FAKE_DOCKER_ARGV" \
+        || fail_with "no container name carrying the profile"
+}
+
+@test "--sandbox-profile composes with the other flags in any order" {
+    cd "$PROJECT"
+    export FAKE_GIT_ORIGIN=https://github.com/o/r.git FAKE_GIT_CRED_USER=u FAKE_GIT_CRED_PASS=secret
+    run bash "$LAUNCH" --sandbox-git --sandbox-profile work --sandbox-no-gpu -p hi
+    assert_success
+    argv_has "claude-profile-work-testuser:/home/agent/.claude"
+    container_env_has "SANDBOX_GIT_TOKEN=secret"
+    [ "$(tail -n 2 "$FAKE_DOCKER_ARGV" | tr '\n' ' ')" = "-p hi " ] || fail_with "agent arguments were disturbed"
+}
+
+@test "the codex launcher takes --sandbox-profile too" {
+    bash "$(installer codex)" >/dev/null 2>&1
+    cd "$PROJECT"
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_LOG"
+    FAKE_CODEX_VERSION=1.2.3 run bash "$HOME/.local/bin/codex-sandbox" --sandbox-profile work
+    assert_success
+    assert_output_contains 'profile work is new'
+    assert_docker_ran 'docker volume create codex-profile-work-testuser'
+    argv_has "codex-profile-work-testuser:/home/agent/.codex"
+    argv_lacks "codex-config-testuser:/home/agent/.codex"
+}
+
+@test "a profile gets a tmux session of its own in the same directory" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    tmux_log_has 'new-session -d -s claude-my-project '
+    : > "$FAKE_TMUX_LOG"
+    # Without the profile in the name this would attach to the session above,
+    # and the "work" session would be logged in as the default account.
+    run bash "$LAUNCH" --sandbox-profile work --sandbox-tmux
+    assert_success
+    tmux_log_has 'new-session -d -s claude-my-project@work '
+    refute_output_contains 'attaching to the existing session'
+    : > "$FAKE_TMUX_LOG"
+    run bash "$LAUNCH" --sandbox-profile work --sandbox-tmux
+    assert_success
+    assert_output_contains 'attaching to the existing session claude-my-project@work'
+    refute_tmux_log 'new-session'
+}
+
+@test "the profile reaches the tmux session, and an empty one is spelled out" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-profile work --sandbox-tmux --dangerously-skip-permissions
+    assert_success
+    tmux_log_has 'SANDBOX_PROFILE=work '
+    # The flag was consumed; only the environment carries it into the pane.
+    refute_tmux_log '--sandbox-profile'
+    # The volume exists before the session does, so "new" is said at the
+    # prompt and not only inside a pane nobody is looking at.
+    assert_output_contains 'profile work is new'
+    assert_docker_ran 'docker volume create claude-profile-work-testuser'
+
+    : > "$FAKE_TMUX_LOG"; rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"
+    # A tmux server started under SANDBOX_PROFILE=work would otherwise hand
+    # that to this pane, which asked for the default login.
+    run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    tmux_log_has "SANDBOX_PROFILE='' "
+}
+
+@test "--sandbox-doctor names the profile and does not create it" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains 'login profile       default'
+    refute_output_contains 'other profiles'
+
+    run bash "$LAUNCH" --sandbox-profile work --sandbox-doctor
+    assert_success
+    assert_output_contains 'login profile       work'
+    assert_output_contains 'volume claude-profile-work-testuser not created yet'
+    assert_output_contains 'volume claude-local-testuser ok'
+    refute_docker_ran 'volume create'
+
+    bash "$LAUNCH" --sandbox-profile work >/dev/null 2>&1
+    run bash "$LAUNCH" --sandbox-profile work --sandbox-doctor
+    assert_success
+    assert_output_contains 'volume claude-profile-work-testuser ok'
+}
+
+@test "--sandbox-doctor lists this user's other profiles, and nobody else's" {
+    cd "$PROJECT"
+    docker volume create claude-profile-work-testuser >/dev/null
+    docker volume create claude-profile-personal-testuser >/dev/null
+    # Profile "a" of a user called work-testuser, a Codex profile, and another
+    # user's volume: none of them is a Claude profile of testuser.
+    docker volume create claude-profile-a-work-testuser >/dev/null
+    docker volume create codex-profile-side-testuser >/dev/null
+    docker volume create claude-profile-other-someoneelse >/dev/null
+
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains 'other profiles      personal work (--sandbox-profile NAME)'
+    assert_output_contains '--sandbox-delete-profile NAME removes one'
+    assert_output_contains '--sandbox-list-profiles shows who each is logged in as'
+
+    run bash "$LAUNCH" --sandbox-profile work --sandbox-doctor
+    assert_success
+    assert_output_contains 'other profiles      personal (--sandbox-profile NAME)'
+}
+
+@test "--sandbox-help documents the profile flag and its environment variable" {
+    run bash "$LAUNCH" --sandbox-help
+    assert_success
+    assert_output_contains '--sandbox-profile NAME'
+    assert_output_contains 'SANDBOX_PROFILE=NAME'
+}
+
+# --- what every Claude login shares ----------------------------------------
+# Memory is recorded per project, so a directory has one memory whichever
+# login opens it. A profile's session mounts the directories that hold it out
+# of the default login's volume, one directory at a time.
+
+SHARED_DIRS_EXPECTED="projects file-history plans paste-cache"
+STORE_MKDIR="sh -c cd /home/agent/.claude && mkdir -p $SHARED_DIRS_EXPECTED"
+
+# The arguments of the last docker invocation, which is the session itself:
+# the launcher execs it. Probes and the store's own container come before.
+session_argv() {
+    awk '/^--- invocation ---$/ { buf = ""; next } { buf = buf $0 "\n" } END { printf "%s", buf }' "$FAKE_DOCKER_ARGV"
+}
+
+@test "a profile session mounts each shared directory out of the default login's volume" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-profile work
+    assert_success
+    local dir
+    for dir in $SHARED_DIRS_EXPECTED; do
+        session_argv | grep -qxF -- "type=volume,src=claude-config-testuser,dst=/home/agent/.claude/$dir,volume-subpath=$dir" \
+            || fail_with "the session does not mount the shared $dir: $(session_argv | tr '\n' ' ')"
+    done
+    [ "$(session_argv | grep -cxF -- '--mount')" -eq 4 ] || fail_with "expected exactly four --mount arguments"
+    assert_session_flag "--mount" "claude-sandbox-testuser"
+    # Its own login is still its own volume...
+    session_argv | grep -qxF -- "claude-profile-work-testuser:/home/agent/.claude" \
+        || fail_with "the profile's own config volume is not mounted"
+    # ...and the default login's volume is never mounted whole: that would put
+    # another account's credentials inside this session.
+    if session_argv | grep -qF -- "claude-config-testuser:"; then
+        fail_with "the default login's whole volume is mounted into a profile session"
+    fi
+}
+
+@test "the default login mounts nothing extra and prepares nothing" {
+    cd "$PROJECT"
+    run bash "$LAUNCH"
+    assert_success
+    argv_lacks "volume-subpath"
+    argv_lacks "--mount"
+    refute_docker_ran 'mkdir -p projects'
+    refute_docker_ran 'docker version'
+}
+
+@test "the shared directories are created first, by the agent user, in a hardened container" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-profile work
+    assert_success
+    # Docker refuses to mount a directory that is not there, and none of them
+    # is until Claude Code has had a reason to make it.
+    assert_docker_ran "docker run --rm --cap-drop=ALL --security-opt=no-new-privileges -v claude-config-testuser:/home/agent/.claude claude-sandbox-testuser $STORE_MKDIR"
+    if grep -F -- 'mkdir -p projects' "$FAKE_DOCKER_LOG" | grep -qF -- '--user'; then
+        fail_with "the store is prepared as another user than the agent"
+    fi
+    local prep session
+    prep=$(grep -nF -- 'mkdir -p projects' "$FAKE_DOCKER_LOG" | head -n 1 | cut -d: -f1)
+    session=$(grep -nF -- 'docker run -it' "$FAKE_DOCKER_LOG" | tail -n 1 | cut -d: -f1)
+    [ "$prep" -lt "$session" ] || fail_with "the store was prepared after the session started"
+}
+
+@test "every profile launch prepares the store, not only the first" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-profile work
+    run bash "$LAUNCH" --sandbox-profile work
+    assert_success
+    [ "$(count_docker_calls 'mkdir -p projects')" -eq 2 ] || fail_with "expected the store to be prepared on each launch"
+}
+
+@test "a default login that was never set up gets its volume created for the store" {
+    cd "$PROJECT"
+    docker volume rm claude-config-testuser >/dev/null
+    : > "$FAKE_DOCKER_LOG"
+    run bash "$LAUNCH" --sandbox-profile work
+    assert_success
+    assert_docker_ran 'docker volume create claude-config-testuser'
+    local made prep
+    made=$(grep -nF -- 'docker volume create claude-config-testuser' "$FAKE_DOCKER_LOG" | head -n 1 | cut -d: -f1)
+    prep=$(grep -nF -- 'mkdir -p projects' "$FAKE_DOCKER_LOG" | head -n 1 | cut -d: -f1)
+    [ "$made" -lt "$prep" ] || fail_with "the store volume was created after it was used"
+}
+
+@test "a docker too old to mount one directory refuses the profile, and leaves nothing behind" {
+    cd "$PROJECT"
+    FAKE_DOCKER_API_VERSION=1.44 run bash "$LAUNCH" --sandbox-profile work
+    assert_failure
+    assert_output_contains 'Docker Engine 26'
+    assert_output_contains '(API 1.45)'
+    assert_output_contains 'this docker speaks API 1.44'
+    assert_output_contains 'the default login works as it is'
+    refute_docker_ran 'volume create'
+    refute_docker_ran 'docker run'
+    # 1.45 is the first that can, and is allowed.
+    FAKE_DOCKER_API_VERSION=1.45 run bash "$LAUNCH" --sandbox-profile work
+    assert_success
+    # A version that cannot be read is not assumed to be new enough.
+    : > "$FAKE_DOCKER_LOG"
+    FAKE_DOCKER_API_VERSION='' run bash "$LAUNCH" --sandbox-profile other
+    assert_failure
+    assert_output_contains 'this docker speaks API unknown'
+    refute_docker_ran 'volume create'
+}
+
+@test "on that docker the default login and a Codex profile still start" {
+    cd "$PROJECT"
+    FAKE_DOCKER_API_VERSION=1.44 run bash "$LAUNCH"
+    assert_success
+    refute_output_contains 'Docker Engine 26'
+    bash "$(installer codex)" >/dev/null 2>&1
+    FAKE_DOCKER_API_VERSION=1.44 FAKE_CODEX_VERSION=1.2.3 run bash "$HOME/.local/bin/codex-sandbox" --sandbox-profile work
+    assert_success
+    refute_output_contains 'Docker Engine 26'
+}
+
+@test "a store that cannot be prepared stops the launch before the profile exists" {
+    cd "$PROJECT"
+    FAKE_DOCKER_STORE_RC=1 run bash "$LAUNCH" --sandbox-profile work
+    assert_failure
+    assert_output_contains 'Permission denied'
+    assert_output_contains 'could not prepare the shared project store in claude-config-testuser'
+    refute_docker_ran 'volume create claude-profile-work-testuser'
+    refute_docker_ran 'docker run -it'
+}
+
+@test "a Codex profile shares nothing: no mount, and no store to prepare" {
+    bash "$(installer codex)" >/dev/null 2>&1
+    cd "$PROJECT"
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_LOG"
+    FAKE_CODEX_VERSION=1.2.3 run bash "$HOME/.local/bin/codex-sandbox" --sandbox-profile work
+    assert_success
+    argv_lacks "--mount"
+    argv_lacks "volume-subpath"
+    refute_docker_ran 'mkdir -p'
+    argv_has "codex-profile-work-testuser:/home/agent/.codex"
+}
+
+@test "the tmux pane mounts the shared directories without preparing them again" {
+    cd "$PROJECT"
+    # The launch that creates the pane prepares the store...
+    run bash "$LAUNCH" --sandbox-profile work --sandbox-tmux-detached
+    assert_success
+    [ "$(count_docker_calls 'mkdir -p projects')" -eq 1 ] || fail_with "the outer launch did not prepare the store once"
+    # ...and the launch inside the pane, which is what SANDBOX_IN_TMUX marks,
+    # only mounts it.
+    : > "$FAKE_DOCKER_LOG"; : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_IN_TMUX=1 SANDBOX_PROFILE=work run bash "$LAUNCH"
+    assert_success
+    refute_docker_ran 'mkdir -p projects'
+    [ "$(session_argv | grep -cxF -- '--mount')" -eq 4 ] || fail_with "the pane's session does not mount the shared directories"
+}
+
+@test "--sandbox-doctor says what the logins share and where it is kept" {
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains "shared by logins    $SHARED_DIRS_EXPECTED"
+    assert_output_contains 'kept in claude-config-testuser, whichever login is used'
+    run bash "$LAUNCH" --sandbox-profile work --sandbox-doctor
+    assert_success
+    assert_output_contains 'kept in claude-config-testuser, whichever login is used'
+    # Doctor reports; it prepares nothing.
+    refute_docker_ran 'mkdir -p projects'
+}
+
+@test "--sandbox-doctor reports a docker that cannot share, without failing over it" {
+    cd "$PROJECT"
+    FAKE_DOCKER_API_VERSION=1.44 run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains 'shared by logins    not possible here: it needs Docker Engine 26 (API 1.45)'
+    assert_output_contains 'this docker speaks API 1.44'
+    assert_output_contains 'the default login is unaffected'
+}
+
+@test "the Codex doctor has nothing shared to report" {
+    bash "$(installer codex)" >/dev/null 2>&1
+    FAKE_CODEX_VERSION=1.2.3 run bash "$HOME/.local/bin/codex-sandbox" --sandbox-doctor
+    assert_success
+    refute_output_contains 'shared by logins'
+}
+
+# --- listing and deleting logins -------------------------------------------
+# A profile is a volume with an account in it. Seeing which is which, and
+# removing one, should not take knowing how the volumes are named.
+
+# stage_login VOLUME TEXT... — what the agent will say about that volume.
+stage_login() {
+    local vol=$1; shift
+    printf '%s\n' "$@" > "$FAKE_DOCKER_STATE/volumes/$vol.login"
+}
+
+@test "--sandbox-list-profiles names every login and says who each is, in the agent's words" {
+    docker volume create claude-profile-work-testuser >/dev/null
+    docker volume create claude-profile-personal-testuser >/dev/null
+    docker volume create claude-profile-a-work-testuser >/dev/null       # another user's
+    stage_login claude-config-testuser 'Login method: Claude Max Account' 'Email: me@home.example'
+    stage_login claude-profile-work-testuser 'Login method: Claude Team Account' 'Organization: Acme' 'Email: me@acme.example'
+    : > "$FAKE_DOCKER_LOG"
+    run bash "$LAUNCH" --sandbox-list-profiles
+    assert_success
+    assert_output_contains 'Claude Code logins for testuser'
+    assert_output_contains '  default        claude-config-testuser'
+    assert_output_contains '                 Email: me@home.example'
+    assert_output_contains '  work           claude-profile-work-testuser'
+    assert_output_contains '                 Organization: Acme'
+    assert_output_contains '                 Email: me@acme.example'
+    assert_output_contains '  personal       claude-profile-personal-testuser'
+    assert_output_contains '                 not logged in'
+    # The agent's own advice to run its login command is not passed on: in
+    # here the way to log in is to start the sandbox under that profile.
+    refute_output_contains 'claude auth login'
+    refute_output_contains 'a-work'
+    # Asked of each login's own volume, hardened, with the binary volume so
+    # the entrypoint has no reason to install anything.
+    assert_docker_ran 'docker run --rm --cap-drop=ALL --security-opt=no-new-privileges -v claude-profile-work-testuser:/home/agent/.claude -v claude-local-testuser:/home/agent/.local claude-sandbox-testuser claude auth status --text'
+    refute_docker_ran 'docker run -it'
+}
+
+@test "--sandbox-list-profiles creates nothing, even started under a profile that does not exist" {
+    : > "$FAKE_DOCKER_LOG"
+    run bash "$LAUNCH" --sandbox-profile ghost --sandbox-list-profiles
+    assert_success
+    refute_output_contains 'ghost'
+    refute_docker_ran 'volume create'
+    refute_docker_ran 'mkdir -p projects'
+}
+
+@test "--sandbox-list-profiles works for Codex, with Codex's own status" {
+    bash "$(installer codex)" >/dev/null 2>&1
+    docker volume create codex-profile-work-testuser >/dev/null
+    stage_login codex-profile-work-testuser 'Logged in using ChatGPT'
+    FAKE_CODEX_VERSION=1.2.3 run bash "$HOME/.local/bin/codex-sandbox" --sandbox-list-profiles
+    assert_success
+    assert_output_contains 'Codex CLI logins for testuser'
+    assert_output_contains '  default        codex-config-testuser'
+    assert_output_contains '  work           codex-profile-work-testuser'
+    assert_output_contains '                 Logged in using ChatGPT'
+    assert_docker_ran 'codex-profile-work-testuser:/home/agent/.codex codex-sandbox-testuser codex login status'
+}
+
+@test "--sandbox-list-profiles without an image says to install, as a launch would" {
+    rm -f "$FAKE_DOCKER_STATE/images/claude-sandbox-testuser.labels"
+    run bash "$LAUNCH" --sandbox-list-profiles
+    assert_failure
+    assert_output_contains 'does not exist'
+}
+
+@test "--sandbox-delete-profile --yes removes that profile's volume and nothing else" {
+    docker volume create claude-profile-work-testuser >/dev/null
+    docker volume create claude-profile-personal-testuser >/dev/null
+    : > "$FAKE_DOCKER_LOG"
+    run bash "$LAUNCH" --sandbox-delete-profile work --yes
+    assert_success
+    assert_output_contains 'deleted profile work'
+    assert_docker_ran 'docker volume rm claude-profile-work-testuser'
+    [ "$(count_docker_calls 'docker volume rm')" -eq 1 ] || fail_with "more than one volume was removed"
+    [ -f "$FAKE_DOCKER_STATE/volumes/claude-profile-personal-testuser.owner" ]
+    # The memory every login shares lives in the default login's volume.
+    [ -f "$FAKE_DOCKER_STATE/volumes/claude-config-testuser.owner" ]
+}
+
+@test "--sandbox-delete-profile will not delete unasked when there is nobody to ask" {
+    docker volume create claude-profile-work-testuser >/dev/null
+    : > "$FAKE_DOCKER_LOG"
+    run bash "$LAUNCH" --sandbox-delete-profile work </dev/null
+    assert_failure
+    assert_output_contains 'this deletes the Claude Code login "work"'
+    assert_output_contains 'Project memory and session history are shared by every login, and are kept.'
+    assert_output_contains 'add --yes'
+    refute_docker_ran 'volume rm'
+}
+
+@test "--sandbox-delete-profile refuses the default login, a bad name and a profile that is not there" {
+    : > "$FAKE_DOCKER_LOG"
+    run bash "$LAUNCH" --sandbox-delete-profile default --yes
+    assert_failure
+    assert_output_contains 'the default login is not a profile'
+    assert_output_contains 'projects file-history plans paste-cache'
+    run bash "$LAUNCH" --sandbox-delete-profile ../claude-config --yes
+    assert_failure
+    assert_output_contains 'is not a profile name'
+    run bash "$LAUNCH" --sandbox-delete-profile nope --yes
+    assert_failure
+    assert_output_contains 'there is no profile called nope'
+    run bash "$LAUNCH" --sandbox-delete-profile
+    assert_failure
+    assert_output_contains '--sandbox-delete-profile needs a name'
+    refute_docker_ran 'volume rm'
+}
+
+@test "--sandbox-delete-profile says why when a session is still using the profile" {
+    docker volume create claude-profile-work-testuser >/dev/null
+    FAKE_DOCKER_VOL_IN_USE=claude-profile-work-testuser run bash "$LAUNCH" --sandbox-delete-profile work --yes
+    assert_failure
+    assert_output_contains 'volume is in use'
+    assert_output_contains 'is a session still running under that profile?'
+    [ -f "$FAKE_DOCKER_STATE/volumes/claude-profile-work-testuser.owner" ]
+}
+
+@test "--sandbox-delete-profile on Codex does not speak of shared memory" {
+    bash "$(installer codex)" >/dev/null 2>&1
+    docker volume create codex-profile-work-testuser >/dev/null
+    FAKE_CODEX_VERSION=1.2.3 run bash "$HOME/.local/bin/codex-sandbox" --sandbox-delete-profile work </dev/null
+    assert_failure
+    assert_output_contains 'this deletes the Codex CLI login "work"'
+    refute_output_contains 'shared by every login'
+    FAKE_CODEX_VERSION=1.2.3 run bash "$HOME/.local/bin/codex-sandbox" --sandbox-delete-profile work --yes
+    assert_success
+    assert_docker_ran 'docker volume rm codex-profile-work-testuser'
+}

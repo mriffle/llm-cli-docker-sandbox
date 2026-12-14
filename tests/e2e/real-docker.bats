@@ -22,7 +22,9 @@ teardown_file() {
     for agent in claude codex; do
         docker image rm -f "$agent-sandbox-$E2E_USER" >/dev/null 2>&1 || true
     done
-    for vol in claude-config claude-local codex-config claude-e2e-fresh claude-e2e-legacy; do
+    for vol in claude-config claude-local codex-config claude-e2e-fresh claude-e2e-legacy \
+        claude-profile-work claude-profile-personal codex-profile-work \
+        claude-e2e-store claude-profile-temp codex-profile-temp; do
         docker volume rm -f "$vol-$E2E_USER" >/dev/null 2>&1 || true
     done
     rm -rf "$E2E_HOME"
@@ -721,6 +723,170 @@ e2e_need_nesting() {
     assert_output_contains "nested containers   ok"
 }
 
+# --sandbox-profile, against real volumes. The launcher is not invoked, for
+# the reason given above the git tests; these are the volume name and the
+# options launcher.bats asserts it passes.
+#
+# The launcher only runs `docker volume create`. Everything else a new login
+# needs — the directory the agent can write, and for Codex the autonomy
+# settings — has to come from the image, and the fake docker cannot say
+# whether it does.
+@test "e2e: a new profile volume is filled from the image and is the agent's to write" {
+    docker volume create "claude-profile-work-$E2E_USER" >/dev/null
+    run docker run --rm --init --cap-drop=ALL --security-opt=no-new-privileges \
+        -v "claude-profile-work-$E2E_USER:/home/agent/.claude" \
+        -v "claude-local-$E2E_USER:/home/agent/.local" \
+        "$CLAUDE_IMAGE" sh -c 'test -O "$HOME/.claude" && echo owned-by-agent && echo work > "$HOME/.claude/marker" && claude --version'
+    assert_success
+    # The agent user has the host UID (checked near the top of this file), so
+    # owned by the agent is owned by whoever launched it.
+    assert_output_contains 'owned-by-agent'
+    assert_output_contains 'Claude Code'
+}
+
+@test "e2e: a profile keeps its state from one container to the next, and to itself" {
+    run docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
+        -v "claude-profile-work-$E2E_USER:/home/agent/.claude" "$CLAUDE_IMAGE" cat /home/agent/.claude/marker
+    assert_success
+    [ "$output" = work ]
+    # Neither another profile nor the default login can see it.
+    docker volume create "claude-profile-personal-$E2E_USER" >/dev/null
+    local vol
+    for vol in "claude-profile-personal-$E2E_USER" "claude-config-$E2E_USER"; do
+        run docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
+            -v "$vol:/home/agent/.claude" "$CLAUDE_IMAGE" test -e /home/agent/.claude/marker
+        [ "$status" -ne 0 ] || fail_with "$vol can see another login's state"
+    done
+}
+
+@test "e2e: a Codex profile nobody seeded still runs with approvals off" {
+    docker volume create "codex-profile-work-$E2E_USER" >/dev/null
+    run docker run --rm --init --cap-drop=ALL --security-opt=no-new-privileges \
+        -v "codex-profile-work-$E2E_USER:/home/agent/.codex" "$CODEX_IMAGE" \
+        sh -c 'test -O "$HOME/.codex" && echo owned-by-agent; test ! -e "$HOME/.codex/config.toml" && echo unseeded; cat /etc/codex/config.toml'
+    assert_success
+    assert_output_contains 'owned-by-agent'
+    assert_output_contains 'unseeded'
+    assert_output_contains 'approval_policy = "never"'
+    assert_output_contains 'sandbox_mode = "danger-full-access"'
+    # The file being there is only the first step: what matters is that Codex
+    # reads it. `codex doctor` reports the policy it would actually run under.
+    # Its exit status is not checked, because it also reports not being
+    # logged in.
+    run docker run --rm --init --cap-drop=ALL --security-opt=no-new-privileges \
+        -v "codex-profile-work-$E2E_USER:/home/agent/.codex" "$CODEX_IMAGE" codex doctor
+    printf '%s\n' "$output" | grep -qiE 'approval[^[:alnum:]]+(policy[^[:alnum:]]+)?never' \
+        || fail_with "codex does not report approvals off on an unseeded volume"
+}
+
+# What every Claude login shares. The fake docker can say that the launcher
+# passes four --mount arguments; only a real daemon can say that they do what
+# they are for. E2E_STORE stands in for a default login's volume that has
+# never been used, which is the case the user asked about and the one Docker
+# makes hardest: it will not mount a directory that is not there.
+store_mounts() {
+    local dir
+    for dir in projects file-history plans paste-cache; do
+        printf -- '--mount\ntype=volume,src=%s,dst=/home/agent/.claude/%s,volume-subpath=%s\n' "$1" "$dir" "$dir"
+    done
+}
+
+@test "e2e: docker will not mount a shared directory that does not exist yet" {
+    docker volume create "claude-e2e-store-$E2E_USER" >/dev/null
+    # Not under `run`: docker's exit status here is 127, which bats takes for
+    # a command it could not find and warns about.
+    if docker run --rm -v "claude-profile-work-$E2E_USER:/home/agent/.claude" \
+        --mount "type=volume,src=claude-e2e-store-$E2E_USER,dst=/home/agent/.claude/projects,volume-subpath=projects" \
+        "$CLAUDE_IMAGE" true >/dev/null 2>&1; then
+        fail_with "docker mounted a subpath that does not exist; the launcher's preparation would be unnecessary"
+    fi
+}
+
+@test "e2e: the launcher's own command creates the shared directories, as the agent" {
+    # Verbatim what launcher.bats asserts the launcher runs.
+    run docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
+        -v "claude-e2e-store-$E2E_USER:/home/agent/.claude" "$CLAUDE_IMAGE" \
+        sh -c "cd /home/agent/.claude && mkdir -p projects file-history plans paste-cache"
+    assert_success
+    run docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
+        -v "claude-e2e-store-$E2E_USER:/home/agent/.claude" "$CLAUDE_IMAGE" \
+        sh -c 'cd ~/.claude && for d in projects file-history plans paste-cache; do test -d "$d" && test -O "$d" || exit 1; done; echo all-owned'
+    assert_success
+    assert_output_contains 'all-owned'
+}
+
+@test "e2e: what one login records per project, every login sees and can add to" {
+    local store="claude-e2e-store-$E2E_USER" mounts=() line
+    while IFS= read -r line; do mounts+=("$line"); done < <(store_mounts "$store")
+    # Under a profile, in a project the default login has never opened.
+    run docker run --rm --init --cap-drop=ALL --security-opt=no-new-privileges \
+        -v "claude-profile-work-$E2E_USER:/home/agent/.claude" "${mounts[@]}" "$CLAUDE_IMAGE" sh -c '
+            cd ~/.claude && mkdir -p projects/-srv-repo/memory file-history/sess1 &&
+            echo "- learned under work" > projects/-srv-repo/memory/MEMORY.md &&
+            echo checkpoint > file-history/sess1/a && echo plan > plans/p.md && echo pasted > paste-cache/c.txt'
+    assert_success
+    # The default login, whose volume this is, sees all of it and adds to it.
+    run docker run --rm --init --cap-drop=ALL --security-opt=no-new-privileges \
+        -v "$store:/home/agent/.claude" "$CLAUDE_IMAGE" sh -c '
+            cd ~/.claude && cat projects/-srv-repo/memory/MEMORY.md file-history/sess1/a plans/p.md paste-cache/c.txt &&
+            echo "- learned under default" >> projects/-srv-repo/memory/MEMORY.md'
+    assert_success
+    assert_output_contains '- learned under work'
+    assert_output_contains 'checkpoint'
+    assert_output_contains 'plan'
+    assert_output_contains 'pasted'
+    # And a second profile sees both.
+    run docker run --rm --init --cap-drop=ALL --security-opt=no-new-privileges \
+        -v "claude-profile-personal-$E2E_USER:/home/agent/.claude" "${mounts[@]}" "$CLAUDE_IMAGE" \
+        cat /home/agent/.claude/projects/-srv-repo/memory/MEMORY.md
+    assert_success
+    assert_output_contains '- learned under work'
+    assert_output_contains '- learned under default'
+}
+
+@test "e2e: a profile's session gets the shared directories and nothing else of the default login" {
+    local store="claude-e2e-store-$E2E_USER" mounts=() line
+    while IFS= read -r line; do mounts+=("$line"); done < <(store_mounts "$store")
+    # Stands in for the default login's credentials and account file.
+    docker run --rm -v "$store:/home/agent/.claude" "$CLAUDE_IMAGE" \
+        sh -c 'echo token > ~/.claude/.credentials.json; echo account > ~/.claude/.claude.json'
+    run docker run --rm --init --cap-drop=ALL --security-opt=no-new-privileges \
+        -v "claude-profile-work-$E2E_USER:/home/agent/.claude" "${mounts[@]}" "$CLAUDE_IMAGE" sh -c '
+            test ! -e ~/.claude/.credentials.json || { echo "credentials visible"; exit 1; }
+            ! grep -q "^account$" ~/.claude/.claude.json 2>/dev/null || { echo "account file visible"; exit 1; }
+            echo isolated'
+    assert_success
+    assert_output_contains 'isolated'
+    # The profile's own copy of what it now shares was never written to.
+    run docker run --rm -v "claude-profile-work-$E2E_USER:/p" "$CLAUDE_IMAGE" sh -c 'ls -A /p/projects | wc -l'
+    [ "$(printf '%s' "$output" | tr -d ' ')" = 0 ] || fail_with "project state was written into the profile's own volume"
+}
+
+@test "e2e: --sandbox-list-profiles asks each real login, and --sandbox-delete-profile removes one" {
+    docker volume create "claude-profile-temp-$E2E_USER" >/dev/null
+    run bash "$HOME/.local/bin/claude-sandbox" --sandbox-list-profiles
+    assert_success
+    assert_output_contains "default        claude-config-$E2E_USER"
+    assert_output_contains "work           claude-profile-work-$E2E_USER"
+    assert_output_contains "temp           claude-profile-temp-$E2E_USER"
+    # Nobody has logged in to any of them, and the real claude says so.
+    assert_output_contains 'not logged in'
+    run bash "$HOME/.local/bin/claude-sandbox" --sandbox-delete-profile temp --yes
+    assert_success
+    run docker volume inspect "claude-profile-temp-$E2E_USER"
+    [ "$status" -ne 0 ] || fail_with "the profile's volume is still there"
+    docker volume inspect "claude-profile-work-$E2E_USER" >/dev/null
+    docker volume inspect "claude-config-$E2E_USER" >/dev/null
+}
+
+@test "e2e: the Codex launcher lists its logins with the real codex" {
+    run bash "$HOME/.local/bin/codex-sandbox" --sandbox-list-profiles
+    assert_success
+    assert_output_contains "default        codex-config-$E2E_USER"
+    assert_output_contains "work           codex-profile-work-$E2E_USER"
+    assert_output_contains 'not logged in'
+}
+
 @test "e2e: uninstall removes the image but keeps the login volumes" {
     run bash "$REPO_ROOT/install/codex.sh" --uninstall
     assert_success
@@ -735,4 +901,12 @@ e2e_need_nesting() {
     assert_success
     run docker volume inspect "claude-config-$E2E_USER"
     [ "$status" -ne 0 ]
+    # The login profiles created above go with it, and only Claude's: this
+    # was the Claude installer.
+    run docker volume inspect "claude-profile-work-$E2E_USER"
+    [ "$status" -ne 0 ] || fail_with "--purge left a Claude login profile behind"
+    run docker volume inspect "claude-profile-personal-$E2E_USER"
+    [ "$status" -ne 0 ] || fail_with "--purge left a Claude login profile behind"
+    docker volume inspect "codex-profile-work-$E2E_USER" >/dev/null \
+        || fail_with "the Claude installer's --purge deleted a Codex login profile"
 }
