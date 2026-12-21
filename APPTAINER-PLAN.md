@@ -15,6 +15,10 @@
 > ordering). The owner settled the three open design questions the same day
 > (§2.1). Nothing has been implemented. Every measurement is still from one
 > WSL2 machine; §8 lists what that leaves open.
+>
+> **v1.8.1 (2026-12-20)** fixed the tmux environment bug this plan had put in
+> M0, on its own, because it turned out to hand sessions privileges nobody
+> asked for. M0 no longer includes it; §5.5 says what is left to do there.
 
 ---
 
@@ -480,10 +484,22 @@ existing tests.
 - `--sandbox-apptainer` under Apptainer is offered (D7); the run path is in
   §5.6. `--sandbox-docker` together with it is refused, as the first alone is.
 - **tmux:**
-  - Re-emit the *resolved* runtime, plus any SIF or state-dir override, with
-    `%q` in the command prefix (~:603). A tmux server that already exists
-    doesn't pass the client environment to the new pane. That is an existing
-    bug for `SANDBOX_WORKDIR` and `SANDBOX_NO_GIT` too; fix it at the same time.
+  - A pane inherits the tmux server's environment, not the launching
+    shell's, so a setting left to inheritance is lost, or picked up from an
+    earlier launch. That was an existing bug and was fixed in v1.8.1: the
+    launcher now writes every setting into the pane's command line from one
+    list, `TMUX_FORWARD`, an unset one as an empty value (`tmux_env_prefix`).
+  - What is left for this work: **add `SANDBOX_RUNTIME` to `TMUX_FORWARD`**,
+    and with it every other setting the Apptainer path introduces
+    (`SANDBOX_SESSION_DIR`, any SIF override). `--sandbox-runtime` sets
+    `SANDBOX_RUNTIME` in the prefix loop, as the boolean flags set theirs, so
+    the flag and the variable travel the same way. `tests/unit/launcher-env.bats`
+    fails on a `SANDBOX_*` name the launcher reads that is not on the list,
+    so a forgotten one does not get as far as a release.
+  - The empty value matters for D6: a server started under
+    `SANDBOX_RUNTIME=apptainer` must not turn a later launch that named no
+    runtime into an Apptainer one. It has to fall to Docker, and fail if
+    Docker is not there.
   - Warn when attaching to a session that was started under the other runtime.
 - **PowerShell** (`src/ps/assets/launcher-common.ps1`, mirroring the
   `--sandbox-docker` refusal at ~:572):
@@ -811,7 +827,8 @@ to be the longest milestone by a wide margin.
   - §5.1: `/opt` layout, root-only `RUN`s, `NPM_CONFIG_PREFIX`, reserved paths,
     MANUAL sync.
   - §5.4: neutral env and bind model.
-  - Fix the tmux env re-emission bug.
+
+  The tmux environment bug that was listed here was fixed in v1.8.1.
 
   This rebuilds every user's image; say so in the release notes.
   Files:
@@ -934,8 +951,14 @@ Open, and not reachable from this machine:
     argv must carry the resolver binds. The token must be absent from argv
     and present in the environment.
   - A project path with a comma or a colon is mounted, not refused.
-    `--sandbox-docker` is refused, the runtime is re-emitted into tmux,
-    doctor reports correctly, and the proxy and session are cleaned up.
+    `--sandbox-docker` is refused, doctor reports correctly, and the proxy
+    and session are cleaned up.
+  - The runtime reaches a tmux pane, in both directions. Use the fake tmux's
+    `FAKE_TMUX_SERVER_ENV` (v1.8.1), which runs the pane's command in the
+    environment a real pane would have, and assert on what ran: a server
+    started under `SANDBOX_RUNTIME=apptainer` followed by a plain launch must
+    run `docker`, and `--sandbox-runtime=apptainer` under a clean server must
+    run `apptainer`. The fake has to drop and forward the new names too.
   - With no runtime named and Docker unusable, the launch fails even when an
     Apptainer image exists, and the error names `--sandbox-runtime=apptainer`
     and `SANDBOX_RUNTIME` (D6). `common_setup` unsets `SANDBOX_RUNTIME`, as it
@@ -1030,6 +1053,8 @@ Open, and not reachable from this machine:
 - `APPTAINER_BIND` is set inside the session and read by any Apptainer
   started there.
 - `--nv` on WSL2 binds neither `/dev/dxg` nor `/usr/lib/wsl`.
+- A tmux pane gets the tmux server's environment. Every new setting goes on
+  `TMUX_FORWARD` or it is lost in a pane, or inherited from an old one.
 - An exit status of 0 from a version unpacked out of a `.deb` proves less
   than it looks: 1.1 and 1.2 need the host's libfuse2 to mount a SIF, 1.6
   needs libtalloc to pack one.
