@@ -1025,6 +1025,41 @@ tmux_session_for_pwd() {
     printf '%s' "$session"
 }
 
+# Every setting the session's own launch reads from its environment, whether a
+# flag set it in this shell or the user exported it. CODEX_SANDBOX_SRC is the
+# Codex launcher's own. The last three are docker's: they decide which daemon
+# the session runs on, and the image was just checked against the one this
+# shell sees.
+#
+# Add a name here when the launcher starts reading one. tests/unit/launcher-env.bats
+# fails on a SANDBOX_* read that is neither listed here nor excused there.
+TMUX_FORWARD=(
+    SANDBOX_GIT SANDBOX_NO_GIT SANDBOX_DOCKER
+    SANDBOX_APPTAINER SANDBOX_APPARMOR_PROFILE
+    SANDBOX_GPU SANDBOX_NO_GPU
+    SANDBOX_PROFILE SANDBOX_WORKDIR
+    SANDBOX_STATE_DIR SANDBOX_NO_UPDATE_CHECK CODEX_SANDBOX_SRC
+    DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG
+)
+
+# The settings above as assignments for the pane's command line, each one
+# written out, and an unset one as an empty value.
+#
+# A tmux pane does not inherit the shell that asked for it. It inherits the
+# tmux *server*, which keeps the environment of whichever shell started it,
+# perhaps hours ago and in another project. Left to that, a setting given here
+# never reached the session (SANDBOX_NO_GIT=1 still handed over the git
+# identity), and, worse, a setting from the launch that started the server
+# stuck to every session after it: one SANDBOX_DOCKER=1 gave the docker socket
+# to sessions that had not asked. So nothing is left to inheritance. Empty
+# reads as unset everywhere, in the launcher and in docker's own three.
+tmux_env_prefix() {
+    local name
+    for name in "${TMUX_FORWARD[@]}"; do
+        printf ' %s=%q' "$name" "${!name:-}"
+    done
+}
+
 tmux_launch() {
     local mode=$1; shift
     have tmux || ldie "tmux is not installed (try: sudo apt-get install tmux, or brew install tmux)"
@@ -1038,7 +1073,7 @@ tmux_launch() {
         return $?
     fi
 
-    local session self cmd gpu_env nest_env profile_env
+    local session self cmd
     session=$(tmux_session_for_pwd)
 
     if tmux has-session -t "=$session" 2>/dev/null; then
@@ -1056,30 +1091,10 @@ tmux_launch() {
     # the --sandbox-ro=PATH and --sandbox-rw=PATH flags, which were consumed before the dispatch and
     # are re-emitted here so the session's own launch sees them again.
     cmd=$(printf '%q ' "$self" ${HOST_MOUNT_FLAGS[@]+"${HOST_MOUNT_FLAGS[@]}"} "$@")
-    # --sandbox-git, --sandbox-docker and --sandbox-apptainer were consumed too;
-    # being booleans, they travel as environment instead. The GPU pair is spelled out in full,
-    # the other one emptied: a tmux server started earlier keeps the
-    # environment it started with, and would otherwise hand a pane the
-    # SANDBOX_NO_GPU=1 that --sandbox-gpu just overrode here.
-    gpu_env=''
-    if [ -n "${SANDBOX_GPU:-}" ]; then gpu_env='SANDBOX_GPU=1 SANDBOX_NO_GPU= '
-    elif [ -n "${SANDBOX_NO_GPU:-}" ]; then gpu_env='SANDBOX_NO_GPU=1 SANDBOX_GPU= '
-    fi
-    # The profile name goes along with its flag: a tmux server started earlier
-    # does not have this shell's environment.
-    nest_env=''
-    if [ -n "${SANDBOX_APPTAINER:-}" ]; then
-        nest_env='SANDBOX_APPTAINER=1 '
-        if [ -n "${SANDBOX_APPARMOR_PROFILE:-}" ]; then
-            nest_env="${nest_env}SANDBOX_APPARMOR_PROFILE=$(printf '%q' "$SANDBOX_APPARMOR_PROFILE") "
-        fi
-    fi
-    # The profile always travels, and as an empty value when there is none: a
-    # tmux server started earlier would otherwise hand the pane whatever
-    # SANDBOX_PROFILE it was started with, and the session would log in as
-    # somebody else.
-    profile_env="SANDBOX_PROFILE=$(printf '%q' "${SANDBOX_PROFILE:-}") "
-    cmd="SANDBOX_IN_TMUX=1 ${SANDBOX_GIT:+SANDBOX_GIT=1 }${SANDBOX_DOCKER:+SANDBOX_DOCKER=1 }$gpu_env$nest_env$profile_env$cmd; ec=\$?; if [ \$ec -ne 0 ]; then printf 'exited with status %s — press Enter to close\\n' \"\$ec\"; read -r _; fi"
+    # --sandbox-git, --sandbox-docker and the other switches were consumed too.
+    # They travel as environment, with everything else the session's launch
+    # reads: see tmux_env_prefix for why none of it may be left to tmux.
+    cmd="SANDBOX_IN_TMUX=1$(tmux_env_prefix) $cmd; ec=\$?; if [ \$ec -ne 0 ]; then printf 'exited with status %s — press Enter to close\\n' \"\$ec\"; read -r _; fi"
 
     tmux new-session -d -s "$session" -c "$PWD" "$cmd" \
         || ldie "could not create the tmux session $session"

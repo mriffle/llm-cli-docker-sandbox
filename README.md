@@ -83,6 +83,8 @@ claude-sandbox --sandbox-tmux --dangerously-skip-permissions
 
 This starts (or re-attaches to) a tmux session named for the current project and drops you straight into it. Detach with `Ctrl-b d`; re-attach later — including from a phone SSH client — with the same command, or `tmux attach -t claude-<project>`. Quitting the agent normally (`/exit`, `Ctrl-d`) ends the session; if the agent exits with an error the pane waits for Enter so the output isn't lost. `--sandbox-tmux-detached` starts it in the background without attaching. Two different directories that share a basename get separate sessions rather than one hijacking the other's, and running it from inside tmux runs directly instead of nesting.
 
+The session is set up by this command, flags and `SANDBOX_*` variables alike, and by nothing else. tmux itself would give the session whatever environment its server was started with, perhaps by an earlier launch in another project; the launcher overrides that, so `--sandbox-docker` or `SANDBOX_GIT=1` on one launch never carries over to the next. Re-attaching to a session that is already running changes nothing about it.
+
 Everything else you pass is handed to the agent untouched. The launcher recognises a few flags of its own, **only in first position**:
 
 | Flag | What it does |

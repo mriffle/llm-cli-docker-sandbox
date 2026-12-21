@@ -4,6 +4,12 @@
 # already attached" branches.
 #   FAKE_TMUX_STATE  directory holding one file per session
 #   FAKE_TMUX_LOG    file that every invocation is appended to
+#   FAKE_TMUX_SERVER_ENV
+#                    when set (empty counts), new-session also RUNS the pane's
+#                    command, in the environment a real pane would have: the
+#                    tmux server's, not the caller's. The value is that
+#                    environment's own settings, as space-separated NAME=VALUE.
+#                    Whatever the pane prints lands in $FAKE_TMUX_STATE/pane.out.
 set -u
 S="${FAKE_TMUX_STATE:?FAKE_TMUX_STATE must be set}"
 mkdir -p "$S/sessions"
@@ -27,12 +33,29 @@ show-environment)
     [ -n "$val" ] || exit 1
     printf '%s=%s\n' "$key" "$val" ;;
 new-session)
-    name=''
+    name=''; dir=''; pane=''
     while [ $# -gt 0 ]; do
-        case "$1" in -s) shift; name=${1:-} ;; -c) shift ;; -d) ;; esac
+        case "$1" in -s) shift; name=${1:-} ;; -c) shift; dir=${1:-} ;; -d) ;; *) pane=$1 ;; esac
         shift
     done
-    : > "$S/sessions/$name" ;;
+    : > "$S/sessions/$name"
+    # A real pane starts from the server's environment. The caller's settings
+    # are not in it, however they were set; what the server was started with
+    # is, however long ago. Both halves matter: a launcher that leaves a
+    # setting to inheritance loses the first and is handed the second. The
+    # test seams stay, or the pane would stop seeing the fake world.
+    if [ -n "${FAKE_TMUX_SERVER_ENV+x}" ] && [ -n "$pane" ]; then
+        (
+            for v in $(compgen -e); do
+                case "$v" in
+                    SANDBOX_FAKE_*|SANDBOX_OS_RELEASE|SANDBOX_PROC_VERSION) ;;
+                    SANDBOX_*|CODEX_SANDBOX_*|DOCKER_HOST|DOCKER_CONTEXT|DOCKER_CONFIG) unset "$v" ;;
+                esac
+            done
+            for v in $FAKE_TMUX_SERVER_ENV; do export "${v?}"; done
+            cd "${dir:-.}" && exec "${SHELL:-/bin/sh}" -c "$pane"
+        ) </dev/null >> "$S/pane.out" 2>&1
+    fi ;;
 set-environment)
     name=''; val=''
     while [ $# -gt 0 ]; do

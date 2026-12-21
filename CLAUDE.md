@@ -294,6 +294,27 @@ runs under `pwsh` on the Linux runner.
   `auth.json` would read a private format that changes; and for Claude the
   binary volume has to be mounted too, or the entrypoint installs Claude Code
   before answering.
+- **A tmux pane inherits the tmux server, not the shell that asked for it.**
+  The server keeps the environment of whichever shell started it, so the
+  launcher re-run inside a pane read its settings from some earlier launch.
+  That failed in two directions, and until v1.8.1 only the profile was handled
+  in both. A setting given at launch was lost (`SANDBOX_NO_GIT=1` still handed
+  over the git identity, `SANDBOX_WORKDIR` was ignored). Worse, a setting in
+  the environment of the launch that *started* the server stuck to every later
+  session: one `SANDBOX_DOCKER=1` gave the docker socket, and one
+  `SANDBOX_GIT=1` a push token, to sessions in other projects that asked for
+  neither. Only the variable form sticks; a flag sets a shell variable the
+  launcher never exports. `tmux_env_prefix` now writes every setting into the
+  pane's command line, the unset ones as empty values, from one list
+  (`TMUX_FORWARD`), which includes docker's own `DOCKER_HOST`,
+  `DOCKER_CONTEXT` and `DOCKER_CONFIG`: the image was checked against the
+  daemon the launching shell sees. `tests/unit/launcher-env.bats` fails when
+  a launcher reads a `SANDBOX_*` name that is neither on the list nor excused
+  there, so **add a new setting to the list in the same commit.** The suite
+  missed all of this because the fake `tmux` only recorded the command. It
+  now runs it, when `FAKE_TMUX_SERVER_ENV` is set, in the environment a real
+  pane would have: the caller's settings removed, the server's applied. Assert
+  on what the session was given, not on the text of the command.
 - **In pwsh, `"$_"` of a native stderr line is not its text.** An empty stderr
   line comes through `2>&1` as an ErrorRecord that stringifies to
   `System.Management.Automation.RemoteException`. Docker prints one just before

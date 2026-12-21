@@ -386,6 +386,134 @@ refute_tmux_log() {
     assert_docker_ran 'docker run'
 }
 
+# --- what a tmux pane inherits ------------------------------------------------
+# A pane does not get the environment of the shell that asked for it. It gets
+# the tmux server's, which is whatever shell started the server, possibly long
+# ago and in another project. These run the pane's command the way a real
+# server would (FAKE_TMUX_SERVER_ENV, see the fake tmux), in both directions: a
+# setting the server was started with must not reach a session that did not
+# ask, and a setting given at this launch must not be lost on the way in.
+
+# pane_launch SERVER_ENV [launcher args...] — one fresh tmux launch from
+# $PROJECT, in a pane whose server was started with SERVER_ENV.
+pane_launch() {
+    local server_env=$1; shift
+    rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"
+    : > "$FAKE_TMUX_LOG"; : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_ENV"
+    cd "$PROJECT"
+    FAKE_TMUX_SERVER_ENV="$server_env" run bash "$LAUNCH" "$@" --sandbox-tmux-detached
+    assert_success
+}
+pane_out() { cat "$FAKE_TMUX_STATE/pane.out" 2>/dev/null; }
+container_env_lacks() {
+    if grep -q -- "^$1=" "$FAKE_DOCKER_ENV"; then
+        printf -- '--- container env ---\n%s\n' "$(cat "$FAKE_DOCKER_ENV")" >&2
+        fail_with "expected the container NOT to receive: $1"
+    fi
+}
+
+@test "tmux: the pane runs the session, so these tests see what it was given" {
+    pane_launch ''
+    assert_session_flag "--cap-drop=ALL" "claude-sandbox-testuser"
+}
+
+@test "tmux: a server started under SANDBOX_DOCKER=1 does not hand later sessions the docker socket" {
+    pane_launch 'SANDBOX_DOCKER=1'
+    refute_session_flag "$FAKE_SOCK:/var/run/docker.sock" "claude-sandbox-testuser"
+    refute_session_flag "--group-add" "claude-sandbox-testuser"
+    case "$(pane_out)" in *"docker socket"*) fail_with "the pane announced docker mode: $(pane_out)" ;; esac
+    # Asked for at this launch, it does arrive.
+    pane_launch '' --sandbox-docker
+    assert_session_flag "$FAKE_SOCK:/var/run/docker.sock" "claude-sandbox-testuser"
+}
+
+@test "tmux: a server started under SANDBOX_GIT=1 does not hand later sessions a credential" {
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git
+    export FAKE_GIT_CRED_USER=ada FAKE_GIT_CRED_PASS=s3cret
+    pane_launch 'SANDBOX_GIT=1'
+    container_env_lacks SANDBOX_GIT_TOKEN
+    container_env_lacks SANDBOX_GIT_USER
+    pane_launch '' --sandbox-git
+    container_env_has "SANDBOX_GIT_TOKEN=s3cret"
+}
+
+@test "tmux: a server started under SANDBOX_APPTAINER=1 does not loosen later sessions" {
+    pane_launch 'SANDBOX_APPTAINER=1'
+    refute_session_flag "--device=/dev/fuse" "claude-sandbox-testuser"
+    argv_lacks "seccomp="
+    argv_lacks "systempaths="
+    pane_launch '' --sandbox-apptainer
+    assert_session_flag "--device=/dev/fuse" "claude-sandbox-testuser"
+}
+
+@test "tmux: SANDBOX_NO_GIT=1 at launch withholds the git identity inside the pane too" {
+    export FAKE_GIT_NAME='Ada Lovelace' FAKE_GIT_EMAIL=ada@example.com
+    # Without it the identity goes in, so its absence below means something.
+    pane_launch ''
+    argv_has "GIT_CONFIG_VALUE_0=Ada Lovelace"
+    rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"; : > "$FAKE_DOCKER_ARGV"
+    cd "$PROJECT"
+    SANDBOX_NO_GIT=1 FAKE_TMUX_SERVER_ENV='' run bash "$LAUNCH" --sandbox-tmux-detached
+    assert_success
+    assert_session_flag "--cap-drop=ALL" "claude-sandbox-testuser"
+    argv_lacks "Ada Lovelace"
+    argv_lacks "ada@example.com"
+    # And the other way round: the server's own SANDBOX_NO_GIT is not this
+    # launch's, which asked for nothing of the kind.
+    pane_launch 'SANDBOX_NO_GIT=1'
+    argv_has "GIT_CONFIG_VALUE_0=Ada Lovelace"
+}
+
+@test "tmux: SANDBOX_WORKDIR is this launch's, in both directions" {
+    rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"; : > "$FAKE_DOCKER_ARGV"
+    cd "$PROJECT"
+    SANDBOX_WORKDIR=/workspace FAKE_TMUX_SERVER_ENV='' run bash "$LAUNCH" --sandbox-tmux-detached
+    assert_success
+    assert_session_flag "/workspace" "claude-sandbox-testuser"
+    # A server started with it must not send every later project to
+    # /workspace: that is one shared project identity for all of them.
+    pane_launch 'SANDBOX_WORKDIR=/workspace'
+    refute_session_flag "/workspace" "claude-sandbox-testuser"
+    assert_session_flag "$(phys "$PROJECT")" "claude-sandbox-testuser"
+}
+
+@test "tmux: the GPU pair is this launch's, in both directions" {
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_DOCKER_GPUS="NVIDIA A100"
+    # The server said no GPU; this launch said nothing, so the default applies.
+    pane_launch 'SANDBOX_NO_GPU=1'
+    assert_session_flag "--gpus" "claude-sandbox-testuser"
+    # The server said GPU; this launch said no.
+    pane_launch 'SANDBOX_GPU=1' --sandbox-no-gpu
+    refute_session_flag "--gpus" "claude-sandbox-testuser"
+}
+
+@test "tmux: a server started under another profile does not log later sessions in as it" {
+    pane_launch 'SANDBOX_PROFILE=work'
+    argv_lacks "claude-profile-work"
+    assert_session_flag "claude-config-testuser:/home/agent/.claude" "claude-sandbox-testuser"
+}
+
+@test "tmux: the docker daemon is the one this shell would use" {
+    cd "$PROJECT"
+    DOCKER_HOST=tcp://gpu-box:2376 DOCKER_CONTEXT=lab run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    tmux_log_has "DOCKER_HOST=tcp://gpu-box:2376 DOCKER_CONTEXT=lab DOCKER_CONFIG='' "
+    # Unset here, they are emptied in the pane, whatever the server has.
+    : > "$FAKE_TMUX_LOG"; rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"
+    run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    tmux_log_has "DOCKER_HOST='' DOCKER_CONTEXT='' DOCKER_CONFIG='' "
+}
+
+@test "tmux: a value with spaces and quotes survives into the pane" {
+    rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"; : > "$FAKE_DOCKER_ARGV"
+    mkdir -p "$TESTDIR/odd dir"
+    cd "$PROJECT"
+    SANDBOX_WORKDIR="/work space/it's" FAKE_TMUX_SERVER_ENV='' run bash "$LAUNCH" --sandbox-tmux-detached
+    assert_success
+    assert_session_flag "/work space/it's" "claude-sandbox-testuser"
+}
+
 @test "--sandbox-tmux without tmux installed says how to install it" {
     cd "$PROJECT"
     PATH="$(path_without tmux)" run bash "$LAUNCH" --sandbox-tmux
@@ -1148,11 +1276,11 @@ gpu_probes() { count_docker_calls "nvidia-smi -L"; }
     cd "$PROJECT"
     run bash "$LAUNCH" --sandbox-gpu --sandbox-tmux
     assert_success
-    tmux_log_has "SANDBOX_GPU=1 SANDBOX_NO_GPU= "
+    tmux_log_has "SANDBOX_GPU=1 SANDBOX_NO_GPU='' "
     : > "$FAKE_TMUX_LOG"; rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"
     run bash "$LAUNCH" --sandbox-no-gpu --sandbox-tmux
     assert_success
-    tmux_log_has "SANDBOX_NO_GPU=1 SANDBOX_GPU= "
+    tmux_log_has "SANDBOX_GPU='' SANDBOX_NO_GPU=1 "
 }
 
 @test "the codex session gets the GPU too" {
@@ -1434,17 +1562,17 @@ seccomp_file() { printf '%s/agent-sandbox/seccomp-nested-%s.json' "$XDG_CACHE_HO
     cd "$PROJECT"
     run bash "$LAUNCH" --sandbox-apptainer --sandbox-tmux
     assert_success
-    tmux_log_has "SANDBOX_APPTAINER=1 "
-    refute_tmux_log "SANDBOX_APPARMOR_PROFILE"
+    tmux_log_has "SANDBOX_APPTAINER=1 SANDBOX_APPARMOR_PROFILE='' "
     : > "$FAKE_TMUX_LOG"; rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"
     SANDBOX_APPARMOR_PROFILE=site-userns run bash "$LAUNCH" --sandbox-apptainer --sandbox-tmux
     assert_success
     tmux_log_has "SANDBOX_APPTAINER=1 SANDBOX_APPARMOR_PROFILE=site-userns "
-    # Without the flag there is nothing to carry.
+    # Without the flag it still travels, as an empty value: a tmux server
+    # started under SANDBOX_APPTAINER=1 would otherwise nest every session.
     : > "$FAKE_TMUX_LOG"; rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"
     run bash "$LAUNCH" --sandbox-tmux
     assert_success
-    refute_tmux_log "SANDBOX_APPTAINER"
+    tmux_log_has "SANDBOX_APPTAINER='' "
 }
 
 @test "the codex session can run Apptainer too" {
