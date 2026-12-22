@@ -168,3 +168,107 @@ rw" ] || fail_with "got: $(lines "${HOST_BINDS[@]}")"
         [ -z "$(workdir_refusal)" ] || fail_with "SANDBOX_WORKDIR=$v should be accepted"
     done
 }
+
+# --- Apptainer's rendering of the same lists ---------------------------------
+# src/assets/launcher-apptainer.sh, sourced beside the fragment above. The
+# values that matter are the ones Apptainer's own options split on: a comma,
+# a colon and a quote in a path, and anything at all in a variable's value.
+
+apptainer_fragment() {
+    # shellcheck disable=SC1091
+    source "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+}
+
+@test "apptainer lists: a bind is one --mount argument, each field quoted, read-only marked" {
+    apptainer_fragment
+    [ "$(apptainer_mount_arg /data /data rw)" = 'type=bind,"source=/data","destination=/data"' ]
+    [ "$(apptainer_mount_arg /data /mnt/data ro)" = 'type=bind,"source=/data","destination=/mnt/data",ro' ]
+}
+
+@test "apptainer lists: a comma, a colon and a space pass through, and a quote is doubled" {
+    apptainer_fragment
+    [ "$(apptainer_mount_arg '/a,b:c d' '/a,b:c d' ro)" = 'type=bind,"source=/a,b:c d","destination=/a,b:c d",ro' ]
+    # As in a line of CSV, which is what Apptainer reads the value as.
+    [ "$(apptainer_mount_arg '/say "hi"' '/x' rw)" = 'type=bind,"source=/say ""hi""","destination=/x"' ] \
+        || fail_with "got: $(apptainer_mount_arg '/say "hi"' '/x' rw)"
+    [ "$(apptainer_mount_arg '/a' '/q"' rw)" = 'type=bind,"source=/a","destination=/q"""' ]
+}
+
+@test "apptainer lists: binds come out shallowest destination first, and equals keep their order" {
+    apptainer_fragment
+    APT_BINDS=()
+    apptainer_bind /p/proj /p/proj rw
+    apptainer_bind /s/login /home/agent/.claude rw
+    apptainer_bind /s/shared /home/agent/.claude/projects rw
+    apptainer_bind /s/sock /egress ro
+    apptainer_bind /p /p ro
+    apptainer_bind /s/local /home/agent/.local rw
+    apptainer_mount_args
+    [ "$(lines "${APT_MOUNT_ARGS[@]}" | sed -n 's/.*"destination=\(.*\)".*/\1/p' | tr '\n' ' ')" \
+        = '/egress /p /p/proj /home/agent/.claude /home/agent/.local /home/agent/.claude/projects ' ] \
+        || fail_with "got: $(lines "${APT_MOUNT_ARGS[@]}")"
+    # Every other argument is the option itself.
+    [ "${APT_MOUNT_ARGS[0]}" = --mount ] && [ "${APT_MOUNT_ARGS[2]}" = --mount ]
+    [ "${#APT_MOUNT_ARGS[@]}" -eq 12 ]
+}
+
+@test "apptainer lists: with no binds there are no arguments, and set -u survives" {
+    run bash -uc 'AGENT=claude; source "$1"; source "$2"; APT_BINDS=(); apptainer_mount_args; echo "${#APT_MOUNT_ARGS[@]}"' _ \
+        "$REPO_ROOT/src/assets/launcher-common.sh" "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+    assert_success
+    [ "$output" = 0 ] || fail_with "expected no arguments, got: $output"
+}
+
+@test "apptainer lists: the session's variables are exported one each, whatever is in the value, and the caller's are not" {
+    apptainer_fragment
+    export CALLERS_OWN=secret APPTAINERENV_EVIL=1 APPTAINER_BIND=/etc
+    session_env_reset
+    session_env_add PLAIN one
+    # shellcheck disable=SC2016  # the literal text is the point
+    session_env_add AWKWARD 'a$HOME`id`"q"'"'"'s'"'"',c:d \e'
+    session_secret_add SANDBOX_GIT_TOKEN 'tok,en'
+    local out
+    out=$( apptainer_env_scrub; apptainer_env_export; env )
+    printf '%s\n' "$out" | grep -qx 'APPTAINERENV_PLAIN=one'
+    # shellcheck disable=SC2016
+    printf '%s\n' "$out" | grep -qxF 'APPTAINERENV_AWKWARD=a$HOME`id`"q"'"'"'s'"'"',c:d \e' || fail_with "the awkward value did not arrive whole"
+    printf '%s\n' "$out" | grep -qx 'APPTAINERENV_SANDBOX_GIT_TOKEN=tok,en'
+    ! printf '%s\n' "$out" | grep -q -e '^CALLERS_OWN=' -e '^APPTAINERENV_EVIL=' -e '^APPTAINER_BIND=' || fail_with "the caller's environment got through"
+    printf '%s\n' "$out" | grep -q '^PATH='
+    # In this shell nothing was exported, and nothing lost.
+    [ "$CALLERS_OWN" = secret ]
+    ! env | grep -q '^APPTAINERENV_PLAIN=' || fail_with "the session's variables were exported in the launcher itself"
+}
+
+@test "apptainer lists: an exported variable that shares a name with one of the launcher's own does not take it away" {
+    # Un-exported, not unset: the scrub happens in the shell that goes on to
+    # use these.
+    run bash -uc 'export AGENT=claude APT_SIF=/from/the/environment; source "$1"; source "$2"
+        APT_SIF=/the/image; ( apptainer_env_scrub; echo "$AGENT $APT_SIF"; env | grep -c "^APT_SIF=" )' _ \
+        "$REPO_ROOT/src/assets/launcher-common.sh" "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+    [ "$(printf '%s\n' "$output" | head -1)" = 'claude /the/image' ] || fail_with "got: $output"
+    [ "$(printf '%s\n' "$output" | sed -n 2p)" = 0 ]
+}
+
+@test "apptainer lists: what counts as inside a directory" {
+    apptainer_fragment
+    path_within /a/b /a/b
+    path_within /a/b/c /a/b
+    path_within /a/b /
+    ! path_within /a/bc /a/b
+    ! path_within /a /a/b
+}
+
+@test "apptainer lists: the paths Apptainer uses are reserved under its runtime, and are ordinary under Docker" {
+    local p
+    RUNTIME=apptainer
+    for p in /egress /egress/x /environment /singularity /.singularity.d /.singularity.d/env; do
+        reserved_container_path "$p" || fail_with "$p is not reserved under Apptainer"
+    done
+    ! reserved_container_path /egress-data || fail_with "/egress-data is reserved, and is nobody's"
+    RUNTIME=docker
+    for p in /egress /environment /singularity /.singularity.d; do
+        ! reserved_container_path "$p" || fail_with "$p is reserved under Docker"
+    done
+    reserved_container_path /opt/agent-sandbox
+}

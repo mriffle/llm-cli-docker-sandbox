@@ -1,0 +1,1371 @@
+#!/usr/bin/env bats
+# The launchers under the Apptainer runtime, against the stand-in apptainer:
+# which runtime a launch uses and what it refuses, what a session is started
+# with, the proxy's lifetime, logins, the GPU, nesting, Codex, and doctor.
+#
+# The stand-in says what a machine was understood to do. What a real
+# Apptainer does with these arguments is tests/e2e-apptainer/real-apptainer.bats.
+#
+# Apptainer only ever runs on Linux, and this file runs on the macOS job too:
+# the platform is pinned, and nothing here may need a Linux tool to pass. The
+# few tests that need flock, which macOS has not, say so and skip there.
+
+load '../helper'
+
+setup() {
+    common_setup
+    export SANDBOX_FAKE_UNAME_S=Linux
+    export FAKE_APPTAINER=1
+    export FAKE_APPTAINER_ARGV="$TESTDIR/apptainer.argv"
+    export FAKE_APPTAINER_ENV="$TESTDIR/apptainer.env"
+    export FAKE_APPTAINER_FULLENV="$TESTDIR/apptainer.fullenv"
+    export FAKE_APPTAINER_FDS="$TESTDIR/apptainer.fds"
+    export FAKE_APPTAINER_PROXY_PIDFILE="$TESTDIR/proxy.pid"
+    export FAKE_DOCKER_ARGV="$TESTDIR/docker.argv"
+    export FAKE_DOCKER_ENV="$TESTDIR/docker.env"
+    export FAKE_TMUX_STATE="$TESTDIR/tmux"
+    export FAKE_TMUX_LOG="$TESTDIR/tmux.log"
+    export FAKE_CURL_LOG="$TESTDIR/curl.log"
+    export FAKE_INSTALLER_DIR="$REPO_ROOT/install"
+    mkdir -p "$FAKE_TMUX_STATE"
+    : > "$FAKE_TMUX_LOG"; : > "$FAKE_CURL_LOG"
+    : > "$FAKE_APPTAINER_ARGV"; : > "$FAKE_APPTAINER_ENV"; : > "$FAKE_APPTAINER_FULLENV"; : > "$FAKE_APPTAINER_FDS"
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_ENV"
+
+    STATE="$XDG_DATA_HOME/agent-sandbox/apptainer"
+    BASE="$SANDBOX_SESSION_DIR/agent-sandbox-$(id -u)"
+    mkdir -p "$HOME/.local/bin"
+    local agent
+    for agent in claude codex; do
+        sed -n '/^__asset_ASSET_LAUNCHER() {$/,/^__SANDBOX_ASSET_EOF__$/p' "$REPO_ROOT/install/$agent.sh" \
+            | sed '1,2d;$d' > "$HOME/.local/bin/$agent-sandbox"
+        chmod 755 "$HOME/.local/bin/$agent-sandbox"
+    done
+    LAUNCH="$HOME/.local/bin/claude-sandbox"
+    CODEX="$HOME/.local/bin/codex-sandbox"
+    stage claude
+    PROJECT="$TESTDIR/my project"
+    mkdir -p "$PROJECT"
+    cd "$PROJECT"
+    # The physical path, which is what gets mounted: on macOS the temp tree
+    # is /private/var/folders, reached as /var/folders.
+    PROJECT_P=$(pwd -P)
+    STATE_P=$(cd "$STATE" && pwd -P)
+}
+teardown() {
+    # Nothing a test started may outlive it.
+    local f pid
+    for f in "$TESTDIR"/*.pid; do
+        [ -f "$f" ] || continue
+        pid=$(cat "$f" 2>/dev/null)
+        case "$pid" in ''|*[!0-9]*) ;; *) kill "$pid" 2>/dev/null || true ;; esac
+    done
+    common_teardown
+}
+
+# stage AGENT [installer version [apptainer in the image]] — what the
+# installer's --runtime apptainer leaves, without the time it takes: the
+# image, its record, the two filters and the login directories. One test
+# below runs the installer itself and starts a session from what it made.
+stage() {
+    local agent=$1 version=${2:-$(tr -d ' \n' < "$REPO_ROOT/VERSION")} nested=${3:-}
+    mkdir -p "$STATE"
+    chmod 700 "$STATE"
+    printf 'fake-sif\nnested=%s\n' "${nested:-0}" > "$STATE/$agent.sif"
+    printf 'def_sha=0\ninstaller_version=%s\napptainer=%s\nbuilt_at=2026-01-01T00:00:00Z\n' "$version" "$nested" > "$STATE/$agent.sif.labels"
+    cp "$REPO_ROOT/src/assets/seccomp-apptainer-amd64.json" "$STATE/seccomp-amd64.json"
+    cp "$REPO_ROOT/src/assets/seccomp-apptainer-nested-amd64.json" "$STATE/seccomp-nested-amd64.json"
+    case "$agent" in
+        claude) mkdir -p "$STATE/claude-config" "$STATE/claude-local"; chmod 700 "$STATE/claude-config" "$STATE/claude-local" ;;
+        codex)  mkdir -p "$STATE/codex-config"; chmod 700 "$STATE/codex-config" ;;
+    esac
+}
+
+# A Docker sandbox beside it, as the fake docker knows one.
+stage_docker() { bash "$(installer claude)" >/dev/null 2>&1; : > "$FAKE_DOCKER_LOG"; : > "$FAKE_DOCKER_ARGV"; }
+
+# Every apptainer invocation of the last launch, apart: $TESTDIR/argv.N and
+# $TESTDIR/env.N, numbered alike. An invocation with no arguments, or with no
+# variable of Apptainer's, leaves no file.
+split_invocations() {
+    rm -f "$TESTDIR"/argv.* "$TESTDIR"/env.* "$TESTDIR"/fullenv.*
+    awk -v p="$TESTDIR/argv" '/^--- invocation ---$/ { n++; next } { print > (p "." n) }' "$FAKE_APPTAINER_ARGV"
+    awk -v p="$TESTDIR/env" '/^--- invocation ---$/ { n++; next } { print > (p "." n) }' "$FAKE_APPTAINER_ENV"
+    awk -v p="$TESTDIR/fullenv" '/^--- invocation ---$/ { n++; next } { print > (p "." n) }' "$FAKE_APPTAINER_FULLENV"
+}
+
+# launch [args...] — the Claude launcher, under whatever runtime the test's
+# environment and arguments name.
+launch() { forget; run bash "$LAUNCH" "$@"; split_invocations; }
+launch_codex() { forget; run bash "$CODEX" "$@"; split_invocations; }
+# What is on record is the last launch's alone.
+forget() {
+    : > "$FAKE_APPTAINER_ARGV"; : > "$FAKE_APPTAINER_ENV"; : > "$FAKE_APPTAINER_FULLENV"
+    : > "$FAKE_APPTAINER_FDS"; : > "$FAKE_APPTAINER_LOG"
+}
+
+# The number of the invocation that is the session (the one container given
+# a working directory), and of the one that is the proxy.
+session_n() { grep -lx -- '--pwd' "$TESTDIR"/argv.* 2>/dev/null | sed 's/.*\.//' | head -1; }
+proxy_n() { grep -l 'egress-proxy.js' "$TESTDIR"/argv.* 2>/dev/null | sed 's/.*\.//' | head -1; }
+
+assert_session() { [ -n "$(session_n)" ] || fail_with "no session was started"; }
+refute_session() { [ -z "$(session_n)" ] || fail_with "a session was started: $(tr '\n' ' ' < "$TESTDIR/argv.$(session_n)")"; }
+refute_container() {
+    ! grep -q -e '^apptainer run ' -e '^apptainer exec ' "$FAKE_APPTAINER_LOG" \
+        || fail_with "a container was started: $(cat "$FAKE_APPTAINER_LOG")"
+}
+
+session_has() {
+    grep -qxF -- "$1" "$TESTDIR/argv.$(session_n)" \
+        || { printf -- '--- session argv ---\n%s\n' "$(cat "$TESTDIR/argv.$(session_n)")" >&2
+             fail_with "expected the session to be started with: $1"; }
+}
+session_lacks() {
+    ! grep -qxF -- "$1" "$TESTDIR/argv.$(session_n)" \
+        || fail_with "expected the session NOT to be started with: $1"
+}
+proxy_has() {
+    grep -qxF -- "$1" "$TESTDIR/argv.$(proxy_n)" \
+        || { printf -- '--- proxy argv ---\n%s\n' "$(cat "$TESTDIR/argv.$(proxy_n)")" >&2
+             fail_with "expected the proxy to be started with: $1"; }
+}
+proxy_lacks() {
+    ! grep -qxF -- "$1" "$TESTDIR/argv.$(proxy_n)" || fail_with "expected the proxy NOT to be started with: $1"
+}
+session_env_has() {
+    grep -qxF -- "APPTAINERENV_$1" "$TESTDIR/env.$(session_n)" \
+        || { printf -- '--- session environment ---\n%s\n' "$(cat "$TESTDIR/env.$(session_n)" 2>/dev/null)" >&2
+             fail_with "expected the session to be given: $1"; }
+}
+# A bind, as the launcher writes one.
+mount_arg() {
+    if [ "${3:-rw}" = ro ]; then printf 'type=bind,"source=%s","destination=%s",ro' "$1" "$2"
+    else printf 'type=bind,"source=%s","destination=%s"' "$1" "$2"; fi
+}
+# The destinations of the session's binds, in the order given.
+session_destinations() {
+    sed -n 's/^type=bind,"source=.*","destination=\(.*\)"\(,ro\)\{0,1\}$/\1/p' "$TESTDIR/argv.$(session_n)"
+}
+no_session_left() {
+    [ -z "$(ls -A "$BASE" 2>/dev/null)" ] || fail_with "left in $BASE: $(ls -A "$BASE")"
+}
+# Within two seconds: the proxy is told to go by a closed lifeline.
+proxy_is_gone() {
+    local pid i=0
+    pid=$(cat "$FAKE_APPTAINER_PROXY_PIDFILE" 2>/dev/null) || return 0
+    while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 20 ]; do sleep 0.1; i=$((i + 1)); done
+    ! kill -0 "$pid" 2>/dev/null || fail_with "the proxy (process $pid) is still running"
+}
+
+# ---------------------------------------------------------------------------
+# Which runtime
+# ---------------------------------------------------------------------------
+
+@test "runtime: --sandbox-runtime=apptainer starts an Apptainer session, and asks docker nothing" {
+    launch --sandbox-runtime=apptainer --resume "a b"
+    assert_success
+    assert_session
+    assert_output_contains "sandbox: Apptainer runtime (apptainer 1.4.5): the network is the sandbox's proxy only"
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run: $(docker_log)"
+    # The agent and its arguments come last, untouched.
+    [ "$(tail -n 4 "$TESTDIR/argv.$(session_n)" | tr '\n' '|')" = "$STATE/claude.sif|claude|--resume|a b|" ] \
+        || fail_with "the session does not end with the image, the agent and its arguments"
+}
+
+@test "runtime: the two-word flag and SANDBOX_RUNTIME mean the same" {
+    launch --sandbox-runtime apptainer
+    assert_success; assert_session
+    SANDBOX_RUNTIME=apptainer launch
+    assert_success; assert_session
+    [ ! -s "$FAKE_DOCKER_LOG" ]
+}
+
+@test "runtime: the flag wins over the variable, in both directions" {
+    stage_docker
+    SANDBOX_RUNTIME=apptainer launch --sandbox-runtime=docker
+    assert_success
+    refute_container
+    assert_docker_ran "run -it"
+    : > "$FAKE_DOCKER_LOG"
+    SANDBOX_RUNTIME=docker launch --sandbox-runtime=apptainer
+    assert_success; assert_session
+    refute_docker_ran "run -it"
+}
+
+@test "runtime: a name that is not a runtime is refused, and says where it came from" {
+    launch --sandbox-runtime=podman
+    assert_failure
+    assert_output_contains '--sandbox-runtime names "podman", which is not a runtime: it is docker or apptainer'
+    SANDBOX_RUNTIME=singularity launch
+    assert_failure
+    assert_output_contains 'SANDBOX_RUNTIME names "singularity"'
+    launch --sandbox-runtime
+    assert_failure
+    assert_output_contains '--sandbox-runtime needs a name'
+    refute_container
+    [ ! -s "$FAKE_DOCKER_LOG" ]
+}
+
+@test "runtime: no runtime named means Docker, and with Docker missing the launch fails though Apptainer is set up" {
+    local without
+    without=$(path_without docker)
+    : > "$FAKE_APPTAINER_LOG"
+    PATH="$without" launch
+    assert_status 1
+    assert_output_contains 'sandbox: docker is not installed or not on PATH'
+    assert_output_contains 'sandbox: Apptainer is also set up here: rerun with --sandbox-runtime=apptainer, or'
+    assert_output_contains '`export SANDBOX_RUNTIME=apptainer` (it keeps separate logins and memory).'
+    # Told, not switched to; and told from a file, without running anything.
+    assert_apptainer_untouched
+}
+
+@test "runtime: with the daemon unreachable the hint is the same, and nothing is started" {
+    : > "$FAKE_APPTAINER_LOG"
+    FAKE_DOCKER_INFO_RC=1 launch
+    assert_status 1
+    assert_output_contains 'cannot reach the docker daemon'
+    assert_output_contains 'Apptainer is also set up here: rerun with --sandbox-runtime=apptainer'
+    assert_apptainer_untouched
+    FAKE_DOCKER_INFO_RC=1 launch --sandbox-tmux
+    assert_status 1
+    assert_output_contains 'Apptainer is also set up here'
+    ! grep -q new-session "$FAKE_TMUX_LOG"
+}
+
+@test "runtime: Apptainer on the machine but never set up gets the installer's command, from its version alone" {
+    rm -f "$STATE/claude.sif" "$STATE/claude.sif.labels"
+    : > "$FAKE_APPTAINER_LOG"
+    PATH="$(path_without docker)" launch
+    assert_status 1
+    assert_output_contains 'sandbox: docker is not installed or not on PATH'
+    assert_output_contains 'sandbox: Apptainer 1.4.5 is installed on this machine. To use it instead:'
+    assert_output_contains '/install/claude.sh | bash -s -- --runtime apptainer'
+    assert_output_contains 'sandbox:   claude-sandbox --sandbox-runtime=apptainer'
+    assert_output_contains 'sandbox: or put `export SANDBOX_RUNTIME=apptainer` in your shell profile.'
+    assert_output_contains "sandbox: It keeps its own logins and memory, separate from Docker's."
+    [ "$(cat "$FAKE_APPTAINER_LOG")" = 'apptainer --version' ] || fail_with "apptainer was asked more than its version: $(cat "$FAKE_APPTAINER_LOG")"
+}
+
+@test "runtime: an Apptainer too old, or SingularityCE, is said to be no way out, and no command is offered" {
+    rm -f "$STATE/claude.sif"
+    FAKE_APPTAINER_VERSION=1.1.9 PATH="$(path_without docker)" launch
+    assert_status 1
+    assert_output_contains 'Apptainer 1.1.9 is installed on this machine, but the sandbox needs 1.2 or later'
+    refute_output_contains '--runtime apptainer'
+    unset FAKE_APPTAINER
+    FAKE_SINGULARITY=1 PATH="$(path_without docker)" launch
+    assert_status 1
+    assert_output_contains 'SingularityCE is installed on this machine (singularity-ce version 4.1.0)'
+    refute_output_contains '--runtime apptainer'
+}
+
+@test "runtime: a Docker that works but has no image points at an Apptainer that is set up, and only then" {
+    stage_docker
+    rm -f "$FAKE_DOCKER_STATE/images/claude-sandbox-testuser.labels"
+    : > "$FAKE_APPTAINER_LOG"
+    launch
+    assert_status 1
+    assert_output_contains 'sandbox: image claude-sandbox-testuser does not exist.'
+    assert_output_contains 'Apptainer is also set up here: rerun with --sandbox-runtime=apptainer'
+    assert_apptainer_untouched
+    rm -f "$STATE/claude.sif"
+    launch
+    assert_status 1
+    refute_output_contains 'Apptainer'
+    assert_apptainer_untouched
+}
+
+@test "runtime: on macOS the Docker error never mentions Apptainer" {
+    export SANDBOX_FAKE_UNAME_S=Darwin
+    : > "$FAKE_APPTAINER_LOG"
+    PATH="$(path_without docker)" launch
+    assert_status 1
+    refute_output_contains 'Apptainer'
+    assert_apptainer_untouched
+}
+
+@test "runtime: Apptainer is refused on macOS, by the flag and by the variable, each named" {
+    export SANDBOX_FAKE_UNAME_S=Darwin
+    stage_docker
+    launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'sandbox: --sandbox-runtime=apptainer: the Apptainer runtime needs Linux, and this is macOS.'
+    assert_output_contains 'Leave the flag out to use Docker here.'
+    SANDBOX_RUNTIME=apptainer launch
+    assert_status 1
+    assert_output_contains 'sandbox: SANDBOX_RUNTIME is set to apptainer, and the Apptainer runtime needs Linux: this is macOS.'
+    assert_output_contains 'Unset it to use Docker here.'
+    SANDBOX_RUNTIME=apptainer launch --sandbox-tmux
+    assert_status 1
+    refute_container
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run instead: $(docker_log)"
+    ! grep -q new-session "$FAKE_TMUX_LOG"
+}
+
+@test "runtime: a missing image prints the installer command for this runtime, and builds nothing" {
+    rm -f "$STATE/claude.sif"
+    launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains "sandbox: image $STATE/claude.sif does not exist."
+    assert_output_contains '/install/claude.sh | bash -s -- --runtime apptainer'
+    refute_apptainer_ran ' build '
+    refute_container
+}
+
+@test "runtime: with Apptainer unusable and a Docker sandbox set up, the error says so and does not use it" {
+    stage_docker
+    rm -f "$STATE/claude.sif"
+    launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'sandbox: Docker is also set up here: a launch that names no runtime uses it'
+    refute_docker_ran 'run -it'
+}
+
+@test "runtime: SingularityCE alone is refused by name; with an apptainer beside it, it is an Apptainer machine" {
+    unset FAKE_APPTAINER
+    FAKE_SINGULARITY=1 launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'SingularityCE was found here (singularity-ce version 4.1.0), and it is not supported'
+    refute_container
+    export FAKE_APPTAINER=1
+    FAKE_SINGULARITY=1 launch --sandbox-runtime=apptainer
+    assert_success; assert_session
+}
+
+@test "runtime: no apptainer, one that does not answer, and one too old are each refused with the reason" {
+    PATH="$(path_without apptainer singularity)" launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'sandbox: apptainer is not installed or not on PATH'
+    # A file of that name on PATH that answers nothing is not an Apptainer.
+    unset FAKE_APPTAINER
+    launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains '`apptainer --version` fails'
+    export FAKE_APPTAINER=1
+    FAKE_APPTAINER_VERSION=1.1.9 launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'sandbox: Apptainer 1.1.9 is too old: the sandbox needs 1.2 or later'
+    refute_container
+}
+
+@test "runtime: a machine there is no filter for is refused" {
+    SANDBOX_FAKE_UNAME_M=riscv64 launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'the Apptainer runtime is not available on this kind of machine (riscv64)'
+    refute_container
+}
+
+# ---------------------------------------------------------------------------
+# Settings that belong to one runtime
+# ---------------------------------------------------------------------------
+
+@test "settings: --sandbox-docker is refused under Apptainer, by the flag and by the variable" {
+    launch --sandbox-runtime=apptainer --sandbox-docker
+    assert_status 1
+    assert_output_contains 'sandbox: --sandbox-docker cannot be used with the Apptainer runtime'
+    SANDBOX_DOCKER=1 launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'sandbox: SANDBOX_DOCKER is set, and cannot be used with the Apptainer runtime'
+    assert_output_contains 'Unset it, or start a Docker session by leaving the runtime out.'
+    launch --sandbox-runtime=apptainer --sandbox-docker --sandbox-apptainer --sandbox-tmux
+    assert_status 1
+    refute_container
+    ! grep -q new-session "$FAKE_TMUX_LOG"
+}
+
+@test "settings: --sandbox-host-services is an error under Docker, in both forms, and starts nothing" {
+    stage_docker
+    launch --sandbox-host-services
+    assert_status 1
+    assert_output_contains 'sandbox: --sandbox-host-services applies only to the Apptainer runtime (--sandbox-runtime=apptainer).'
+    assert_output_contains 'A Docker session is not restricted that way'
+    refute_docker_ran ' run '
+    SANDBOX_HOST_SERVICES=1 launch
+    assert_status 1
+    assert_output_contains 'sandbox: SANDBOX_HOST_SERVICES is set, and applies only to the Apptainer runtime'
+    assert_output_contains 'Unset it to start one.'
+    SANDBOX_HOST_SERVICES=1 launch --sandbox-tmux-detached
+    assert_status 1
+    SANDBOX_HOST_SERVICES=1 launch --sandbox-list-profiles
+    assert_status 1
+    refute_docker_ran ' run '
+    ! grep -q new-session "$FAKE_TMUX_LOG"
+}
+
+@test "settings: help, the version and an upgrade are not held up by one, and doctor reports it and goes on" {
+    stage_docker
+    SANDBOX_HOST_SERVICES=1 launch --sandbox-help
+    assert_success
+    assert_output_contains '--sandbox-host-services [args...]'
+    SANDBOX_HOST_SERVICES=1 launch --sandbox-version
+    assert_success
+    SANDBOX_HOST_SERVICES=1 launch --sandbox-doctor
+    assert_output_contains '  settings            REFUSED — SANDBOX_HOST_SERVICES is set, and applies only to the Apptainer runtime'
+    assert_output_contains '  docker              ok'
+}
+
+@test "settings: --sandbox-host-services reaches the proxy's start under Apptainer, and is absent by default" {
+    launch --sandbox-runtime=apptainer
+    assert_success
+    proxy_lacks --host-services
+    launch --sandbox-runtime=apptainer --sandbox-host-services
+    assert_success
+    proxy_has --host-services
+    session_lacks --host-services
+    SANDBOX_HOST_SERVICES=1 launch --sandbox-runtime=apptainer
+    proxy_has --host-services
+}
+
+# ---------------------------------------------------------------------------
+# What a session is started with
+# ---------------------------------------------------------------------------
+
+@test "session: it is contained, off the network, filtered, and started from the project" {
+    launch --sandbox-runtime=apptainer
+    assert_success
+    local n; n=$(session_n)
+    [ "$(sed -n '1,8p' "$TESTDIR/argv.$n" | tr '\n' ' ')" = 'run --containall --no-eval --no-privs --no-mount bind-paths --net --network=none ' ] \
+        || fail_with "the session does not start with the options every session has: $(sed -n '1,8p' "$TESTDIR/argv.$n" | tr '\n' ' ')"
+    session_has --security
+    # The filter is a file on this machine: Apptainer reads it before there
+    # is a container. The stand-in refuses one that is not there.
+    grep -q '^seccomp:/.*/seccomp\.json$' "$TESTDIR/argv.$n" || fail_with "no seccomp profile by path"
+    session_has --workdir
+    session_has --home
+    grep -qx -- "$BASE/s\.[A-Za-z0-9]*\.d/home:/home/agent" "$TESTDIR/argv.$n" || fail_with "the home is not a directory of the session's own"
+    session_has --pwd
+    session_has "$PROJECT_P"
+    session_lacks --bind
+    session_lacks --env
+    session_lacks --nv
+}
+
+@test "session: its binds are the project, the login, the binary and the proxy's socket read-only, shallowest first" {
+    launch --sandbox-runtime=apptainer
+    assert_success
+    session_has "$(mount_arg "$PROJECT_P" "$PROJECT_P")"
+    session_has "$(mount_arg "$STATE/claude-config" /home/agent/.claude)"
+    session_has "$(mount_arg "$STATE/claude-local" /home/agent/.local)"
+    grep -qx -- 'type=bind,"source=.*/rt/sock","destination=/egress",ro' "$TESTDIR/argv.$(session_n)" || fail_with "/egress is not bound read-only"
+    # Sorted by how deep the destination is.
+    local last=0 d depth
+    while IFS= read -r d; do
+        depth=$(printf '%s' "$d" | tr -cd '/' | wc -c | tr -d ' ')
+        [ "$depth" -ge "$last" ] || fail_with "binds are not shallowest first: $(session_destinations | tr '\n' ' ')"
+        last=$depth
+    done <<EOF
+$(session_destinations)
+EOF
+    [ "$(session_destinations | head -1)" = /egress ]
+}
+
+@test "session: a read-only parent given after the project still comes before it" {
+    mkdir -p "$TESTDIR/tree/proj" "$TESTDIR/tree/data"
+    cd "$TESTDIR/tree/proj"
+    PROJECT_P=$(pwd -P)
+    launch --sandbox-runtime=apptainer --sandbox-rw "$TESTDIR/tree/data" --sandbox-ro "$TESTDIR/tree"
+    assert_success
+    local parent; parent=$(cd "$TESTDIR/tree" && pwd -P)
+    session_has "$(mount_arg "$parent" "$parent" ro)"
+    session_has "$(mount_arg "$parent/data" "$parent/data")"
+    local at_parent at_project
+    at_parent=$(session_destinations | grep -nxF -- "$parent" | cut -d: -f1)
+    at_project=$(session_destinations | grep -nxF -- "$PROJECT_P" | cut -d: -f1)
+    [ "$at_parent" -lt "$at_project" ] || fail_with "the read-only parent is applied after the project inside it"
+}
+
+@test "session: a path with a comma, a colon, a quote and a space is mounted, not refused" {
+    local odd="$TESTDIR/we,ird:pa th\"q"
+    mkdir -p "$odd/proj" "$odd/data"
+    cd "$odd/proj"
+    launch --sandbox-runtime=apptainer --sandbox-ro "$odd/data"
+    assert_success
+    local p; p=$(pwd -P)
+    # One argument each, the quote doubled as in a line of CSV.
+    session_has "type=bind,\"source=${p//\"/\"\"}\",\"destination=${p//\"/\"\"}\""
+    session_has "type=bind,\"source=${p%/proj}/data\",\"destination=${p%/proj}/data\",ro" 2>/dev/null \
+        || session_has "$(printf 'type=bind,"source=%s","destination=%s",ro' "$(printf '%s' "${p%/proj}/data" | sed 's/"/""/g')" "$(printf '%s' "${p%/proj}/data" | sed 's/"/""/g')")"
+    session_has "$p"
+}
+
+@test "session: the git identity, the proxy and the shape of the network arrive as variables, never as arguments" {
+    export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL="ada@example.com"
+    launch --sandbox-runtime=apptainer
+    assert_success
+    session_env_has 'GIT_CONFIG_COUNT=2'
+    session_env_has 'GIT_CONFIG_KEY_0=user.name'
+    session_env_has 'GIT_CONFIG_VALUE_0=Ada Lovelace'
+    session_env_has 'HTTPS_PROXY=http://127.0.0.1:3128'
+    session_env_has 'HTTP_PROXY=http://127.0.0.1:3128'
+    session_env_has 'https_proxy=http://127.0.0.1:3128'
+    session_env_has 'http_proxy=http://127.0.0.1:3128'
+    session_env_has 'NO_PROXY=localhost,127.0.0.1,::1'
+    session_env_has 'NODE_USE_ENV_PROXY=1'
+    session_env_has 'SANDBOX_NETWORK=proxy'
+    ! grep -q 'Ada Lovelace' "$FAKE_APPTAINER_ARGV" || fail_with "a variable's value is on a command line"
+    SANDBOX_NO_GIT=1 launch --sandbox-runtime=apptainer
+    ! grep -q 'GIT_CONFIG' "$TESTDIR/env.$(session_n)" || fail_with "SANDBOX_NO_GIT still passed the identity"
+}
+
+@test "session: a git credential is in the session's environment, on no command line, and in no other container's" {
+    export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN='ghp_s3cret$`x'
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_APPTAINER_GPUS='NVIDIA A'
+    launch --sandbox-runtime=apptainer --sandbox-git
+    assert_success
+    # Byte for byte, with what a shell would have expanded still in it.
+    session_env_has 'SANDBOX_GIT_TOKEN=ghp_s3cret$`x'
+    session_env_has 'SANDBOX_GIT_USER=x-access-token'
+    # shellcheck disable=SC2016  # the helper's own text, expanded in the session
+    session_env_has 'GIT_CONFIG_VALUE_1=!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER" "$SANDBOX_GIT_TOKEN"; }; f'
+    ! grep -q 'ghp_s3cret' "$FAKE_APPTAINER_ARGV" || fail_with "the token is on a command line"
+    # The proxy is on the host's network, and the GPU probe ran first: neither has it.
+    local f n; n=$(session_n)
+    for f in "$TESTDIR"/env.*; do
+        [ "$f" != "$TESTDIR/env.$n" ] || continue
+        ! grep -q 'ghp_s3cret' "$f" || fail_with "another container was given the token: $f"
+    done
+    [ "$(proxy_n)" -lt "$n" ] || fail_with "the proxy was not started before the session"
+}
+
+@test "session: two hosts below the launch directory get a credential each, as under Docker" {
+    fake_clone "$PROJECT/one" "https://github.com/ada/one.git"
+    fake_clone "$PROJECT/two" "https://gitlab.com/ada/two.git"
+    printf 'github.com ada gh-secret\ngitlab.com lovelace gl-secret\n' > "$TESTDIR/creds"
+    export FAKE_GIT_CRED_STORE="$TESTDIR/creds"
+    launch --sandbox-runtime=apptainer --sandbox-git
+    assert_success
+    session_env_has 'SANDBOX_GIT_TOKEN=gh-secret'
+    session_env_has 'SANDBOX_GIT_TOKEN_2=gl-secret'
+    session_env_has 'SANDBOX_GIT_USER_2=lovelace'
+}
+
+@test "session: nothing of the caller's environment reaches apptainer but what it needs" {
+    export MODULE_SECRET=hunter2 APPTAINER_BIND=/etc APPTAINERENV_EVIL=1 SINGULARITY_BINDPATH=/home APPTAINER_NV=1 LD_PRELOAD=/x.so
+    launch --sandbox-runtime=apptainer
+    assert_success
+    local n f
+    for n in "$(proxy_n)" "$(session_n)"; do
+        f="$TESTDIR/fullenv.$n"
+        grep -qx PATH "$f" && grep -qx HOME "$f" || fail_with "PATH and HOME did not reach apptainer"
+        for name in MODULE_SECRET APPTAINER_BIND APPTAINERENV_EVIL SINGULARITY_BINDPATH APPTAINER_NV LD_PRELOAD \
+                    SANDBOX_RUNTIME SANDBOX_SESSION_DIR XDG_DATA_HOME GIT_CONFIG_GLOBAL; do
+            ! grep -qx "$name" "$f" || fail_with "$name reached apptainer (invocation $n)"
+        done
+    done
+    # The proxy gets no variable for a container at all.
+    ! grep -q '^APPTAINERENV_' "$TESTDIR/fullenv.$(proxy_n)" || fail_with "the proxy was given session variables"
+}
+
+@test "session: no descriptor of the launcher's is open in the proxy or in the session" {
+    # bats holds 3; the launcher itself holds 8 (its lock) and 9 (the lifeline).
+    forget
+    run bash "$LAUNCH" --sandbox-runtime=apptainer 5</dev/null 7</dev/null
+    assert_success
+    # The check on the check: what is not a container was started with them.
+    grep -q '^--version open: .*5 7' "$FAKE_APPTAINER_FDS" || fail_with "the stand-in did not see the descriptors this test opened: $(cat "$FAKE_APPTAINER_FDS")"
+    ! grep -E -q '^(run|exec) open: ' "$FAKE_APPTAINER_FDS" \
+        || fail_with "a container was started with descriptors open: $(sort -u "$FAKE_APPTAINER_FDS" | tr '\n' ';')"
+    [ "$(grep -E -c '^(run|exec) open:$' "$FAKE_APPTAINER_FDS")" -eq 2 ]
+}
+
+@test "session: the exit status is the session's, and nothing is left behind" {
+    FAKE_APPTAINER_SESSION_RC=7 launch --sandbox-runtime=apptainer
+    assert_status 7
+    assert_session
+    no_session_left
+    proxy_is_gone
+    launch --sandbox-runtime=apptainer
+    assert_success
+    no_session_left
+}
+
+@test "session: status 255 is passed on, with where to look" {
+    FAKE_APPTAINER_SESSION_RC=255 launch --sandbox-runtime=apptainer
+    assert_status 255
+    assert_output_contains 'sandbox: apptainer ended with status 255.'
+    assert_output_contains 'claude-sandbox --sandbox-runtime=apptainer --sandbox-doctor checks what this machine'
+}
+
+@test "session: a session without a network or a filter is never started when Apptainer refuses one" {
+    # Refused by Apptainer itself, which is the last word: the launcher has
+    # exactly one way of starting a session and does not try another.
+    FAKE_APPTAINER_NO_NETNS=1 launch --sandbox-runtime=apptainer
+    assert_status 255
+    [ "$(grep -c -- '^apptainer run ' "$FAKE_APPTAINER_LOG")" -eq 1 ] || fail_with "the session was tried more than once"
+    session_has --net
+    session_has --network=none
+    rm -f "$STATE/seccomp-amd64.json"
+    launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'the system-call filter a session runs under is missing'
+    assert_output_contains 'a session is never started without it'
+    refute_container
+}
+
+@test "session: the project at a path Apptainer uses falls back, saying so; under Docker it is mirrored there" {
+    stage_docker
+    local v
+    for v in /egress /environment /singularity /.singularity.d; do
+        SANDBOX_FAKE_PWD="$v" launch --sandbox-runtime=apptainer
+        assert_success
+        assert_output_contains "cannot mirror $v inside the container; using /workspace"
+        session_has "$(mount_arg "$v" /workspace)"
+        : > "$FAKE_DOCKER_ARGV"
+        SANDBOX_FAKE_PWD="$v" launch
+        assert_success
+        grep -qxF -- "$v:$v" "$FAKE_DOCKER_ARGV" || fail_with "under Docker a project at $v was not mirrored"
+        refute_output_contains 'cannot mirror'
+    done
+}
+
+@test "session: SANDBOX_WORKDIR is refused where it would hide what Apptainer uses, and only under Apptainer" {
+    stage_docker
+    SANDBOX_WORKDIR=/egress/x launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'SANDBOX_WORKDIR=/egress/x would mount the project over a path that Apptainer and the sandbox use inside a session'
+    refute_container
+    SANDBOX_WORKDIR=/opt/agent-sandbox/x launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'would mount the project over /opt/agent-sandbox'
+    # Under Docker these are values like any other.
+    : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_WORKDIR=/egress/x launch
+    assert_success
+    grep -qxF -- "$PROJECT_P:/egress/x" "$FAKE_DOCKER_ARGV"
+    SANDBOX_WORKDIR=/srv launch --sandbox-runtime=apptainer
+    assert_success
+    session_has "$(mount_arg "$PROJECT_P" /srv)"
+}
+
+@test "session: a mount that takes in the sandbox's own files is refused, read-only too" {
+    mkdir -p "$HOME/proj"
+    cd "$HOME"
+    launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'the project directory cannot be mounted'
+    assert_output_contains 'where the sandbox keeps its image and every login'
+    cd "$PROJECT"
+    launch --sandbox-runtime=apptainer --sandbox-ro "$HOME/.local/share"
+    assert_status 1
+    assert_output_contains '--sandbox-ro:'
+    assert_output_contains 'where the sandbox keeps its image and every login'
+    launch --sandbox-runtime=apptainer --sandbox-ro "$SANDBOX_SESSION_DIR" --sandbox-tmux
+    assert_status 1
+    assert_output_contains "where a session's own files are kept"
+    refute_container
+    ! grep -q new-session "$FAKE_TMUX_LOG"
+}
+
+@test "session: a session directory Apptainer cannot be given, or that is somebody else's, is refused" {
+    mkdir -p "$TESTDIR/a:b"
+    SANDBOX_SESSION_DIR="$TESTDIR/a:b" launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'Apptainer cannot be given a path with a comma or a colon in it'
+    SANDBOX_SESSION_DIR="$TESTDIR/nowhere" launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'not a writable directory (SANDBOX_SESSION_DIR names another place)'
+    mkdir -p "$TESTDIR/squat" "$TESTDIR/real"
+    ln -s "$TESTDIR/real" "$TESTDIR/squat/agent-sandbox-$(id -u)"
+    SANDBOX_SESSION_DIR="$TESTDIR/squat" launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'exists and is not a directory of yours'
+    refute_container
+}
+
+# ---------------------------------------------------------------------------
+# The proxy's lifetime
+# ---------------------------------------------------------------------------
+
+@test "proxy: it is started with the three options it knows, the resolver's files, and no network option" {
+    launch --sandbox-runtime=apptainer
+    assert_success
+    local n; n=$(proxy_n)
+    [ "$(sed -n '1,6p' "$TESTDIR/argv.$n" | tr '\n' ' ')" = 'exec --containall --no-eval --no-privs --no-mount bind-paths ' ] \
+        || fail_with "the proxy does not start with the options every container has"
+    proxy_has "$(mount_arg /etc/resolv.conf /etc/resolv.conf ro)"
+    proxy_has "$(mount_arg /etc/hosts /etc/hosts ro)"
+    grep -qx -- 'type=bind,"source=.*/rt/sock","destination=/egress"' "$TESTDIR/argv.$n" || fail_with "the proxy's socket directory is not bound writable"
+    grep -qx -- 'type=bind,"source=.*/rt/life.fifo","destination=/egress-life"' "$TESTDIR/argv.$n" || fail_with "the lifeline is not bound"
+    [ "$(tail -n 6 "$TESTDIR/argv.$n" | tr '\n' ' ')" = 'node /opt/agent-sandbox/egress-proxy.js --socket /egress/e.sock --lifeline /egress-life ' ] \
+        || fail_with "the proxy is not started as its contract says: $(tail -n 6 "$TESTDIR/argv.$n" | tr '\n' ' ')"
+    # On the host's network: that is what it is for.
+    proxy_lacks --net
+    proxy_lacks --network=none
+    proxy_has --security
+}
+
+@test "proxy: one that does not start refuses the launch, shows what it said, and starts no session" {
+    FAKE_APPTAINER_PROXY_RC=70 launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains "sandbox: the session's proxy did not start, and a session is not started without its network:"
+    assert_output_contains 'sandbox:   egress-proxy: failing on purpose'
+    refute_session
+    no_session_left
+}
+
+@test "proxy: where the session directory takes no socket, the runtime directory is tried, then the state directory" {
+    export XDG_RUNTIME_DIR="$TESTDIR/run"
+    mkdir -p "$XDG_RUNTIME_DIR"
+    FAKE_APPTAINER_PROXY_NO_SOCKET="$SANDBOX_SESSION_DIR" launch --sandbox-runtime=apptainer
+    assert_success
+    assert_session
+    grep -q "\"source=$XDG_RUNTIME_DIR/agent-sandbox/s\\.[A-Za-z0-9]*/sock\",\"destination=/egress\",ro" "$TESTDIR/argv.$(session_n)" \
+        || fail_with "the socket was not moved to the runtime directory"
+    [ -z "$(ls -A "$XDG_RUNTIME_DIR/agent-sandbox" 2>/dev/null)" ] || fail_with "left in the runtime directory: $(ls -A "$XDG_RUNTIME_DIR/agent-sandbox")"
+    unset XDG_RUNTIME_DIR
+    FAKE_APPTAINER_PROXY_NO_SOCKET="$SANDBOX_SESSION_DIR" launch --sandbox-runtime=apptainer
+    assert_success
+    grep -q "\"source=$STATE/run/s\\.[A-Za-z0-9]*/sock\",\"destination=/egress\",ro" "$TESTDIR/argv.$(session_n)" \
+        || fail_with "the socket was not moved to the state directory"
+    [ -z "$(ls -A "$STATE/run" 2>/dev/null)" ] || fail_with "left in the state directory: $(ls -A "$STATE/run")"
+    no_session_left
+}
+
+@test "proxy: a launcher that is stopped ends its session, its proxy and its directory" {
+    export FAKE_APPTAINER_SESSION_SLEEP=30 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
+    bash "$LAUNCH" --sandbox-runtime=apptainer > "$TESTDIR/out" 2>&1 3>&- &
+    local launcher=$! i=0 session
+    while [ ! -s "$TESTDIR/session.pid" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    [ -s "$TESTDIR/session.pid" ] || fail_with "no session came up: $(cat "$TESTDIR/out")"
+    session=$(cat "$TESTDIR/session.pid")
+    kill -TERM "$launcher"
+    i=0
+    while kill -0 "$launcher" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    ! kill -0 "$launcher" 2>/dev/null || fail_with "the launcher is still running 10 s after SIGTERM"
+    ! kill -0 "$session" 2>/dev/null || fail_with "the session outlived its launcher"
+    proxy_is_gone
+    no_session_left
+}
+
+@test "proxy: a launcher that is killed outright takes the proxy with it, and its directory is swept by the next launch" {
+    export FAKE_APPTAINER_SESSION_SLEEP=30 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
+    bash "$LAUNCH" --sandbox-runtime=apptainer > "$TESTDIR/out" 2>&1 3>&- &
+    local launcher=$! i=0
+    while [ ! -s "$TESTDIR/session.pid" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    [ -s "$TESTDIR/session.pid" ] || fail_with "no session came up: $(cat "$TESTDIR/out")"
+    kill -KILL "$launcher"
+    # Nothing cleaned up. The proxy saw its lifeline close and left; the
+    # session is still there, without a network.
+    proxy_is_gone
+    [ -n "$(ls -A "$BASE")" ] || fail_with "the session directory vanished by itself"
+    kill "$(cat "$TESTDIR/session.pid")" 2>/dev/null || true
+    command -v flock >/dev/null 2>&1 || skip "no flock here: a directory is never swept on a guess"
+    unset FAKE_APPTAINER_SESSION_SLEEP
+    launch --sandbox-runtime=apptainer
+    assert_success
+    no_session_left
+}
+
+@test "proxy: a session that is running is not swept by another launch" {
+    command -v flock >/dev/null 2>&1 || skip "no flock here"
+    export FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
+    FAKE_APPTAINER_SESSION_SLEEP=30 bash "$LAUNCH" --sandbox-runtime=apptainer > "$TESTDIR/out" 2>&1 3>&- &
+    local launcher=$! i=0 first
+    while [ ! -s "$TESTDIR/session.pid" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    [ -s "$TESTDIR/session.pid" ] || fail_with "no session came up: $(cat "$TESTDIR/out")"
+    first=$(ls "$BASE" | grep '\.d$')
+    unset FAKE_APPTAINER_SESSION_PIDFILE
+    launch --sandbox-runtime=apptainer
+    assert_success
+    [ -d "$BASE/$first/home" ] || fail_with "a second launch removed the first one's session"
+    kill -TERM "$launcher"
+    i=0
+    while kill -0 "$launcher" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    no_session_left
+}
+
+# ---------------------------------------------------------------------------
+# Logins
+# ---------------------------------------------------------------------------
+
+@test "profile: a new one is announced and made private, and gets the four shared directories, never the default login whole" {
+    launch --sandbox-runtime=apptainer --sandbox-profile work
+    assert_success
+    assert_output_contains 'sandbox: profile work is new: it starts with no login and no settings of its own'
+    assert_output_contains 'remove it with: claude-sandbox --sandbox-runtime=apptainer --sandbox-delete-profile work'
+    assert_file_mode 700 "$STATE/claude-profile-work"
+    session_has "$(mount_arg "$STATE/claude-profile-work" /home/agent/.claude)"
+    session_has "$(mount_arg "$STATE/claude-local" /home/agent/.local)"
+    local dir
+    for dir in projects file-history plans paste-cache; do
+        session_has "$(mount_arg "$STATE/claude-config/$dir" "/home/agent/.claude/$dir")"
+        [ -d "$STATE/claude-config/$dir" ] || fail_with "the shared $dir was not made"
+    done
+    # The default login's directory holds its credentials. No bind of this
+    # session has it as a source.
+    ! grep -qF "\"source=$STATE/claude-config\"" "$TESTDIR/argv.$(session_n)" \
+        || fail_with "the default login's whole directory is bound into a profile's session"
+    # The shared directories land on top of the profile's own.
+    local at_login at_shared
+    at_login=$(session_destinations | grep -nx /home/agent/.claude | cut -d: -f1)
+    at_shared=$(session_destinations | grep -nx /home/agent/.claude/projects | cut -d: -f1)
+    [ "$at_login" -lt "$at_shared" ]
+}
+
+@test "profile: one that exists is named, the default login shares nothing, and a bad name is refused" {
+    mkdir -p "$STATE/claude-profile-work"
+    launch --sandbox-runtime=apptainer --sandbox-profile=work
+    assert_success
+    assert_output_contains 'sandbox: profile work'
+    refute_output_contains 'is new'
+    SANDBOX_PROFILE=work launch --sandbox-runtime=apptainer --sandbox-profile default
+    assert_success
+    session_has "$(mount_arg "$STATE/claude-config" /home/agent/.claude)"
+    ! grep -q 'destination=/home/agent/.claude/projects' "$TESTDIR/argv.$(session_n)"
+    launch --sandbox-runtime=apptainer --sandbox-profile Not-A-Name
+    assert_status 1
+    refute_container
+}
+
+@test "profile: a login directory open to others is closed again, out loud" {
+    chmod 755 "$STATE/claude-config"
+    launch --sandbox-runtime=apptainer
+    assert_success
+    assert_output_contains "$STATE/claude-config was open to other users (mode 755); it is private again"
+    assert_file_mode 700 "$STATE/claude-config"
+}
+
+@test "profile: listing asks the agent about each login, with the binary bound and through the proxy" {
+    mkdir -p "$STATE/claude-profile-work" "$STATE/claude-profile-Bad-Name"
+    printf 'Logged in as ada@example.com\n' > "$STATE/claude-profile-work/.fake-login"
+    launch --sandbox-runtime=apptainer --sandbox-list-profiles
+    assert_success
+    assert_output_contains 'Claude Code logins for testuser (Apptainer runtime)'
+    assert_output_contains "  default        $STATE/claude-config"
+    assert_output_contains '                 not logged in'
+    assert_output_contains "  work           $STATE/claude-profile-work"
+    assert_output_contains '                 Logged in as ada@example.com'
+    refute_output_contains 'Bad-Name'
+    # What the proxy variables make Claude Code say is not about the login.
+    refute_output_contains 'Proxy:'
+    refute_output_contains 'moving Claude Code'
+    refute_session
+    no_session_left
+    proxy_is_gone
+    # Each was asked in a container without a network of its own.
+    local f
+    for f in $(grep -l 'auth' "$TESTDIR"/argv.*); do
+        grep -qx -- '--network=none' "$f" || fail_with "a login was asked about with a network"
+        grep -q 'destination=/egress",ro' "$f" || fail_with "a login was asked about without the proxy"
+    done
+}
+
+@test "profile: deleting one asks, wants --yes without a terminal, and refuses the default" {
+    mkdir -p "$STATE/claude-profile-work/sub"
+    : > "$STATE/claude-profile-work/.credentials.json"
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile work
+    assert_status 1
+    assert_output_contains "this deletes the Claude Code login \"work\""
+    assert_output_contains "(directory $STATE/claude-profile-work)"
+    assert_output_contains 'not deleting without being asked to: add --yes'
+    [ -d "$STATE/claude-profile-work" ]
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile work --yes
+    assert_success
+    assert_output_contains 'sandbox: deleted profile work'
+    [ ! -e "$STATE/claude-profile-work" ]
+    [ -d "$STATE/claude-config" ]
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile work --yes
+    assert_status 1
+    assert_output_contains 'there is no profile called work'
+    assert_output_contains 'claude-sandbox --sandbox-runtime=apptainer --sandbox-list-profiles shows the ones there are'
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile default
+    assert_status 1
+    assert_output_contains 'the default login is not a profile'
+    refute_container
+}
+
+@test "profile: one with a session running under it on this machine is not deleted" {
+    command -v flock >/dev/null 2>&1 || skip "no flock here"
+    export FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
+    FAKE_APPTAINER_SESSION_SLEEP=30 bash "$LAUNCH" --sandbox-runtime=apptainer --sandbox-profile work > "$TESTDIR/out" 2>&1 3>&- &
+    local launcher=$! i=0
+    while [ ! -s "$TESTDIR/session.pid" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    [ -s "$TESTDIR/session.pid" ] || fail_with "no session came up: $(cat "$TESTDIR/out")"
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile work --yes
+    assert_status 1
+    assert_output_contains 'a session is still running under that profile'
+    [ -d "$STATE/claude-profile-work" ]
+    kill -TERM "$launcher"
+    i=0
+    while kill -0 "$launcher" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile work --yes
+    assert_success
+}
+
+# ---------------------------------------------------------------------------
+# tmux
+# ---------------------------------------------------------------------------
+
+@test "tmux: an Apptainer launch gets a session of its own, named for the runtime; Docker's keeps its name" {
+    stage_docker
+    launch --sandbox-runtime=apptainer --sandbox-tmux-detached
+    assert_success
+    grep -q 'new-session -d -s claude-my-project+apptainer ' "$FAKE_TMUX_LOG" || fail_with "not named for the runtime: $(cat "$FAKE_TMUX_LOG")"
+    launch --sandbox-runtime=apptainer --sandbox-profile work --sandbox-tmux-detached
+    grep -q 'new-session -d -s claude-my-project@work+apptainer ' "$FAKE_TMUX_LOG"
+    launch --sandbox-tmux-detached
+    assert_success
+    grep -q 'new-session -d -s claude-my-project ' "$FAKE_TMUX_LOG" || fail_with "a Docker session is not named as it always was"
+}
+
+@test "tmux: the runtime and its settings reach the pane, which is where the session starts" {
+    export FAKE_TMUX_SERVER_ENV=''
+    launch --sandbox-runtime=apptainer --sandbox-host-services --sandbox-tmux-detached --resume "a b"
+    assert_success
+    # The launch that made the pane started no container; the pane did.
+    assert_session
+    proxy_has --host-services
+    [ "$(tail -n 3 "$TESTDIR/argv.$(session_n)" | tr '\n' '|')" = "claude|--resume|a b|" ]
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run: $(docker_log)"
+    grep -q "SANDBOX_RUNTIME=apptainer SANDBOX_HOST_SERVICES=1 SANDBOX_SESSION_DIR=" "$FAKE_TMUX_LOG"
+}
+
+@test "tmux: a server started under Docker settings does not undo an Apptainer launch" {
+    export FAKE_TMUX_SERVER_ENV='SANDBOX_RUNTIME=docker SANDBOX_DOCKER=1'
+    SANDBOX_RUNTIME=apptainer launch --sandbox-tmux-detached
+    assert_success
+    assert_session
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run: $(docker_log)"
+    ! grep -q 'cannot be used with the Apptainer runtime' "$FAKE_TMUX_STATE/pane.out" \
+        || fail_with "the pane took the server's SANDBOX_DOCKER"
+}
+
+# ---------------------------------------------------------------------------
+# The GPU
+# ---------------------------------------------------------------------------
+
+@test "gpu: found by a container under the session's options, and then the session has --nv" {
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_APPTAINER_GPUS='NVIDIA A;NVIDIA B'
+    launch --sandbox-runtime=apptainer
+    assert_success
+    assert_output_contains 'sandbox: GPU: NVIDIA A, NVIDIA B (--sandbox-no-gpu to leave it out)'
+    session_has --nv
+    local probe
+    probe=$(grep -l 'nvidia-smi' "$TESTDIR"/argv.*)
+    grep -qx -- '--network=none' "$probe" && grep -qx -- '--security' "$probe" && grep -qx -- '--nv' "$probe" \
+        || fail_with "the GPU was not looked for under the session's own options"
+    ! grep -q 'dxg' "$TESTDIR/argv.$(session_n)"
+}
+
+@test "gpu: under WSL2 the device and the libraries are bound as well, and the library path set" {
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_APPTAINER_GPUS='NVIDIA A' SANDBOX_FAKE_WSL_GPU=yes
+    launch --sandbox-runtime=apptainer
+    assert_success
+    session_has --nv
+    session_has "$(mount_arg /dev/dxg /dev/dxg)"
+    session_has "$(mount_arg /usr/lib/wsl /usr/lib/wsl ro)"
+    session_env_has 'LD_LIBRARY_PATH=/usr/lib/wsl/lib:/.singularity.d/libs'
+}
+
+@test "gpu: none is no --nv, no driver on the host is no probe, and --sandbox-gpu without one is refused" {
+    launch --sandbox-runtime=apptainer
+    assert_success
+    session_lacks --nv
+    ! grep -q 'nvidia-smi' "$FAKE_APPTAINER_LOG" || fail_with "a GPU was looked for on a host that shows no driver"
+    SANDBOX_FAKE_NVIDIA_HOST=yes launch --sandbox-runtime=apptainer
+    assert_success
+    assert_output_contains 'an NVIDIA driver is on this host, but apptainer could not pass a GPU through:'
+    session_lacks --nv
+    launch --sandbox-runtime=apptainer --sandbox-gpu
+    assert_status 1
+    assert_output_contains '--sandbox-gpu: apptainer could not give this session a GPU:'
+    refute_session
+    no_session_left
+}
+
+@test "gpu: --sandbox-no-gpu is an error where every container is given the GPU, by the flag and by the variable" {
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_APPTAINER_GPUS='NVIDIA A' FAKE_APPTAINER_ALWAYS_NV=1
+    launch --sandbox-runtime=apptainer --sandbox-no-gpu
+    assert_status 1
+    assert_output_contains 'sandbox: --sandbox-no-gpu: this Apptainer installation gives every container the GPU'
+    assert_output_contains 'so it cannot be left out here.'
+    assert_output_contains 'A session started without that setting will have: NVIDIA A'
+    refute_session
+    SANDBOX_NO_GPU=1 launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'sandbox: SANDBOX_NO_GPU is set, but this Apptainer installation gives every container the GPU'
+    refute_session
+    # It was found in a container that asked for no GPU.
+    ! grep -qx -- '--nv' "$(grep -l 'nvidia-smi' "$TESTDIR"/argv.*)" || fail_with "the check asked for the GPU"
+    no_session_left
+}
+
+@test "gpu: --sandbox-no-gpu where it can be honoured starts a session without one, and nothing else is checked for it" {
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_APPTAINER_GPUS='NVIDIA A'
+    launch --sandbox-runtime=apptainer --sandbox-no-gpu
+    assert_success
+    session_lacks --nv
+    refute_output_contains 'GPU:'
+    [ "$(grep -c 'nvidia-smi' "$FAKE_APPTAINER_LOG")" -eq 1 ] || fail_with "expected one look, in a container that asked for no GPU"
+    # A launch that does not ask for "no GPU" makes no such check: one probe, with --nv.
+    launch --sandbox-runtime=apptainer
+    assert_success
+    [ "$(grep -c 'nvidia-smi' "$FAKE_APPTAINER_LOG")" -eq 1 ] || fail_with "expected one probe"
+    grep 'nvidia-smi' "$FAKE_APPTAINER_LOG" | grep -q -- ' --nv ' || fail_with "the probe did not ask for the GPU"
+    stage_docker
+    export FAKE_DOCKER_GPUS='NVIDIA A'
+    launch --sandbox-no-gpu
+    assert_success
+    refute_session_flag --gpus claude-sandbox-testuser
+}
+
+# ---------------------------------------------------------------------------
+# Apptainer inside the session
+# ---------------------------------------------------------------------------
+
+@test "nested: the session gets the nested filter and /dev/fuse, after a container has shown it works" {
+    stage claude '' 1
+    launch --sandbox-runtime=apptainer --sandbox-apptainer
+    assert_success
+    assert_output_contains '--sandbox-apptainer: this session can create user namespaces and mount'
+    local n probe; n=$(session_n)
+    grep -q '^seccomp:/.*/seccomp-nested\.json$' "$TESTDIR/argv.$n" || fail_with "the session is not under the nested filter"
+    session_has "$(mount_arg /dev/fuse /dev/fuse)"
+    probe=$(grep -lx 'unshare' "$TESTDIR"/argv.* | sed 's/.*\.//')
+    [ "$probe" -lt "$n" ] || fail_with "the session was started before the probe"
+    grep -qx -- '-Urpfm' "$TESTDIR/argv.$probe" && grep -qx -- '--mount-proc' "$TESTDIR/argv.$probe"
+    # The proxy keeps the session's own filter.
+    grep -q '^seccomp:/.*/seccomp\.json$' "$TESTDIR/argv.$(proxy_n)"
+    # Without the flag, the session's own filter and no fuse.
+    launch --sandbox-runtime=apptainer
+    grep -q '^seccomp:/.*/seccomp\.json$' "$TESTDIR/argv.$(session_n)"
+    ! grep -q fuse "$TESTDIR/argv.$(session_n)"
+}
+
+@test "nested: an image without Apptainer, a machine without /dev/fuse, and one that will not nest are each refused" {
+    launch --sandbox-runtime=apptainer --sandbox-apptainer
+    assert_status 1
+    assert_output_contains '--sandbox-apptainer: this image has no Apptainer in it. Add it with:'
+    assert_output_contains 'claude-sandbox --sandbox-runtime=apptainer --sandbox-upgrade --with-apptainer'
+    refute_container
+    stage claude '' 1
+    SANDBOX_FAKE_DEV_FUSE=no launch --sandbox-runtime=apptainer --sandbox-apptainer
+    assert_status 1
+    assert_output_contains 'this machine has no /dev/fuse'
+    refute_container
+    FAKE_APPTAINER_NO_USERNS=1 SANDBOX_APPTAINER=1 launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains '--sandbox-apptainer: apptainer could not start a session that can run Apptainer:'
+    assert_output_contains 'unshare: unshare failed: Operation not permitted'
+    refute_session
+    no_session_left
+}
+
+# ---------------------------------------------------------------------------
+# Codex
+# ---------------------------------------------------------------------------
+
+@test "codex: the first launch installs Codex beside the image, through the proxy, and binds it read-only" {
+    stage codex
+    export FAKE_CODEX_VERSION=1.2.3
+    launch_codex --sandbox-runtime=apptainer exec "do the thing"
+    assert_success
+    assert_output_contains 'sandbox: Codex 1.2.3 available (have: none); installing it'
+    assert_output_contains 'sandbox: now on Codex 1.2.3'
+    [ "$(readlink "$STATE/codex-bin/current")" = 1.2.3 ]
+    [ -x "$STATE/codex-bin/1.2.3/bin/codex" ]
+    session_has "$(mount_arg "$STATE/codex-config" /home/agent/.codex)"
+    session_has "$(mount_arg "$STATE/codex-bin/1.2.3" /opt/agent-sandbox/codex ro)"
+    [ "$(tail -n 4 "$TESTDIR/argv.$(session_n)" | tr '\n' '|')" = "$STATE/codex.sif|codex|exec|do the thing|" ]
+    # The install: under a session's own options, with the proxy and nothing
+    # writable but the new version's own directory.
+    local npm; npm=$(grep -l 'npm install' "$TESTDIR"/argv.*)
+    grep -qx -- '--network=none' "$npm" && grep -qx -- '--security' "$npm" || fail_with "Codex was installed outside a session's confinement"
+    grep -q 'destination=/egress",ro' "$npm"
+    [ "$(grep -c '^type=bind' "$npm")" -eq 2 ] || fail_with "the install was given more than the proxy and its own directory"
+    [ "${npm##*.}" -gt "$(proxy_n)" ]
+    # Not Docker's way of doing it.
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run: $(docker_log)"
+    [ -z "$(ls -A "$STATE/codex-bin" | grep '^\.new')" ]
+}
+
+@test "codex: the same version installs nothing; a new one is switched to, and the one before it is kept" {
+    stage codex
+    FAKE_CODEX_VERSION=1.0.0 launch_codex --sandbox-runtime=apptainer
+    : > "$FAKE_APPTAINER_LOG"
+    FAKE_CODEX_VERSION=1.0.0 launch_codex --sandbox-runtime=apptainer
+    assert_success
+    refute_apptainer_ran 'npm install'
+    refute_output_contains 'installing it'
+    FAKE_CODEX_VERSION=1.1.0 launch_codex --sandbox-runtime=apptainer
+    assert_success
+    assert_output_contains 'sandbox: Codex 1.1.0 available (have: 1.0.0); installing it'
+    [ "$(readlink "$STATE/codex-bin/current")" = 1.1.0 ]
+    session_has "$(mount_arg "$STATE/codex-bin/1.1.0" /opt/agent-sandbox/codex ro)"
+    [ -d "$STATE/codex-bin/1.0.0" ] || fail_with "the version before was removed while a session may be running from it"
+    FAKE_CODEX_VERSION=1.2.0 launch_codex --sandbox-runtime=apptainer
+    assert_success
+    [ -d "$STATE/codex-bin/1.1.0" ] && [ -d "$STATE/codex-bin/1.2.0" ]
+    [ ! -e "$STATE/codex-bin/1.0.0" ] || fail_with "a version two releases old was kept"
+}
+
+@test "codex: an install that fails runs the version there is, and with none there is nothing to run" {
+    stage codex
+    FAKE_CODEX_VERSION=1.0.0 launch_codex --sandbox-runtime=apptainer
+    FAKE_CODEX_VERSION=1.1.0 FAKE_APPTAINER_NPM_RC=1 launch_codex --sandbox-runtime=apptainer
+    assert_success
+    assert_output_contains 'sandbox:   npm error 503 Service Unavailable'
+    assert_output_contains 'sandbox: could not install Codex 1.1.0; running the installed Codex 1.0.0'
+    session_has "$(mount_arg "$STATE/codex-bin/1.0.0" /opt/agent-sandbox/codex ro)"
+    [ "$(readlink "$STATE/codex-bin/current")" = 1.0.0 ]
+    [ -z "$(ls -A "$STATE/codex-bin" | grep '^\.new')" ]
+    rm -rf "$STATE/codex-bin"
+    FAKE_APPTAINER_NPM_RC=1 launch_codex --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'Codex is not installed yet, and installing it failed (above); there is nothing to run'
+    refute_session
+    no_session_left
+}
+
+@test "codex: with the registry out of reach the installed version runs, and with none the latest is asked for" {
+    stage codex
+    FAKE_CODEX_VERSION=1.0.0 launch_codex --sandbox-runtime=apptainer
+    : > "$FAKE_APPTAINER_LOG"
+    FAKE_NPM_FAIL=1 launch_codex --sandbox-runtime=apptainer
+    assert_success
+    assert_output_contains 'sandbox: npm version check failed; running the installed Codex 1.0.0'
+    refute_apptainer_ran 'npm install'
+    rm -rf "$STATE/codex-bin"
+    FAKE_NPM_FAIL=1 FAKE_CODEX_VERSION=2.0.0 launch_codex --sandbox-runtime=apptainer
+    assert_success
+    assert_output_contains 'sandbox: Codex is not installed yet; installing the latest release'
+    grep -qx latest "$(grep -l 'npm install' "$TESTDIR"/argv.*)" || fail_with "npm was not asked for the latest release"
+    [ "$(readlink "$STATE/codex-bin/current")" = 2.0.0 ]
+}
+
+@test "codex: a profile is its own login directory, and listing asks Codex about each" {
+    stage codex
+    FAKE_CODEX_VERSION=1.0.0 launch_codex --sandbox-runtime=apptainer --sandbox-profile work
+    assert_success
+    assert_output_contains 'profile work is new'
+    session_has "$(mount_arg "$STATE/codex-profile-work" /home/agent/.codex)"
+    ! grep -q 'codex-config' "$TESTDIR/argv.$(session_n)" || fail_with "a Codex profile was given the default login"
+    printf 'Logged in using ChatGPT\n' > "$STATE/codex-profile-work/.fake-login"
+    launch_codex --sandbox-runtime=apptainer --sandbox-list-profiles
+    assert_success
+    assert_output_contains 'Codex CLI logins for testuser (Apptainer runtime)'
+    assert_output_contains '                 not logged in'
+    assert_output_contains '                 Logged in using ChatGPT'
+    no_session_left
+}
+
+# ---------------------------------------------------------------------------
+# Upgrades, and images built by an older release
+# ---------------------------------------------------------------------------
+
+@test "upgrade: --sandbox-upgrade under Apptainer hands the installer its runtime; under Docker its arguments are what they were" {
+    launch --sandbox-runtime=apptainer --sandbox-upgrade --no-path-edit
+    assert_success
+    assert_output_contains 'Under Apptainer'
+    assert_apptainer_ran 'apptainer build --fakeroot --ignore-fakeroot-command'
+    refute_docker_ran 'build'
+    grep -q '^runtimes=apptainer$' "$XDG_DATA_HOME/agent-sandbox/claude.manifest"
+    # The variable form, for someone who lives in it.
+    : > "$FAKE_APPTAINER_LOG"
+    SANDBOX_RUNTIME=apptainer launch --sandbox-upgrade --no-path-edit --force
+    assert_success
+    assert_apptainer_ran 'apptainer build --fakeroot --ignore-fakeroot-command'
+    # A plain upgrade, with both set up: Docker's image, and no Apptainer build.
+    : > "$FAKE_APPTAINER_LOG"
+    launch --sandbox-upgrade --no-path-edit
+    assert_success
+    assert_docker_ran 'build'
+    refute_apptainer_ran ' build '
+    grep -q '^runtimes=docker apptainer$' "$XDG_DATA_HOME/agent-sandbox/claude.manifest"
+}
+
+@test "upgrade: the update notice names the command for the runtime in use" {
+    unset SANDBOX_NO_UPDATE_CHECK
+    export FAKE_UPSTREAM_VERSION=99.0.0
+    launch --sandbox-runtime=apptainer
+    assert_success
+    assert_output_contains 'sandbox: upgrade with: claude-sandbox --sandbox-runtime=apptainer --sandbox-upgrade   (or SANDBOX_NO_UPDATE_CHECK=1 to silence)'
+    rm -rf "$XDG_CACHE_HOME"
+    SANDBOX_RUNTIME=apptainer launch
+    assert_output_contains 'sandbox: upgrade with: claude-sandbox --sandbox-runtime=apptainer --sandbox-upgrade'
+    rm -rf "$XDG_CACHE_HOME"
+    stage_docker
+    launch
+    assert_success
+    assert_output_contains 'sandbox: upgrade with: claude-sandbox --sandbox-upgrade   (or SANDBOX_NO_UPDATE_CHECK=1 to silence)'
+}
+
+@test "upgrade: an image built by an older release still runs, with the command to rebuild it; one too old does not" {
+    local cur; cur=$(tr -d ' \n' < "$REPO_ROOT/VERSION")
+    stage claude "$cur"
+    launch --sandbox-runtime=apptainer
+    assert_success
+    refute_output_contains 'older release'
+    # A launcher from a later release than the image.
+    sed "s/^SANDBOX_VERSION=.*/SANDBOX_VERSION=\"99.0.0\"/" "$LAUNCH" > "$TESTDIR/later"
+    run bash "$TESTDIR/later" --sandbox-runtime=apptainer
+    split_invocations
+    assert_success
+    assert_session
+    assert_output_contains "sandbox: the Apptainer image was built by an older release (v$cur; this launcher is v99.0.0)."
+    assert_output_contains 'It still works. Rebuild it with: claude-sandbox --sandbox-runtime=apptainer --sandbox-upgrade'
+    stage claude 1.0.0
+    launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'the image was built by installer v1.0.0'
+    assert_output_contains 'can no longer'
+    refute_container
+}
+
+@test "install, then launch: what the installer sets up is what the launcher starts a session from" {
+    rm -rf "$XDG_DATA_HOME/agent-sandbox" "$HOME/.local/bin"
+    run bash "$(installer claude)" --runtime apptainer --no-path-edit
+    assert_success
+    run bash "$(installer codex)" --runtime apptainer --no-path-edit
+    assert_success
+    : > "$FAKE_APPTAINER_ARGV"; : > "$FAKE_APPTAINER_ENV"; : > "$FAKE_APPTAINER_FULLENV"
+    launch --sandbox-runtime=apptainer
+    assert_success
+    assert_session
+    session_has "$(mount_arg "$STATE/claude-config" /home/agent/.claude)"
+    : > "$FAKE_APPTAINER_ARGV"; : > "$FAKE_APPTAINER_ENV"; : > "$FAKE_APPTAINER_FULLENV"
+    launch_codex --sandbox-runtime=apptainer
+    assert_success
+    assert_session
+    # And the installer knows what the launcher added.
+    PATH="$HOME/.local/bin:$PATH" run bash "$(installer codex)" --check
+    assert_output_contains "Codex               1.2.3 (installed by the launcher, in $STATE/codex-bin)"
+    run bash "$(installer codex)" --uninstall --yes
+    assert_success
+    [ ! -e "$STATE/codex-bin" ] || fail_with "Codex was left behind by --uninstall"
+}
+
+# ---------------------------------------------------------------------------
+# Doctor
+# ---------------------------------------------------------------------------
+
+@test "doctor: under Apptainer it reports the runtime, the image, the protections and the proxy, and does not stop for Docker" {
+    export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL="ada@example.com"
+    PATH="$(path_without docker)" launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_success
+    assert_output_contains '  runtime             apptainer'
+    assert_output_contains '  apptainer           1.4.5 (unprivileged)'
+    assert_output_contains "  image               $STATE/claude.sif"
+    assert_output_contains "  image built by      installer v$(tr -d ' \n' < "$REPO_ROOT/VERSION")"
+    assert_output_contains '  apptainer in image  no — add it with: claude-sandbox --sandbox-runtime=apptainer --sandbox-upgrade --with-apptainer'
+    assert_output_contains "  seccomp profile     $STATE/seccomp-amd64.json"
+    assert_output_contains "  login directory     $STATE/claude-config (private)"
+    assert_output_contains "  session files       $BASE ("
+    assert_output_contains '  system-call filter  on'
+    assert_output_contains '  privileges          none, and none can be gained'
+    assert_output_contains '  network of its own  none'
+    assert_output_contains '  proxy               ok — reached api.anthropic.com through it'
+    assert_output_contains "  host services       refused — this machine's own addresses are out of reach"
+    assert_output_contains '  gpu                 none'
+    assert_output_contains '  nested containers   ok — run Apptainer with --sandbox-apptainer'
+    assert_output_contains '  git identity        Ada Lovelace <ada@example.com>'
+    refute_output_contains 'docker '
+    refute_session
+    no_session_left
+    proxy_is_gone
+}
+
+@test "doctor: each missing protection is named, and the report fails" {
+    FAKE_APPTAINER_PROBE_SECCOMP=0 launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  system-call filter  MISSING (Seccomp: 0, expected 2)'
+    FAKE_APPTAINER_PROBE_CAPS=1 launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  privileges          NOT DROPPED'
+    FAKE_APPTAINER_PROBE_PRIVS=1 launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  privileges          NOT DROPPED (NoNewPrivs: 0'
+    FAKE_APPTAINER_PROBE_NET=1 launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  network of its own  PRESENT (interfaces: lo eth0 )'
+    no_session_left
+}
+
+@test "doctor: an Apptainer that will not take one of a session's options is told apart from one that starts nothing" {
+    FAKE_APPTAINER_NO_NETNS=1 launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  session             REFUSED — this Apptainer will not start a container without a network'
+    FAKE_APPTAINER_NO_SECCOMP=1 launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  session             REFUSED — this Apptainer will not apply a system-call filter'
+    FAKE_APPTAINER_RUN_ERR='Failed to create user namespace: not allowed' launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  session             NO CONTAINER STARTS on this machine'
+    assert_output_contains 'Failed to create user namespace: not allowed'
+    no_session_left
+}
+
+@test "doctor: a proxy that cannot reach the API, and one that does not start, are reported and not fatal to the report" {
+    FAKE_APPTAINER_CONNECT='HTTP/1.1 502 Bad Gateway' launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  proxy               COULD NOT REACH api.anthropic.com (HTTP/1.1 502 Bad Gateway)'
+    assert_output_contains '  manifest'
+    FAKE_APPTAINER_PROXY_RC=70 launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  proxy               DID NOT START'
+    assert_output_contains 'egress-proxy: failing on purpose'
+    assert_output_contains '  nested containers'
+    no_session_left
+}
+
+@test "doctor: what is exported for Apptainer, the site's configuration, a setuid install and a Docker beside it are all said" {
+    stage_docker
+    printf '# comment\nalways use nv = yes\nbind path = /etc/localtime\n' > "$TESTDIR/apptainer.conf"
+    mkdir -p "$TESTDIR/libexec/apptainer/bin"
+    : > "$TESTDIR/libexec/apptainer/bin/starter-suid"
+    export FAKE_APPTAINER_CONF="$TESTDIR/apptainer.conf" FAKE_APPTAINER_LIBEXEC="$TESTDIR/libexec"
+    export APPTAINER_BIND=/scratch APPTAINERENV_FOO=1 SINGULARITY_CACHEDIR=/x
+    launch --sandbox-runtime=apptainer --sandbox-host-services --sandbox-doctor
+    assert_output_contains '  apptainer           1.4.5 (setuid starter installed)'
+    assert_output_contains '  environment         set here and kept out of a session: APPTAINERENV_FOO APPTAINER_BIND SINGULARITY_CACHEDIR'
+    assert_output_contains '  site configuration  always use nv = yes'
+    assert_output_contains '  site configuration  bind path = /etc/localtime'
+    assert_output_contains '  docker runtime      also set up — a launch that names no runtime uses it'
+    assert_output_contains "  host services       allowed for this launch"
+}
+
+@test "doctor: the GPU, with and without a way to leave it out, and a machine that will not nest" {
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_APPTAINER_GPUS='NVIDIA A'
+    launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains '  gpu                 NVIDIA A — passed through'
+    launch --sandbox-runtime=apptainer --sandbox-no-gpu --sandbox-doctor
+    assert_output_contains '  gpu                 NVIDIA A — left out, SANDBOX_NO_GPU is set'
+    FAKE_APPTAINER_ALWAYS_NV=1 launch --sandbox-runtime=apptainer --sandbox-no-gpu --sandbox-doctor
+    assert_output_contains '  gpu                 NVIDIA A — CANNOT BE LEFT OUT: this installation gives every container the GPU'
+    FAKE_APPTAINER_NO_USERNS=1 launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains '  nested containers   UNAVAILABLE (unshare: unshare failed: Operation not permitted)'
+    SANDBOX_FAKE_DEV_FUSE=no launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains '  nested containers   UNAVAILABLE — this machine has no /dev/fuse'
+}
+
+@test "doctor: no Apptainer, SingularityCE in its place, no image, and macOS each end the report with the reason" {
+    rm -f "$STATE/claude.sif"
+    launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains "  image               MISSING ($STATE/claude.sif)"
+    assert_output_contains '| bash -s -- --runtime apptainer'
+    assert_output_contains '  manifest'
+    refute_container
+    unset FAKE_APPTAINER
+    FAKE_SINGULARITY=1 launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  apptainer           NOT INSTALLED — SingularityCE was found (singularity-ce version 4.1.0), and is not supported'
+    launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  apptainer           NOT INSTALLED'
+    export SANDBOX_FAKE_UNAME_S=Darwin
+    launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  settings            REFUSED — --sandbox-runtime=apptainer: the Apptainer runtime needs Linux, and this is macOS.'
+}
+
+@test "doctor: for Codex it says which Codex is installed, or that the first session installs it" {
+    stage codex
+    launch_codex --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains '  codex               not installed yet — the first session installs it'
+    assert_output_contains '  proxy               ok — reached api.openai.com through it'
+    FAKE_CODEX_VERSION=1.0.0 launch_codex --sandbox-runtime=apptainer
+    launch_codex --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains "  codex               1.0.0 (in $STATE/codex-bin)"
+}

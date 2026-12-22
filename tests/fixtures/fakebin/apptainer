@@ -37,6 +37,35 @@
 #                                 run from a new image           (default 0)
 #   FAKE_APPTAINER_SUID           non-empty: buildcfg reports a setuid install
 #
+# And for the launcher, which starts sessions:
+#   FAKE_APPTAINER_FDS            file: which of descriptors 3 to 9 each
+#                                 invocation was started with open
+#   FAKE_APPTAINER_FULLENV        file: the name of every variable each
+#                                 invocation was started with
+#   FAKE_APPTAINER_CONF           the site configuration file buildcfg names
+#   FAKE_APPTAINER_PROXY_RC       the proxy leaves with this before it is
+#                                 ready (1 is "cannot listen")
+#   FAKE_APPTAINER_PROXY_NO_SOCKET  a string: the proxy cannot listen (exit 1)
+#                                 in a socket directory whose path contains it
+#   FAKE_APPTAINER_PROXY_PIDFILE  file the running proxy's process ID goes to
+#   FAKE_APPTAINER_SESSION_RC     exit status of a session        (default 0)
+#   FAKE_APPTAINER_SESSION_SLEEP  seconds a session lasts         (default 0)
+#   FAKE_APPTAINER_SESSION_PIDFILE  file a session's process ID goes to
+#   FAKE_APPTAINER_GPUS           "NVIDIA A;NVIDIA B": what nvidia-smi lists
+#                                 in a container started with --nv
+#   FAKE_APPTAINER_ALWAYS_NV      non-empty: and in one started without it,
+#                                 as on a site that says "always use nv"
+#   FAKE_APPTAINER_NO_USERNS      non-empty: no container can make a user
+#                                 namespace, whatever its filter
+#   FAKE_APPTAINER_NPM_RC         exit code of `npm install` for Codex
+#   FAKE_APPTAINER_CONNECT        what doctor's request through the proxy is
+#                                 answered with  (default HTTP/1.1 200 ...)
+#   FAKE_CODEX_VERSION            the version `npm install ...@latest` gets
+#
+# A container's binds are read from --mount, in the form the launcher writes
+# them. A login is the file .fake-login in the directory bound as the agent's
+# configuration, as it is a .login file beside a volume for the fake docker.
+#
 # An image is a small text file: what the fake build wrote, which records
 # whether the definition it was built from had Apptainer turned on.
 set -u
@@ -55,6 +84,17 @@ if [ -n "${FAKE_APPTAINER_ENV:-}" ]; then
     printf -- '--- invocation ---\n' >> "$FAKE_APPTAINER_ENV"
     env | grep -E '^(APPTAINER|SINGULARITY)[A-Za-z0-9_]*=' | sort >> "$FAKE_APPTAINER_ENV"
 fi
+if [ -n "${FAKE_APPTAINER_FULLENV:-}" ]; then
+    printf -- '--- invocation ---\n' >> "$FAKE_APPTAINER_FULLENV"
+    env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort >> "$FAKE_APPTAINER_FULLENV"
+fi
+if [ -n "${FAKE_APPTAINER_FDS:-}" ]; then
+    _open=''
+    for _n in 3 4 5 6 7 8 9; do
+        if ( : >&"$_n" ) 2>/dev/null; then _open="$_open $_n"; fi
+    done
+    printf '%s open:%s\n' "${1:-}" "$_open" >> "$FAKE_APPTAINER_FDS"
+fi
 
 fatal() { printf 'FATAL:   %s\n' "$*" >&2; exit 255; }
 
@@ -67,7 +107,8 @@ case "$cmd" in
     ;;
 
 buildcfg)
-    printf 'PACKAGE_NAME=apptainer\nLIBEXECDIR=/usr/libexec\nAPPTAINER_CONF_FILE=/etc/apptainer/apptainer.conf\n'
+    printf 'PACKAGE_NAME=apptainer\nLIBEXECDIR=%s\nAPPTAINER_CONF_FILE=%s\n' \
+        "${FAKE_APPTAINER_LIBEXEC:-/nonexistent/libexec}" "${FAKE_APPTAINER_CONF:-/nonexistent/apptainer.conf}"
     if [ -n "${FAKE_APPTAINER_SUID:-}" ]; then printf 'APPTAINER_SUID_INSTALL=1\n'
     else printf 'APPTAINER_SUID_INSTALL=0\n'; fi
     exit 0
@@ -122,22 +163,43 @@ build)
     ;;
 
 exec|run)
-    net=''; network=''; security=''; containall=''; sif=''
+    net=''; network=''; security=''; containall=''; sif=''; nv=''; pwd_given=''
+    mounts=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --containall|-C) containall=1 ;;
             --net) net=1 ;;
+            --nv) nv=1 ;;
             --network=*) network=${1#--network=} ;;
             --network) shift; network=${1:-} ;;
             --security=*) security=${1#--security=} ;;
             --security) shift; security=${1:-} ;;
-            --bind|-B|--mount|--workdir|-W|--home|-H|--pwd|--env) shift ;;
+            --mount) shift; mounts+=("${1:-}") ;;
+            --pwd) shift; pwd_given=1 ;;
+            --bind|-B|--workdir|-W|--home|-H|--env) shift ;;
             --no-mount) shift ;;
             -*) ;;
             *) sif=$1; shift; break ;;
         esac
         shift
     done
+
+    # mount_src DESTINATION: the host path bound there, from a --mount written
+    # as type=bind,"source=...","destination=..."[,ro], where a quote inside
+    # a path is doubled.
+    mount_src() {
+        local m src
+        for m in ${mounts[@]+"${mounts[@]}"}; do
+            case "$m" in
+                'type=bind,"source='*'","destination='"$1"'"'|'type=bind,"source='*'","destination='"$1"'",ro')
+                    src=${m#'type=bind,"source='}
+                    src=${src%'","destination='*}
+                    printf '%s' "$src" | sed 's/""/"/g'
+                    return 0 ;;
+            esac
+        done
+        return 1
+    }
     [ -n "$sif" ] || fatal "fake $cmd: no image given"
     if [ -n "${FAKE_APPTAINER_RUN_ERR:-}" ]; then
         printf 'FATAL:   %s\n' "$FAKE_APPTAINER_RUN_ERR" >&2
@@ -163,6 +225,107 @@ exec|run)
     esac
 
     what="$*"
+    case "$what" in
+        'node /opt/agent-sandbox/egress-proxy.js'*)
+            # The proxy. It says it is ready, as the real one does, and then
+            # stays for as long as its lifeline is held: there is no socket
+            # behind it, and nothing in a test connects to one.
+            sock=$(mount_src /egress) || fatal "fake proxy: no directory bound at /egress"
+            fifo=$(mount_src /egress-life) || fatal "fake proxy: no lifeline bound at /egress-life"
+            shift 2
+            want_socket=''; want_life=''
+            while [ $# -gt 0 ]; do
+                case "$1" in
+                    --socket) shift; want_socket=${1:-} ;;
+                    --lifeline) shift; want_life=${1:-} ;;
+                    --host-services) ;;
+                    *) printf 'egress-proxy: unknown option: %s\n' "$1" >&2; exit 64 ;;
+                esac
+                shift
+            done
+            [ "$want_socket" = /egress/e.sock ] || { printf 'egress-proxy: --socket is required\n' >&2; exit 64; }
+            [ -z "${FAKE_APPTAINER_PROXY_RC:-}" ] || { printf 'egress-proxy: failing on purpose\n' >&2; exit "$FAKE_APPTAINER_PROXY_RC"; }
+            if [ -n "${FAKE_APPTAINER_PROXY_NO_SOCKET:-}" ]; then
+                case "$sock" in
+                    *"$FAKE_APPTAINER_PROXY_NO_SOCKET"*)
+                        printf 'egress-proxy: cannot listen on /egress/e.sock: ENOTSUP\n' >&2; exit 1 ;;
+                esac
+            fi
+            if [ -n "$want_life" ] && [ ! -p "$fifo" ]; then printf 'egress-proxy: the lifeline is not a fifo\n' >&2; exit 1; fi
+            : > "$sock/e.sock"
+            : > "$sock/ready"
+            printf 'listening on /egress/e.sock\n' >&2
+            [ -z "${FAKE_APPTAINER_PROXY_PIDFILE:-}" ] || printf '%s\n' "$$" > "$FAKE_APPTAINER_PROXY_PIDFILE"
+            # End of file on the lifeline is every writer gone. With a limit:
+            # nothing a test starts may outlive it by much.
+            ( read -r _ < "$fifo" ) 2>/dev/null &
+            reader=$!
+            i=0
+            while kill -0 "$reader" 2>/dev/null && [ -e "$sock/ready" ] && [ "$i" -lt 600 ]; do
+                sleep 0.1; i=$((i + 1))
+            done
+            kill "$reader" 2>/dev/null
+            printf 'lifeline closed, exiting\n' >&2
+            exit 0 ;;
+        'nvidia-smi -L')
+            if [ -n "${FAKE_APPTAINER_GPUS:-}" ] && { [ -n "$nv" ] || [ -n "${FAKE_APPTAINER_ALWAYS_NV:-}" ]; }; then
+                n=0
+                printf '%s\n' "$FAKE_APPTAINER_GPUS" | tr ';' '\n' | while IFS= read -r g; do
+                    printf 'GPU %s: %s (UUID: GPU-fake-%s)\n' "$n" "$g" "$n"; n=$((n + 1))
+                done
+                exit 0
+            fi
+            [ -z "$nv" ] || printf 'INFO:    Could not find any nv files on this host!\n' >&2
+            printf 'FATAL:   "nvidia-smi": executable file not found in %sPATH\n' "$" >&2
+            exit 255 ;;
+        'unshare -Urpfm --mount-proc true')
+            # What Apptainer needs of a session that is to run it: allowed by
+            # the nested filter, refused by the session's own.
+            case "${profile##*/}" in
+                *nested*) [ -z "${FAKE_APPTAINER_NO_USERNS:-}" ] && exit 0 ;;
+            esac
+            printf 'unshare: unshare failed: Operation not permitted\n' >&2
+            exit 1 ;;
+        'claude auth status --text')
+            dir=$(mount_src /home/agent/.claude) || fatal "fake: no login bound at /home/agent/.claude"
+            mount_src /home/agent/.local >/dev/null || printf 'sandbox: moving Claude Code into the claude-local volume (once)...\n' >&2
+            [ -z "${APPTAINERENV_HTTPS_PROXY:-}" ] || printf 'Proxy: %s\n' "$APPTAINERENV_HTTPS_PROXY"
+            if [ -f "$dir/.fake-login" ]; then cat "$dir/.fake-login"
+            else printf 'Not logged in. Run claude auth login to authenticate.\n'; fi
+            exit 0 ;;
+        'codex login status')
+            dir=$(mount_src /home/agent/.codex) || fatal "fake: no login bound at /home/agent/.codex"
+            mount_src /opt/agent-sandbox/codex >/dev/null || { printf 'sh: 1: codex: not found\n' >&2; exit 127; }
+            if [ -f "$dir/.fake-login" ]; then cat "$dir/.fake-login"
+            else printf 'Not logged in\n'; fi
+            exit 0 ;;
+        *'npm install -g --prefix /opt/agent-sandbox/codex'*)
+            # Codex, into the directory bound for it. The version asked for
+            # is the last argument.
+            dir=$(mount_src /opt/agent-sandbox/codex) || fatal "fake: nothing bound at /opt/agent-sandbox/codex"
+            mount_src /egress >/dev/null || { printf 'npm error network request failed: no proxy\n' >&2; exit 1; }
+            for v in "$@"; do :; done
+            [ "$v" != latest ] || v=${FAKE_CODEX_VERSION:-1.2.3}
+            rc=${FAKE_APPTAINER_NPM_RC:-0}
+            if [ "$rc" -ne 0 ]; then printf 'npm error code E503\nnpm error 503 Service Unavailable\n' >&2; exit "$rc"; fi
+            mkdir -p "$dir/bin" "$dir/lib"
+            printf '#!/bin/sh\necho "codex-cli %s"\n' "$v" > "$dir/bin/codex"
+            chmod 755 "$dir/bin/codex"
+            printf 'codex-cli %s\n' "$v"
+            exit 0 ;;
+        'node -e '*'CONNECT '*)
+            printf 'proxy=%s\n' "${FAKE_APPTAINER_CONNECT:-HTTP/1.1 200 Connection Established}"
+            exit 0 ;;
+    esac
+    # A session: the one container that is given a working directory.
+    if [ "$cmd" = run ] && [ -n "$pwd_given" ]; then
+        [ -z "${FAKE_APPTAINER_SESSION_PIDFILE:-}" ] || printf '%s\n' "$$" > "$FAKE_APPTAINER_SESSION_PIDFILE"
+        if [ -n "${FAKE_APPTAINER_SESSION_SLEEP:-}" ]; then
+            i=0
+            while [ "$i" -lt "$((FAKE_APPTAINER_SESSION_SLEEP * 10))" ]; do sleep 0.1; i=$((i + 1)); done
+        fi
+        exit "${FAKE_APPTAINER_SESSION_RC:-0}"
+    fi
     case "$what" in
         *sandbox-probe*)
             # The installer's look at a container from inside. Each answer

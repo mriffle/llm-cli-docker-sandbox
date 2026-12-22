@@ -12,110 +12,15 @@
 # argument fails, as does a changed message.
 #
 # A difference that is meant has no place here. It gets a test of its own
-# that says what changed (see "the sandbox's own directory" in launcher.bats),
-# and the scenario leaves this file or is compared through a filter that
-# names the difference.
+# that says what changed, and its scenario leaves this file. Those that the
+# second runtime brought are in docker-differences.bats, each compared with
+# v1.8.1 just as strictly once the one thing it names is taken out.
 
 load '../helper'
+load 'parity-helper'
 
-setup() {
-    common_setup
-    export SANDBOX_FAKE_UID; SANDBOX_FAKE_UID=$(id -u)
-    export SANDBOX_FAKE_GID; SANDBOX_FAKE_GID=$(id -g)
-    export FAKE_DOCKER_NEW_VOL_UID="$SANDBOX_FAKE_UID"
-    export FAKE_TMUX_STATE="$TESTDIR/tmux"
-    export FAKE_TMUX_LOG="$TESTDIR/tmux.log"
-    export FAKE_DOCKER_ARGV="$TESTDIR/docker.argv"
-    export FAKE_DOCKER_ENV="$TESTDIR/docker.env"
-    export FAKE_CURL_LOG="$TESTDIR/curl.log"
-    export FAKE_INSTALLER_DIR="$REPO_ROOT/install"
-    FAKE_SOCK="$TESTDIR/docker.sock"
-    : > "$FAKE_SOCK"
-    export FAKE_DOCKER_ENDPOINT="unix://$FAKE_SOCK"
-    export FAKE_CODEX_VERSION=1.2.3
-
-    # The world both launchers run in: installed by this tree's installers,
-    # which is what the launcher finds after an upgrade.
-    bash "$(installer claude)" >/dev/null 2>&1
-    bash "$(installer codex)" >/dev/null 2>&1
-    mkdir -p "$TESTDIR/old" "$TESTDIR/new"
-    local agent
-    for agent in claude codex; do
-        extract_launcher "$REPO_ROOT/tests/fixtures/v1.8.1/$agent.sh" "$TESTDIR/old/$agent-sandbox"
-        extract_launcher "$REPO_ROOT/install/$agent.sh" "$TESTDIR/new/$agent-sandbox"
-    done
-    WORLD="$TESTDIR/world"
-    cp -R "$FAKE_DOCKER_STATE" "$WORLD"
-
-    PROJECT="$TESTDIR/work/tree/my project"
-    mkdir -p "$PROJECT"
-    cd "$PROJECT"
-}
+setup() { parity_setup; }
 teardown() { common_teardown; }
-
-extract_launcher() {
-    sed -n '/^__asset_ASSET_LAUNCHER() {$/,/^__SANDBOX_ASSET_EOF__$/p' "$1" | sed '1,2d;$d' > "$2"
-    [ -s "$2" ] || fail_with "no launcher found in $1"
-}
-
-# The two things that differ between any two runs, and between any two
-# releases, without being a difference: the second a container was named in,
-# and the version number.
-normalise() {
-    local cur
-    cur=$(tr -d ' \n' < "$REPO_ROOT/VERSION" | sed 's/\./\\./g')
-    sed -E -e 's/^((claude|codex)-testuser-.*)-[0-9]{9,}$/\1-TIME/' \
-        -e "s/1\\.8\\.1/@VERSION@/g" -e "s/$cur/@VERSION@/g"
-}
-
-# record WHICH AGENT [args...] — run WHICH (old or new) launcher in the staged
-# world, and write everything observable about the run to $TESTDIR/WHICH.record.
-record() {
-    local which=$1 agent=$2; shift 2
-    rm -rf "$FAKE_DOCKER_STATE" "$FAKE_TMUX_STATE" "$XDG_CACHE_HOME"
-    cp -R "$WORLD" "$FAKE_DOCKER_STATE"
-    mkdir -p "$FAKE_TMUX_STATE"
-    : > "$FAKE_DOCKER_LOG"; : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_ENV"
-    : > "$FAKE_TMUX_LOG"; : > "$FAKE_CURL_LOG"
-    # At the installed path, so that neither a message nor a tmux command
-    # line differs by where the launcher happens to be.
-    cp "$TESTDIR/$which/$agent-sandbox" "$HOME/.local/bin/$agent-sandbox"
-    # LAUNCH_PATH is the launcher's PATH alone, for a host without some tool:
-    # this function needs its own tools either way.
-    PATH="${LAUNCH_PATH:-$PATH}" run bash "$HOME/.local/bin/$agent-sandbox" "$@"
-    {
-        printf '=== status ===\n%s\n' "$status"
-        printf '=== output ===\n%s\n' "$output"
-        printf '=== docker argv ===\n'; cat "$FAKE_DOCKER_ARGV"
-        printf '=== container environment ===\n'; cat "$FAKE_DOCKER_ENV"
-        printf '=== tmux ===\n'; cat "$FAKE_TMUX_LOG"
-        printf '=== tmux pane ===\n'; cat "$FAKE_TMUX_STATE/pane.out" 2>/dev/null || true
-        printf '=== curl ===\n'; cat "$FAKE_CURL_LOG"
-        printf '=== volumes afterwards ===\n'; ls "$FAKE_DOCKER_STATE/volumes"
-    } | normalise > "$TESTDIR/$which.record"
-}
-
-# same AGENT [args...] — both launchers, and the records must be identical.
-# RAN_DOCKER is how many docker commands the run made, so that a scenario can
-# insist it is comparing what it means to (two empty records are equal too).
-same() {
-    record old "$@"
-    record new "$@"
-    if ! diff "$TESTDIR/old.record" "$TESTDIR/new.record" > "$TESTDIR/record.diff"; then
-        printf -- '--- v1.8.1 (<) against this tree (>) ---\n' >&2
-        cat "$TESTDIR/record.diff" >&2
-        fail_with "the launcher does not do what v1.8.1's did for: $*"
-    fi
-    RAN_DOCKER=$(grep -c '^--- invocation ---$' "$FAKE_DOCKER_ARGV" || true)
-}
-
-# A session was started, and so its arguments were among those compared.
-assert_session() {
-    grep -qx -- '-it' "$FAKE_DOCKER_ARGV" || fail_with "the scenario started no session; it compared nothing"
-}
-
-# stage CMD... — run a docker command against the staged world itself.
-stage() { FAKE_DOCKER_STATE="$WORLD" FAKE_DOCKER_LOG=/dev/null FAKE_DOCKER_ARGV='' FAKE_DOCKER_ENV='' "$@"; }
 
 # --- sessions --------------------------------------------------------------
 
@@ -277,38 +182,18 @@ stage() { FAKE_DOCKER_STATE="$WORLD" FAKE_DOCKER_LOG=/dev/null FAKE_DOCKER_ARGV=
 }
 
 # --- tmux ------------------------------------------------------------------
+# A launch that makes a tmux session is in docker-differences.bats: the
+# pane's command line carries three more settings than v1.8.1's did.
 
-@test "parity: a tmux session, with this launch's settings and not the server's" {
-    mkdir -p "$TESTDIR/data one"
-    export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL="ada@example.com"
-    export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
-    export FAKE_TMUX_SERVER_ENV='SANDBOX_DOCKER=1 SANDBOX_NO_GIT=1 SANDBOX_PROFILE=stale'
-    same claude --sandbox-git --sandbox-ro "$TESTDIR/data one" --sandbox-tmux-detached --resume "a b"
-    assert_session
-    grep -q 'new-session' "$FAKE_TMUX_LOG" || fail_with "the scenario made no tmux session"
-    FAKE_TMUX_SERVER_ENV='' SANDBOX_WORKDIR="/work space/x" SANDBOX_DOCKER=1 \
-        same claude --sandbox-profile work --sandbox-tmux
-    unset FAKE_TMUX_SERVER_ENV
-    same claude --sandbox-tmux-detached
+@test "parity: asked for tmux from inside tmux, the session runs directly" {
     TMUX=/tmp/tmux-1000/default,1,0 same claude --sandbox-tmux
     assert_session
 }
 
 # --- everything that is not a session ----------------------------------------
 
-@test "parity: --sandbox-doctor" {
-    same claude --sandbox-doctor
-    [ "$RAN_DOCKER" -gt 0 ] || fail_with "doctor asked docker nothing"
-    mkdir -p "$TESTDIR/data one"
-    export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
-    stage docker volume create claude-profile-work-testuser >/dev/null
-    FAKE_DOCKER_GPUS='NVIDIA A' FAKE_DOCKER_APPARMOR=1 FAKE_DOCKER_LEGACY_PROJECTS=1 \
-        same claude --sandbox-profile work --sandbox-ro "$TESTDIR/data one" --sandbox-rw /usr --sandbox-doctor
-    FAKE_DOCKER_API_VERSION=1.44 same claude --sandbox-doctor
-    FAKE_DOCKER_INFO_RC=1 same claude --sandbox-doctor
-    unset SANDBOX_NO_UPDATE_CHECK
-    FAKE_UPSTREAM_VERSION=99.0.0 same claude --sandbox-doctor
-}
+# --sandbox-doctor is in docker-differences.bats: on Linux it says one line
+# more than v1.8.1's did, about the other runtime.
 
 @test "parity: listing and deleting logins" {
     stage docker volume create claude-profile-work-testuser >/dev/null
@@ -324,10 +209,10 @@ stage() { FAKE_DOCKER_STATE="$WORLD" FAKE_DOCKER_LOG=/dev/null FAKE_DOCKER_ARGV=
     FAKE_DOCKER_VOL_IN_USE=claude-profile-work-testuser same claude --sandbox-delete-profile work --yes
 }
 
-@test "parity: help, version and the update notice" {
-    same claude --sandbox-help
+# --sandbox-help is in docker-differences.bats: it describes two more flags.
+
+@test "parity: the version and the update notice" {
     same claude --sandbox-version
-    same codex --sandbox-help
     unset SANDBOX_NO_UPDATE_CHECK
     FAKE_UPSTREAM_VERSION=99.0.0 same claude
     assert_session
@@ -346,7 +231,6 @@ stage() { FAKE_DOCKER_STATE="$WORLD" FAKE_DOCKER_LOG=/dev/null FAKE_DOCKER_ARGV=
     LAUNCH_PATH="$without" same claude
     [ "$status" -ne 0 ] || fail_with "a launch with no docker succeeded"
     case "$output" in *"docker is not installed"*) ;; *) fail_with "the scenario did not hide docker" ;; esac
-    LAUNCH_PATH="$without" same claude --sandbox-doctor
     LAUNCH_PATH="$without" same claude --sandbox-delete-profile work
     LAUNCH_PATH="$(path_without tmux)" same claude --sandbox-tmux
     case "$output" in *"tmux is not installed"*) ;; *) fail_with "the scenario did not hide tmux" ;; esac
@@ -359,7 +243,6 @@ stage() { FAKE_DOCKER_STATE="$WORLD" FAKE_DOCKER_LOG=/dev/null FAKE_DOCKER_ARGV=
     assert_session
     grep -qxF -- "codex-config-testuser:/home/agent/.codex" "$FAKE_DOCKER_ARGV" || fail_with "not a Codex session"
     same codex --sandbox-profile work exec "do the thing"
-    same codex --sandbox-doctor
     same codex --sandbox-list-profiles
 }
 
@@ -371,7 +254,6 @@ stage() { FAKE_DOCKER_STATE="$WORLD" FAKE_DOCKER_LOG=/dev/null FAKE_DOCKER_ARGV=
     FAKE_CODEX_VERSION=9.9.9 FAKE_DOCKER_BUILD_RC=1 same codex
     FAKE_NPM_FAIL=1 same codex
     FAKE_CODEX_VERSION=9.9.9 CODEX_SANDBOX_SRC="$TESTDIR/nowhere" same codex
-    FAKE_CODEX_VERSION=9.9.9 FAKE_TMUX_SERVER_ENV='' same codex --sandbox-tmux-detached
     # An image that carries Apptainer keeps it through the rebuild.
     printf 'sandbox.apptainer=1\n' >> "$WORLD/images/codex-sandbox-testuser.labels"
     FAKE_CODEX_VERSION=9.9.9 same codex --sandbox-apptainer

@@ -1,0 +1,161 @@
+#!/usr/bin/env bats
+# What a Docker user can notice of the second runtime, and that it is all
+# they can notice (APPTAINER-PLAN.md, section 5.10). docker-parity.bats holds
+# every scenario in which this tree's launcher does exactly what v1.8.1's
+# did. The scenarios here are the ones in which it does not, by intent. Each
+# is still run through both launchers and compared whole, with the one
+# difference it is here for named, required to be present, and taken out
+# before the comparison.
+#
+# There are three:
+#   --sandbox-help          describes two more flags and three more variables
+#   --sandbox-doctor        says one line about the Apptainer runtime, on Linux
+#   a tmux session's pane   is handed three more settings, each of them empty
+
+load '../helper'
+load 'parity-helper'
+
+setup() {
+    parity_setup
+    # Doctor's line is for a machine where Apptainer can run. Pinned, so that
+    # the macOS job sees what a Linux user sees.
+    export SANDBOX_FAKE_UNAME_S=Linux
+    # The suite keeps an Apptainer session's files out of the real /tmp with
+    # this. A Docker user has it unset, and that is who these tests are about.
+    unset SANDBOX_SESSION_DIR
+}
+teardown() { common_teardown; }
+
+# The one line, in its one place: directly after what doctor says of docker.
+doctors_apptainer_line() {
+    awk '
+        prev ~ /^  docker              / && $0 == "  apptainer runtime   not set up" && !gone { gone = 1; prev = $0; next }
+        { print; prev = $0 }'
+}
+
+# The settings a pane is handed, after the ones it was always handed.
+panes_runtime_settings() {
+    sed "s/ DOCKER_CONFIG='' SANDBOX_RUNTIME='' SANDBOX_HOST_SERVICES='' SANDBOX_SESSION_DIR='' / DOCKER_CONFIG='' /"
+}
+
+# --- help ------------------------------------------------------------------
+
+help_of() {
+    PATH="$PATH" bash "$TESTDIR/$1/$2-sandbox" --sandbox-help 2>&1 | normalise
+}
+
+@test "differences: --sandbox-help has every line it had, in order, and these more" {
+    local agent
+    for agent in claude codex; do
+        help_of old "$agent" > "$TESTDIR/help.old"
+        help_of new "$agent" > "$TESTDIR/help.new"
+        # Nothing taken away and nothing reworded: only additions.
+        if diff "$TESTDIR/help.old" "$TESTDIR/help.new" | grep -q '^<'; then
+            diff "$TESTDIR/help.old" "$TESTDIR/help.new" >&2 || true
+            fail_with "--sandbox-help of $agent lost or changed a line that v1.8.1 printed"
+        fi
+        diff "$TESTDIR/help.old" "$TESTDIR/help.new" | sed -n 's/^> \{0,1\}//p' > "$TESTDIR/help.added"
+        if ! diff "$TESTDIR/help.added" - <<'ADDED' >&2
+  --sandbox-runtime NAME [args...]   run under docker (the default) or apptainer (see below)
+  --sandbox-host-services [args...]  under Apptainer, let the session reach this machine's
+                                     own addresses (see below)
+--sandbox-runtime apptainer (or --sandbox-runtime=apptainer) runs the session
+under Apptainer and not Docker, for a Linux machine where Docker is not
+allowed. It has to be set up first, by the installer's --runtime apptainer.
+Nothing picks it for you: a launch that names no runtime uses Docker, on
+every machine, and fails where Docker cannot be used. It keeps its own logins
+and memory, separate from Docker's. Every other flag here works under it but
+--sandbox-docker. It is not --sandbox-apptainer, which lets the agent run
+Apptainer inside a session, under either runtime.
+
+An Apptainer session has no network of its own. It reaches the internet
+through a proxy the launcher runs beside it, which carries https (anything
+that speaks CONNECT) and refuses plain http, this machine's loopback, and
+this machine's own addresses. --sandbox-host-services allows the last of
+those, for a service on this machine the agent is meant to use; loopback
+stays closed. Under Docker it is an error: a Docker session is not restricted
+that way. A session's home and /tmp are kept in a directory under /tmp for as
+long as it runs; SANDBOX_SESSION_DIR names another local directory.
+
+  SANDBOX_RUNTIME=apptainer   same as --sandbox-runtime apptainer; the flag wins
+  SANDBOX_HOST_SERVICES=1     same as --sandbox-host-services
+  SANDBOX_SESSION_DIR=DIR     under Apptainer, keep a session's home and /tmp
+                              under DIR and not /tmp (a local disk)
+ADDED
+        then
+            fail_with "--sandbox-help of $agent gained something other than the text above"
+        fi
+    done
+}
+
+# --- doctor ----------------------------------------------------------------
+
+@test "differences: --sandbox-doctor says one line about Apptainer, and is otherwise v1.8.1's" {
+    same_except doctors_apptainer_line claude --sandbox-doctor
+    [ "$RAN_DOCKER" -gt 0 ] || fail_with "doctor asked docker nothing"
+    mkdir -p "$TESTDIR/data one"
+    export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
+    stage docker volume create claude-profile-work-testuser >/dev/null
+    FAKE_DOCKER_GPUS='NVIDIA A' FAKE_DOCKER_APPARMOR=1 FAKE_DOCKER_LEGACY_PROJECTS=1 \
+        same_except doctors_apptainer_line claude --sandbox-profile work --sandbox-ro "$TESTDIR/data one" --sandbox-rw /usr --sandbox-doctor
+    FAKE_DOCKER_API_VERSION=1.44 same_except doctors_apptainer_line claude --sandbox-doctor
+    same_except doctors_apptainer_line codex --sandbox-doctor
+    unset SANDBOX_NO_UPDATE_CHECK
+    FAKE_UPSTREAM_VERSION=99.0.0 same_except doctors_apptainer_line claude --sandbox-doctor
+}
+
+@test "differences: the line is there when docker is not, and doctor still stops where it did" {
+    FAKE_DOCKER_INFO_RC=1 same_except doctors_apptainer_line claude --sandbox-doctor
+    [ "$status" -eq 1 ] || fail_with "doctor did not fail with the daemon unreachable"
+    LAUNCH_PATH="$(path_without docker)" same_except doctors_apptainer_line claude --sandbox-doctor
+    [ "$status" -eq 1 ] || fail_with "doctor did not fail with no docker"
+    case "$output" in *"docker              NOT INSTALLED"*) ;; *) fail_with "the scenario did not hide docker" ;; esac
+}
+
+@test "differences: doctor starts no container and runs nothing of Apptainer's but its version" {
+    export FAKE_APPTAINER=1
+    record new claude --sandbox-doctor
+    case "$output" in
+        *"  apptainer runtime   not set up (Apptainer 1.4.5 is installed; the installer's --runtime apptainer sets it up)"*) ;;
+        *) fail_with "doctor did not say that Apptainer is on the machine" ;;
+    esac
+    [ "$(grep -c . "$FAKE_APPTAINER_LOG")" -eq 1 ] || fail_with "apptainer was run more than once: $(cat "$FAKE_APPTAINER_LOG")"
+    grep -qx 'apptainer --version' "$FAKE_APPTAINER_LOG"
+}
+
+@test "differences: on macOS doctor says nothing about Apptainer: it is v1.8.1's, whole" {
+    export SANDBOX_FAKE_UNAME_S=Darwin
+    same claude --sandbox-doctor
+    [ "$RAN_DOCKER" -gt 0 ] || fail_with "doctor asked docker nothing"
+    FAKE_DOCKER_INFO_RC=1 same claude --sandbox-doctor
+}
+
+# --- tmux ------------------------------------------------------------------
+
+@test "differences: a tmux pane is handed three more settings, empty, and the session is v1.8.1's" {
+    mkdir -p "$TESTDIR/data one"
+    export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL="ada@example.com"
+    export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
+    export FAKE_TMUX_SERVER_ENV='SANDBOX_DOCKER=1 SANDBOX_NO_GIT=1 SANDBOX_PROFILE=stale'
+    same_except panes_runtime_settings claude --sandbox-git --sandbox-ro "$TESTDIR/data one" --sandbox-tmux-detached --resume "a b"
+    # The pane ran, and what it asked of docker was among what was compared.
+    assert_session
+    grep -q 'new-session -d -s claude-my-project ' "$FAKE_TMUX_LOG" || fail_with "the session is not named as v1.8.1 named it"
+    FAKE_TMUX_SERVER_ENV='' SANDBOX_WORKDIR="/work space/x" SANDBOX_DOCKER=1 \
+        same_except panes_runtime_settings claude --sandbox-profile work --sandbox-tmux
+    unset FAKE_TMUX_SERVER_ENV
+    same_except panes_runtime_settings claude --sandbox-tmux-detached
+    FAKE_CODEX_VERSION=9.9.9 FAKE_TMUX_SERVER_ENV='' same_except panes_runtime_settings codex --sandbox-tmux-detached
+}
+
+@test "differences: a tmux server started by an Apptainer launch does not make the next plain launch one" {
+    # The reason the settings are written out empty. A pane inherits the tmux
+    # server, and the server remembers the shell that started it.
+    export FAKE_APPTAINER=1
+    export FAKE_TMUX_SERVER_ENV='SANDBOX_RUNTIME=apptainer SANDBOX_HOST_SERVICES=1'
+    record new claude --sandbox-tmux-detached
+    [ "$status" -eq 0 ] || fail_with "the launch failed"
+    assert_session
+    ! grep -q -e ' run ' -e ' exec ' "$FAKE_APPTAINER_LOG" || fail_with "the pane started an Apptainer container: $(cat "$FAKE_APPTAINER_LOG")"
+    ! grep -q 'host-services' "$FAKE_TMUX_STATE/pane.out" || fail_with "the pane took the server's SANDBOX_HOST_SERVICES: $(cat "$FAKE_TMUX_STATE/pane.out")"
+}

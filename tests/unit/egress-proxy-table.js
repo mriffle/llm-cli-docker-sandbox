@@ -637,6 +637,13 @@ async function socketGroup() {
         let relayed = '';
         await until(() => { viaRelay().then((a) => { relayed = relayed || a; }); return relayed !== ''; });
         check('socket: the relay carries a connection to the proxy', relayed, 'HTTP/1.1 405 Method Not Allowed');
+        // Ctrl-C in the terminal reaches the relay as it reaches the agent.
+        // A session that survives it must still have a way out.
+        relay.kill('SIGINT'); relay.kill('SIGQUIT');
+        await new Promise((r) => setTimeout(r, 300));
+        let afterInt = '';
+        await until(() => { viaRelay().then((a) => { afterInt = afterInt || a; }, () => { afterInt = afterInt || 'gone'; }); return afterInt !== ''; });
+        check('socket: the relay is still there after an interrupt', afterInt, 'HTTP/1.1 405 Method Not Allowed');
         relay.kill(); fs.closeSync(holder2);
         let exit2 = null;
         child2.on('exit', (code, signal) => { exit2 = signal || code; });

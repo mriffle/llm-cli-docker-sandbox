@@ -25,6 +25,7 @@ sha256sum without fallback|sha256sum|must be feature-detected against shasum
 targets() {
     printf '%s\n' "$ROOT/install/claude.sh" "$ROOT/install/codex.sh"
     printf '%s\n' "$ROOT/src/lib/common.sh" "$ROOT/src/assets/launcher-common.sh"
+    printf '%s\n' "$ROOT/src/assets/launcher-apptainer.sh"
     printf '%s\n' "$ROOT/src/assets/claude-sandbox" "$ROOT/src/assets/codex-sandbox"
     # The harness runs on macOS in CI too — a GNU-only call here fails the job
     # just as surely as one in the product.

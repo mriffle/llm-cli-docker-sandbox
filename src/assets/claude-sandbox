@@ -15,6 +15,8 @@ AGENT_BIN=claude
 AGENT_NAME="Claude Code"
 IMAGE_BASENAME=claude-sandbox
 LAUNCHER_NAME=claude-sandbox
+# What --sandbox-doctor reaches through the proxy, under the Apptainer runtime.
+AGENT_API_HOST=api.anthropic.com
 
 # @include assets/launcher-common.sh
 
@@ -88,6 +90,51 @@ profile_login_status() {
     docker run --rm --cap-drop=ALL --security-opt=no-new-privileges \
         -v "$1:/home/agent/.claude" -v "$LOCAL_VOL:/home/agent/.local" \
         "$IMAGE" claude auth status --text 2>&1
+}
+
+# --- under the Apptainer runtime ---------------------------------------------
+# A login is a directory, where under Docker it is a volume, and the same
+# three things are kept apart: the login (one directory a profile), the
+# claude binary (one, shared by every profile), and what is recorded per
+# project (in the default login's directory, and bound from there).
+set_state_dirs() {
+    local state
+    state=$(apptainer_state_dir)
+    CONFIG_DIR="$state/$(config_dir_name)"
+    STORE_DIR="$state/claude-config"
+    LOCAL_DIR="$state/claude-local"
+    STATE_DIRS=("$CONFIG_DIR" "$LOCAL_DIR")
+}
+
+# A profile's session gets each shared directory bound over its own, out of
+# the default login's directory. One directory at a time and never the whole
+# of it, for the reason given above: the default login's credentials are in
+# it. No Docker version is needed for this, and making the directories is a
+# mkdir.
+agent_apptainer_binds() {
+    local dir
+    apptainer_bind "$CONFIG_DIR" /home/agent/.claude rw
+    apptainer_bind "$LOCAL_DIR" /home/agent/.local rw
+    [ -n "${SANDBOX_PROFILE:-}" ] || return 0
+    private_dir "$STORE_DIR"
+    for dir in $SHARED_DIRS; do
+        mkdir -p "$STORE_DIR/$dir" "$CONFIG_DIR/$dir" \
+            || ldie "could not prepare the shared project store in $STORE_DIR"
+        apptainer_bind "$STORE_DIR/$dir" "/home/agent/.claude/$dir" rw
+    done
+}
+
+# The binary's directory is bound too, or the entrypoint would find no claude
+# in it and install one before answering.
+apptainer_login_status() {
+    session_env_reset
+    apptainer_network_env
+    APT_BINDS=()
+    apptainer_bind "$1" /home/agent/.claude rw
+    apptainer_bind "$LOCAL_DIR" /home/agent/.local rw
+    apptainer_bind "$APT_RT/sock" /egress ro
+    apptainer_aux claude auth status --text 2>&1
+    session_env_reset
 }
 
 launcher_main "$@"

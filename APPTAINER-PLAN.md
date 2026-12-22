@@ -127,7 +127,12 @@
 >   proxy did not see its lifeline close on macOS, and bash 3.2 needed 38 s
 >   for one substitution.
 >
-> **M2 has not been started, and does not start until the owner says so.**
+> **M2 is being built (2026-12-22, same branch).** The owner said to start
+> it, with a written brief. The launcher can start a session from an
+> Apptainer image. What is built and what it changed in this plan is marked
+> "As built" in §5.5 to §5.9, and the details settled alone are in §2.3
+> ("Settled while building M2"). What is left is listed at the end of §7's
+> M2 entry.
 
 ---
 
@@ -369,6 +374,130 @@ these departs from what a section said, that section now says "As built":
 - **Nothing installs Codex under Apptainer yet.** The image is built without
   it (§5.8) and checked with `node --version`; the launcher's state-directory
   install is M2's, and so is `codex-bin/`.
+
+Settled while building M2 (2026-12-22), on the same footing. Where one of
+these departs from what a section said, that section now says "As built":
+
+- **The Apptainer path is a file of its own**, `src/assets/launcher-apptainer.sh`,
+  included into `launcher-common.sh`. Docker's functions are not edited to
+  serve two runtimes; `ensure_runtime` and `start_session` choose between
+  them, and each launcher supplies the Apptainer halves of its hooks
+  (`set_state_dirs`, `agent_apptainer_binds`, `agent_apptainer_prepare`,
+  `apptainer_login_status`).
+- **The environment is scrubbed by un-exporting, not by unsetting** (§5.6
+  step 3). The scrub runs in the shell that goes on to use the launcher's own
+  variables, and an exported variable of the caller's that shared a name
+  with one of them took it away when unset (found at once: the first test
+  script exported `STATE`). Exported shell functions are un-exported too; a
+  module system's `module` travels that way. `SANDBOX_FAKE_KEEP_ENV` is the
+  test seam that lets the stand-in apptainer's own settings through.
+- **A secret is exported in one place only**: the subshell that becomes the
+  session's `apptainer`. It is never in the launcher's own environment, so
+  "start the proxy before any secret is exported" holds by construction as
+  well as by order, and the GPU and nesting probes do not have it either.
+- **The filter is copied into the session directory**, and that copy is
+  what `--security seccomp:` names. The option is a list: a comma in the
+  path of the state directory would split it. A missing profile is refused
+  before anything is started.
+- **A session's lock is a file beside its directory, not in it**:
+  `<base>/s.XXXXXXXX` and `<base>/s.XXXXXXXX.d`. A lock inside the directory
+  cannot be made in the same step as the directory, and a sweep that found
+  the directory first would take the lock and delete a session that was
+  starting. The sweep goes by the lock files; a directory with none is never
+  touched. A launcher re-checks that its lock file still exists after
+  locking it, since a sweep can still win the moment between the two.
+  Without `flock` nothing is swept at all.
+- **The session directory is tried first for the socket**, then
+  `$XDG_RUNTIME_DIR`, then the state directory (§5.6 step 2 had the runtime
+  directory first). In the usual case there is then one directory to remove
+  and one for a sweep to find. Which one takes a socket is found by starting
+  the proxy: it leaves with status 1 when it cannot listen.
+- **The proxy is started in a session of its own** (`setsid`, where there is
+  one). Measured: without it Ctrl-C in the terminal kills the proxy, which
+  the shell starts in the launcher's process group, and a session that
+  survived the interrupt had lost its network. It also runs under the
+  session's system-call filter; nothing it does needs more.
+- **The relay does not die of an interrupt either** (`egress-relay.js`
+  handles SIGINT and SIGQUIT). Found by the real-session test for the item
+  above: the proxy survived and the relay inside the session did not. This
+  changes the image and not how anything is started, so the contract of
+  §5.7 and the "oldest image" constant are as they were.
+- **The launcher itself takes no interrupt**, and a launcher ended by
+  SIGTERM or SIGHUP ends its session before it takes the proxy and the home
+  away. bash runs a trap for a signal only after the foreground command
+  ends, so there is none for those two: the launcher dies, its exit trap
+  runs at once, and that ends the session by the process ID the session left
+  in its directory.
+- **Both fields of a `--mount` are quoted, and a quote in a path is
+  doubled**, as in a line of CSV. Measured on 1.4.5: a path with a comma, a
+  colon, a space and a double quote is mounted. §5.6 step 6 said a path
+  containing `"` still had to be refused; none is.
+- **A read-only mount that contains the state directory is refused too**,
+  not only the project and a read-write one (§5.6 step 6). `--sandbox-ro
+  ~/.local` is allowed under Docker, where it shows nothing of the sandbox's;
+  here it would show a profile's session the default login's credentials.
+- **Codex is installed through the proxy, in a container under a session's
+  own options**, not "with host networking" (§5.8). npm runs the scripts of
+  what it installs, and on the host's network those could reach the host's
+  loopback, which a session cannot. Measured: 4 s, the same as before.
+- **`codex_version` is the name the `current` link points at**, in
+  `codex-bin/`. There is no second record to disagree with it. The version
+  in use and the one before it are kept; older ones are removed at the next
+  install. A session started before two releases ago loses the directory it
+  was started from, which a running Codex was not seen to need.
+- **`SIF_OLDEST`, the oldest image the launcher will drive, is 1.8.1 on the
+  branch**, not 1.9.0 as the first M1 note said: the branch's own images say
+  1.8.1 until the release sets `VERSION`. Nothing older has an Apptainer
+  image, so the meaning is the same.
+- **A Docker launch whose image is missing points at Apptainer only when
+  Apptainer is set up** (its image exists). Docker with no image is a Docker
+  nobody set up, and the line above the hint already gives the command for
+  that. A missing `docker`, or an unreachable daemon, gets the hint either
+  way (§5.5).
+- **Doctor's Apptainer line, for a Docker launch, is printed on Linux
+  only.** On macOS the report is v1.8.1's, whole.
+- **A setting that belongs to the other runtime does not hold up
+  `--sandbox-help`, `--sandbox-version` or `--sandbox-upgrade`**, and
+  `--sandbox-doctor` reports it and goes on: the precedent is
+  `SANDBOX_WORKDIR` (§5.1). Everything else is refused.
+- **`--sandbox-no-gpu` looks for a forced GPU only on a host that shows an
+  NVIDIA driver** (D32 said "when the setting is given"). `--nv` binds the
+  host's driver, so where there is none a site has nothing to force, and
+  someone who exports `SANDBOX_NO_GPU=1` everywhere is spared a container
+  start on every launch.
+- **The tmux session of an Apptainer launch ends in `+apptainer`**
+  (`claude-proj+apptainer`, `claude-proj@work+apptainer`). A `+` cannot be
+  in a project slug or a profile name.
+- **`--sandbox-list-profiles` asks each login through the proxy**, in a
+  container like a session's, since the agent may want the network to
+  answer. **`--sandbox-delete-profile` refuses a profile a session on the
+  same machine is running under** (the session leaves its login in its
+  directory, and is running while its lock is held), where Docker refuses
+  to remove a volume in use. A session on another node cannot be seen.
+- **Doctor does not say whether the account can build an image.** §5.9
+  listed "fakeroot capability". Only a build answers that (D26), and doctor
+  builds nothing; the installer's `--runtime apptainer` is where it is
+  tried.
+- **`no_proxy` is set beside `NO_PROXY`**, as the other proxy variables are
+  set in both cases.
+- **A session that ends with status 255**, which is Apptainer's own for a
+  container it could not start, is followed by one line pointing at doctor.
+  The launcher cannot tell that from an agent that exited 255, and does not
+  try.
+- **The scenarios in which a Docker launch differs from v1.8.1 by intent
+  moved to `tests/integration/docker-differences.bats`**: `--sandbox-help`,
+  `--sandbox-doctor`, and a launch that makes a tmux session. Each is still
+  run through both launchers and compared whole, once the one difference it
+  names has been taken out of this tree's record, and the difference has to
+  be there. `docker-parity.bats` is otherwise as it was; its helpers are in
+  `parity-helper.bash`.
+- **The tmux pane's command line is one of those differences**, and §5.10
+  did not list it because no user reads it: it carries three more settings
+  (`SANDBOX_RUNTIME`, `SANDBOX_HOST_SERVICES`, `SANDBOX_SESSION_DIR`), each
+  empty for a Docker launch, after the ones v1.8.1 wrote and in their order.
+  That is D6's requirement, not a side effect.
+- **The installer reports and removes `codex-bin/`** (`--check`, and
+  `--uninstall` with or without `--purge`: it is a program, not a login).
 
 ## 3. What was measured (evidence)
 

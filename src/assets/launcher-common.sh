@@ -144,7 +144,7 @@ update_check() {
     [ -n "$latest" ] || return 0
     if version_gt "$latest" "$SANDBOX_VERSION"; then
         lwarn "v$latest of the sandbox is available (you have v$SANDBOX_VERSION)"
-        lwarn "upgrade with: $LAUNCHER_NAME --sandbox-upgrade   (or SANDBOX_NO_UPDATE_CHECK=1 to silence)"
+        lwarn "upgrade with: $(launcher_cmd) --sandbox-upgrade   (or SANDBOX_NO_UPDATE_CHECK=1 to silence)"
     fi
 }
 
@@ -155,14 +155,24 @@ ensure_docker_and_image() {
     ensure_profile_volume
 }
 
+# Each way Docker can be missing ends the launch, as it always has. What is
+# new is said after the error and changes nothing about it: that Apptainer is
+# on this machine, where it is. The launch never turns to it.
 require_image() {
-    have docker || ldie "docker is not installed or not on PATH — see $REPO_URL"
+    if ! have docker; then
+        lwarn "docker is not installed or not on PATH — see $REPO_URL"
+        apptainer_hint
+        exit 1
+    fi
     if docker image inspect "$IMAGE" >/dev/null 2>&1; then return 0; fi
     if ! docker info >/dev/null 2>&1; then
-        ldie "cannot reach the docker daemon (is it running, and are you in the docker group?)"
+        lwarn "cannot reach the docker daemon (is it running, and are you in the docker group?)"
+        apptainer_hint
+        exit 1
     fi
     printf 'sandbox: image %s does not exist.\n' "$IMAGE" >&2
     printf 'sandbox: install it with:\n  curl -fsSL %s/install/%s.sh | bash\n' "$RAW_BASE" "$AGENT" >&2
+    apptainer_hint_if_set_up
     exit 1
 }
 
@@ -225,9 +235,24 @@ reserved_container_path() {
         /opt/agent-sandbox|/opt/agent-sandbox/*) return 0 ;;
         /|/bin|/boot|/dev|/etc|/home|/lib|/lib32|/lib64|/media|/mnt|/opt) return 0 ;;
         /proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var) return 0 ;;
-        /*) return 1 ;;
+        /*) ;;
         *) return 0 ;;
     esac
+    apptainer_own_path "$1"
+}
+
+# The paths Apptainer itself, and the sandbox under it, use inside a session:
+# where the proxy's socket is bound, and what Apptainer puts in every image.
+# Reserved under the Apptainer runtime only. In a Docker container they mean
+# nothing, and a project that happens to live at one of them on the host has
+# always been mirrored there.
+apptainer_own_path() {
+    [ "${RUNTIME:-docker}" = apptainer ] || return 1
+    case "$1" in
+        /egress|/egress/*|/.singularity.d|/.singularity.d/*) return 0 ;;
+        /singularity|/singularity/*|/environment|/environment/*) return 0 ;;
+    esac
+    return 1
 }
 
 # Why SANDBOX_WORKDIR cannot be used, or nothing when it can. It is not held
@@ -239,8 +264,12 @@ reserved_container_path() {
 workdir_refusal() {
     case "${SANDBOX_WORKDIR:-}" in
         /opt|/opt/agent-sandbox|/opt/agent-sandbox/*)
-            printf 'SANDBOX_WORKDIR=%s would mount the project over /opt/agent-sandbox, where the image keeps what the sandbox itself runs' "$SANDBOX_WORKDIR" ;;
+            printf 'SANDBOX_WORKDIR=%s would mount the project over /opt/agent-sandbox, where the image keeps what the sandbox itself runs' "$SANDBOX_WORKDIR"
+            return ;;
     esac
+    if [ -n "${SANDBOX_WORKDIR:-}" ] && apptainer_own_path "$SANDBOX_WORKDIR"; then
+        printf 'SANDBOX_WORKDIR=%s would mount the project over a path that Apptainer and the sandbox use inside a session' "$SANDBOX_WORKDIR"
+    fi
 }
 
 container_workdir() {
@@ -1085,6 +1114,102 @@ run_container() {
 # shellcheck disable=SC2317
 pre_run_hook() { :; }
 
+# @include assets/launcher-apptainer.sh
+
+# --- which runtime -----------------------------------------------------------
+# Chosen per launch: --sandbox-runtime, then SANDBOX_RUNTIME, then Docker.
+# Nothing recorded at install time takes part, and nothing here ever picks
+# Apptainer by itself. From this point down, whatever is Docker's alone is
+# reached through one of these.
+RUNTIME=docker
+RUNTIME_FLAG=''          # non-empty when the flag, not the variable, named it
+DOCKER_FLAG=''           # likewise for --sandbox-docker
+HOST_SERVICES_FLAG=''    # and --sandbox-host-services
+NO_GPU_FLAG=''           # and --sandbox-no-gpu
+
+# How "no GPU" was asked for, to begin a message that has to say.
+no_gpu_setting() {
+    if [ -n "$NO_GPU_FLAG" ]; then printf '%s' '--sandbox-no-gpu:'
+    else printf '%s' 'SANDBOX_NO_GPU is set, but'; fi
+}
+
+resolve_runtime() {
+    local how=SANDBOX_RUNTIME
+    [ -z "$RUNTIME_FLAG" ] || how=--sandbox-runtime
+    case "${SANDBOX_RUNTIME:-}" in
+        ''|docker) RUNTIME=docker ;;
+        apptainer) RUNTIME=apptainer ;;
+        *) ldie "$how names \"$SANDBOX_RUNTIME\", which is not a runtime: it is docker or apptainer" ;;
+    esac
+}
+
+# --- settings that belong to one runtime -------------------------------------
+# Why this launch cannot go ahead under the runtime it named, one line of
+# text per line, or nothing. Each runtime refuses the setting that belongs to
+# the other: a setting is never dropped in silence, because whoever set it
+# would get something other than what they asked for. A setting that came
+# from the environment is named as the variable, so that someone who has it
+# in a shell profile knows what to change.
+runtime_refusal() {
+    local os
+    if [ "$RUNTIME" = apptainer ]; then
+        os=$(host_os)
+        if [ "$os" != Linux ]; then
+            [ "$os" != Darwin ] || os=macOS
+            if [ -n "$RUNTIME_FLAG" ]; then
+                printf '%s\n' "--sandbox-runtime=apptainer: the Apptainer runtime needs Linux, and this is $os." \
+                    "  Leave the flag out to use Docker here."
+            else
+                printf '%s\n' "SANDBOX_RUNTIME is set to apptainer, and the Apptainer runtime needs Linux: this is $os." \
+                    "  Unset it to use Docker here."
+            fi
+            return
+        fi
+        if [ -n "${SANDBOX_DOCKER:-}" ]; then
+            if [ -n "$DOCKER_FLAG" ]; then
+                printf '%s\n' "--sandbox-docker cannot be used with the Apptainer runtime: it hands a session"
+            else
+                printf '%s\n' "SANDBOX_DOCKER is set, and cannot be used with the Apptainer runtime: it hands a session"
+            fi
+            printf '%s\n' "  the Docker daemon's socket, and there is no Docker in this runtime."
+            [ -n "$DOCKER_FLAG" ] || printf '%s\n' "  Unset it, or start a Docker session by leaving the runtime out."
+        fi
+        return
+    fi
+    if [ -n "${SANDBOX_HOST_SERVICES:-}" ]; then
+        if [ -n "$HOST_SERVICES_FLAG" ]; then
+            printf '%s\n' "--sandbox-host-services applies only to the Apptainer runtime (--sandbox-runtime=apptainer)." \
+                "  A Docker session is not restricted that way: it needs nothing to reach services" \
+                "  on this machine."
+        else
+            printf '%s\n' "SANDBOX_HOST_SERVICES is set, and applies only to the Apptainer runtime" \
+                "  (--sandbox-runtime=apptainer). A Docker session is not restricted that way: it" \
+                "  needs nothing to reach services on this machine. Unset it to start one."
+        fi
+    fi
+}
+
+# The runtime, its image, and the login this launch uses. Run before a tmux
+# session is made, and again by the launch inside it.
+ensure_runtime() {
+    if [ "$RUNTIME" = apptainer ]; then
+        require_sif
+        apptainer_mount_check
+        ensure_login_dirs
+    else
+        ensure_docker_and_image
+    fi
+}
+
+start_session() {
+    if [ "$RUNTIME" = apptainer ]; then
+        apptainer_session "$@"
+    else
+        pre_run_hook
+        run_container "$@"
+    fi
+}
+
 # --- tmux ------------------------------------------------------------------
 # A session per project directory. Two directories with the same basename get
 # distinct sessions (the second is suffixed with a hash of its path) rather
@@ -1095,6 +1220,12 @@ pre_run_hook() { :; }
 tmux_session_for_pwd() {
     local base session stored
     base="$AGENT-$(project_slug)${SANDBOX_PROFILE:+@$SANDBOX_PROFILE}"
+    # And the runtime, or an Apptainer launch would attach to the Docker
+    # session of the same directory, which has another login. Under Apptainer
+    # only: a Docker session keeps the name it has always had, so that one
+    # left detached before an upgrade can still be found. The + cannot be in
+    # a project slug or a profile name either.
+    [ "$RUNTIME" != apptainer ] || base="$base+apptainer"
     if ! tmux has-session -t "=$base" 2>/dev/null; then
         printf '%s' "$base"; return 0
     fi
@@ -1106,9 +1237,12 @@ tmux_session_for_pwd() {
 
 # Every setting the session's own launch reads from its environment, whether a
 # flag set it in this shell or the user exported it. CODEX_SANDBOX_SRC is the
-# Codex launcher's own. The last three are docker's: they decide which daemon
-# the session runs on, and the image was just checked against the one this
-# shell sees.
+# Codex launcher's own. The three after it are docker's: they decide which
+# daemon the session runs on, and the image was just checked against the one
+# this shell sees. The last line is the second runtime's: which runtime, and
+# the two settings only Apptainer has. They are written out for a Docker
+# launch too, empty, and that is the point of them there: a tmux server
+# started by an Apptainer launch must not make the next plain launch one.
 #
 # Add a name here when the launcher starts reading one. tests/unit/launcher-env.bats
 # fails on a SANDBOX_* read that is neither listed here nor excused there.
@@ -1119,6 +1253,7 @@ TMUX_FORWARD=(
     SANDBOX_PROFILE SANDBOX_WORKDIR
     SANDBOX_STATE_DIR SANDBOX_NO_UPDATE_CHECK CODEX_SANDBOX_SRC
     DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG
+    SANDBOX_RUNTIME SANDBOX_HOST_SERVICES SANDBOX_SESSION_DIR
 )
 
 # The settings above as assignments for the pane's command line, each one
@@ -1145,10 +1280,9 @@ tmux_launch() {
 
     if [ -n "${TMUX:-}" ]; then
         lwarn "already inside tmux — running directly instead of nesting a session"
-        ensure_docker_and_image
+        ensure_runtime
         update_check
-        pre_run_hook
-        run_container "$@"
+        start_session "$@"
         return $?
     fi
 
@@ -1164,7 +1298,7 @@ tmux_launch() {
         exec tmux attach-session -t "=$session"
     fi
 
-    ensure_docker_and_image
+    ensure_runtime
     self=$(launcher_self)
     # %q keeps arguments with spaces intact through tmux's shell — including
     # the --sandbox-ro=PATH and --sandbox-rw=PATH flags, which were consumed before the dispatch and
@@ -1288,8 +1422,23 @@ doctor_host_mounts() {
     done
 }
 
+# For a Docker launch, the whole of what doctor says about the other runtime:
+# one line, from a file and a version. It starts no container. Nothing at all
+# where Apptainer cannot run.
+doctor_apptainer_line() {
+    local v
+    [ "$(host_os)" = Linux ] || return 0
+    if [ -f "$(sif_path)" ]; then
+        printf '  apptainer runtime   also set up — start a session under it with --sandbox-runtime=apptainer\n'
+    elif v=$(apptainer_version) && ! version_gt "$APPTAINER_MIN" "$v"; then
+        printf "  apptainer runtime   not set up (Apptainer %s is installed; the installer's --runtime apptainer sets it up)\n" "$v"
+    else
+        printf '  apptainer runtime   not set up\n'
+    fi
+}
+
 doctor() {
-    local manifest vol owner latest label_uid name email host below sock gid others api reason
+    local vol owner label_uid sock gid others api reason rc
     printf '%s sandbox — doctor\n' "$AGENT_NAME"
     printf '  launcher version    %s (%s)\n' "$SANDBOX_VERSION" "$(launcher_self)"
     printf '  user / uid          %s / %s\n' "$(sandbox_user)" "$(id -u)"
@@ -1303,9 +1452,22 @@ doctor() {
     doctor_host_mounts ro ${RO_PATHS[@]+"${RO_PATHS[@]}"}
     doctor_host_mounts rw ${RW_PATHS[@]+"${RW_PATHS[@]}"}
 
-    if ! have docker; then printf '  docker              NOT INSTALLED\n'; return 1; fi
-    if ! docker info >/dev/null 2>&1; then printf '  docker              UNREACHABLE\n'; return 1; fi
+    # A setting that belongs to the other runtime stops a launch. Here it is
+    # reported, and the report goes on.
+    reason=$(runtime_refusal | head -1)
+    [ -z "$reason" ] || printf '  settings            REFUSED — %s\n' "$reason"
+
+    if [ "$RUNTIME" = apptainer ]; then
+        rc=0
+        if [ "$(host_os)" = Linux ]; then apptainer_doctor || rc=1; else rc=1; fi
+        doctor_tail
+        return "$rc"
+    fi
+
+    if ! have docker; then printf '  docker              NOT INSTALLED\n'; doctor_apptainer_line; return 1; fi
+    if ! docker info >/dev/null 2>&1; then printf '  docker              UNREACHABLE\n'; doctor_apptainer_line; return 1; fi
     printf '  docker              ok (%s)\n' "$(docker version -f '{{.Server.Version}}' 2>/dev/null || printf 'unknown')"
+    doctor_apptainer_line
 
     if docker image inspect "$IMAGE" >/dev/null 2>&1; then
         label_uid=$(docker image inspect -f '{{index .Config.Labels "sandbox.agent_uid"}}' "$IMAGE" 2>/dev/null)
@@ -1446,6 +1608,13 @@ doctor() {
         printf '                        docker run --rm -v %s:/v %s ls /v/projects\n' "$CONFIG_VOL" "$IMAGE"
     fi
 
+    doctor_tail
+}
+
+# What is the same whichever runtime the report is for: the manifest, git,
+# and whether a newer sandbox has been released.
+doctor_tail() {
+    local manifest latest name email host below
     manifest="$(state_dir)/$AGENT.manifest"
     if [ -r "$manifest" ]; then
         printf '  manifest            %s\n' "$manifest"
@@ -1487,17 +1656,25 @@ doctor() {
     if have curl; then
         latest=$(curl -fsSL --max-time 3 "$RAW_BASE/VERSION" 2>/dev/null | head -1 | tr -d ' \r\n')
         if [ -n "$latest" ] && version_gt "$latest" "$SANDBOX_VERSION"; then
-            printf '  upstream            v%s available — %s --sandbox-upgrade\n' "$latest" "$LAUNCHER_NAME"
+            printf '  upstream            v%s available — %s --sandbox-upgrade\n' "$latest" "$(launcher_cmd)"
         elif [ -n "$latest" ]; then
             printf '  upstream            up to date\n'
         fi
     fi
 }
 
+# The installer sets up Docker unless it is told otherwise, so an upgrade
+# asked for under Apptainer says so: someone who lives in
+# SANDBOX_RUNTIME=apptainer upgrades the runtime they use without typing it.
+# Given first, so that a --runtime of the user's own still wins.
 do_upgrade() {
     have curl || ldie "curl is required to upgrade"
     printf 'sandbox: fetching the latest installer from %s\n' "$RAW_BASE" >&2
-    curl -fsSL "$RAW_BASE/install/$AGENT.sh" | bash -s -- "$@"
+    if [ "$RUNTIME" = apptainer ]; then
+        curl -fsSL "$RAW_BASE/install/$AGENT.sh" | bash -s -- --runtime apptainer "$@"
+    else
+        curl -fsSL "$RAW_BASE/install/$AGENT.sh" | bash -s -- "$@"
+    fi
 }
 
 launcher_usage() {
@@ -1517,6 +1694,9 @@ which are only recognised in first position:
   --sandbox-ro PATH [args...]        also mount PATH read-only, repeatable (see below)
   --sandbox-rw PATH [args...]        also mount PATH read-write, repeatable (see below)
   --sandbox-profile NAME [args...]   use the login called NAME, not the default (see below)
+  --sandbox-runtime NAME [args...]   run under docker (the default) or apptainer (see below)
+  --sandbox-host-services [args...]  under Apptainer, let the session reach this machine's
+                                     own addresses (see below)
   --sandbox-list-profiles            list the logins, and who each is logged in as
   --sandbox-delete-profile NAME      delete a profile and the login in it (asks; --yes to skip)
   --sandbox-tmux [args...]           run inside a tmux session for this project
@@ -1593,6 +1773,24 @@ whichever login opens it. That is kept in the default login's volume, and
 mounting it into a profile needs Docker Engine 26 or later; on an older one a
 Claude profile refuses to start. Codex logins share nothing.
 
+--sandbox-runtime apptainer (or --sandbox-runtime=apptainer) runs the session
+under Apptainer and not Docker, for a Linux machine where Docker is not
+allowed. It has to be set up first, by the installer's --runtime apptainer.
+Nothing picks it for you: a launch that names no runtime uses Docker, on
+every machine, and fails where Docker cannot be used. It keeps its own logins
+and memory, separate from Docker's. Every other flag here works under it but
+--sandbox-docker. It is not --sandbox-apptainer, which lets the agent run
+Apptainer inside a session, under either runtime.
+
+An Apptainer session has no network of its own. It reaches the internet
+through a proxy the launcher runs beside it, which carries https (anything
+that speaks CONNECT) and refuses plain http, this machine's loopback, and
+this machine's own addresses. --sandbox-host-services allows the last of
+those, for a service on this machine the agent is meant to use; loopback
+stays closed. Under Docker it is an error: a Docker session is not restricted
+that way. A session's home and /tmp are kept in a directory under /tmp for as
+long as it runs; SANDBOX_SESSION_DIR names another local directory.
+
 The project is mounted inside the container at the same path it has on the
 host, so each project keeps its own agent memory, session history and
 approvals. SANDBOX_WORKDIR overrides that if you need the old fixed path.
@@ -1612,6 +1810,10 @@ Environment:
   SANDBOX_WORKDIR=/workspace  mount the project at this fixed path instead
                               (its agent state is then shared with every
                               other project run the same way)
+  SANDBOX_RUNTIME=apptainer   same as --sandbox-runtime apptainer; the flag wins
+  SANDBOX_HOST_SERVICES=1     same as --sandbox-host-services
+  SANDBOX_SESSION_DIR=DIR     under Apptainer, keep a session's home and /tmp
+                              under DIR and not /tmp (a local disk)
 USAGE
 }
 
@@ -1619,6 +1821,7 @@ launcher_main() {
     local reason
     IMAGE="$IMAGE_BASENAME-$(sandbox_user)"
     SANDBOX_PROFILE=${SANDBOX_PROFILE:-}
+    SANDBOX_RUNTIME=${SANDBOX_RUNTIME:-}
     # Consumed before the dispatch below, so they compose in any order:
     # `--sandbox-docker --sandbox-git --sandbox-tmux` works. The loop stops at
     # the first argument that is not one of them, so a flag still only counts
@@ -1626,12 +1829,19 @@ launcher_main() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --sandbox-git)    SANDBOX_GIT=1; shift ;;
-            --sandbox-docker) SANDBOX_DOCKER=1; shift ;;
+            --sandbox-docker) SANDBOX_DOCKER=1; DOCKER_FLAG=1; shift ;;
             --sandbox-apptainer) SANDBOX_APPTAINER=1; shift ;;
             # Each GPU flag clears the other, so a flag on the command line
             # overrides the opposite setting exported in the environment.
             --sandbox-gpu)    SANDBOX_GPU=1; SANDBOX_NO_GPU=''; shift ;;
-            --sandbox-no-gpu) SANDBOX_NO_GPU=1; SANDBOX_GPU=''; shift ;;
+            --sandbox-no-gpu) SANDBOX_NO_GPU=1; SANDBOX_GPU=''; NO_GPU_FLAG=1; shift ;;
+            # The flag sets the variable, as the switches above set theirs, so
+            # that the two travel into a tmux pane the same way.
+            --sandbox-runtime) [ -n "${2:-}" ] || ldie "--sandbox-runtime needs a name: docker or apptainer"
+                              SANDBOX_RUNTIME=$2; RUNTIME_FLAG=1; shift 2 ;;
+            --sandbox-runtime=*) [ -n "${1#*=}" ] || ldie "--sandbox-runtime needs a name: docker or apptainer"
+                              SANDBOX_RUNTIME=${1#*=}; RUNTIME_FLAG=1; shift ;;
+            --sandbox-host-services) SANDBOX_HOST_SERVICES=1; HOST_SERVICES_FLAG=1; shift ;;
             --sandbox-ro)     [ $# -ge 2 ] || ldie "--sandbox-ro needs a path"
                               RO_PATHS+=("$2"); shift 2 ;;
             --sandbox-ro=*)   RO_PATHS+=("${1#*=}"); shift ;;
@@ -1654,8 +1864,11 @@ launcher_main() {
         lwarn "\"$SANDBOX_PROFILE\" is not a usable profile name"
         ldie "  use lowercase letters, digits and _, starting with a letter or digit, at most 32 characters"
     fi
+    resolve_runtime
     # Only now are the volumes known: the profile decides the config volume.
+    # Under Apptainer a login is a directory, not a volume.
     set_volumes
+    [ "$RUNTIME" != apptainer ] || set_state_dirs
     # Only the environment can set both; neither reading is safe to guess.
     if [ -n "${SANDBOX_GPU:-}" ] && [ -n "${SANDBOX_NO_GPU:-}" ]; then
         ldie "SANDBOX_GPU and SANDBOX_NO_GPU are both set; pick one"
@@ -1664,8 +1877,24 @@ launcher_main() {
         --sandbox-help)           launcher_usage; exit 0 ;;
         --sandbox-version)        printf '%s\n' "$SANDBOX_VERSION"; exit 0 ;;
         --sandbox-doctor)         doctor; exit $? ;;
-        --sandbox-list-profiles)  list_profiles; exit $? ;;
-        --sandbox-delete-profile) shift; delete_profile "${1:-}" "${2:-}"; exit $? ;;
+        --sandbox-upgrade)        ;;
+        # A setting that belongs to the other runtime: refused before anything
+        # is started. The three above are not held up by it.
+        *)  reason=$(runtime_refusal)
+            if [ -n "$reason" ]; then
+                printf '%s\n' "$reason" | sed 's/^/sandbox: /' >&2
+                exit 1
+            fi ;;
+    esac
+    case "${1:-}" in
+        --sandbox-list-profiles)
+            if [ "$RUNTIME" = apptainer ]; then apptainer_list_profiles; else list_profiles; fi
+            exit $? ;;
+        --sandbox-delete-profile)
+            shift
+            if [ "$RUNTIME" = apptainer ]; then apptainer_delete_profile "${1:-}" "${2:-}"
+            else delete_profile "${1:-}" "${2:-}"; fi
+            exit $? ;;
     esac
     # Resolve and refuse here, before a tmux session exists: a bad path should
     # fail at the prompt, not inside a pane waiting for Enter.
@@ -1679,8 +1908,8 @@ launcher_main() {
         --sandbox-tmux)           shift; tmux_launch attach "$@"; exit $? ;;
         --sandbox-tmux-detached)  shift; tmux_launch detach "$@"; exit $? ;;
     esac
-    ensure_docker_and_image
+    ensure_runtime
     update_check
-    pre_run_hook
-    run_container "$@"
+    start_session "$@"
+    exit $?
 }

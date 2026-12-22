@@ -668,6 +668,13 @@ const socket = process.argv[2] || '/egress/e.sock';
 const port = Number(process.argv[3] || 3128);
 const log = (...a) => console.error('egress-relay:', ...a);
 
+// An interrupt from the keyboard goes to every process in the terminal's
+// foreground, and this is one of them. It is meant for whatever the agent is
+// running. A session that takes it and carries on must still have a network,
+// so this does not die of it. It ends when the session does.
+process.on('SIGINT', () => {});
+process.on('SIGQUIT', () => {});
+
 const server = net.createServer({ allowHalfOpen: true }, (client) => {
     const upstream = net.connect({ path: socket, allowHalfOpen: true });
     upstream.on('error', (e) => { log('cannot reach the proxy at', socket, String(e.code || e.message)); client.destroy(); });

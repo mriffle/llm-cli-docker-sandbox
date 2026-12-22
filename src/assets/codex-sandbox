@@ -16,6 +16,8 @@ AGENT_BIN=codex
 AGENT_NAME="Codex CLI"
 IMAGE_BASENAME=codex-sandbox
 LAUNCHER_NAME=codex-sandbox
+# What --sandbox-doctor reaches through the proxy, under the Apptainer runtime.
+AGENT_API_HOST=api.openai.com
 
 # @include assets/launcher-common.sh
 
@@ -98,6 +100,180 @@ pre_run_hook() {
     else
         lwarn "rebuild failed; running the existing image"
     fi
+}
+
+# --- under the Apptainer runtime ---------------------------------------------
+# Codex is not in the Apptainer image. An image cannot be rebuilt a layer at a
+# time, and a rebuild for each Codex release, several a week, would be minutes
+# at the prompt each time. It is installed beside the image instead, one
+# directory a version, and the session gets the current one bound read-only
+# where the Docker image has it.
+#
+#   <state>/apptainer/codex-bin/<version>/   what `npm install -g --prefix` made
+#   <state>/apptainer/codex-bin/current      a link to the version in use
+#
+# The link is the record of which version is installed; there is no second
+# one to disagree with it.
+CODEX_DIR=''
+
+set_state_dirs() {
+    CONFIG_DIR="$(apptainer_state_dir)/$(config_dir_name)"
+    STATE_DIRS=("$CONFIG_DIR")
+}
+
+codex_bin_dir() { printf '%s/codex-bin' "$(apptainer_state_dir)"; }
+
+# The version installed, or nothing.
+codex_current() {
+    local link
+    link=$(readlink "$(codex_bin_dir)/current" 2>/dev/null) || return 0
+    case "$link" in ''|*/*) return 0 ;; esac
+    [ -x "$(codex_bin_dir)/$link/bin/codex" ] || return 0
+    printf '%s' "$link"
+}
+
+# Point the link at VERSION, in one step where the host can: a launch that
+# reads it meanwhile must find the old version or the new one.
+codex_switch() {
+    local dir=$1 version=$2
+    ln -s "$version" "$dir/.current.$$" || return 1
+    if mv -Tf "$dir/.current.$$" "$dir/current" 2>/dev/null; then return 0; fi
+    rm -f "$dir/.current.$$"
+    ln -sfn "$version" "$dir/current"
+}
+
+# Everything but the two versions named: the one now in use, and the one
+# before it, which a session started earlier may still be running from.
+codex_prune() {
+    local dir=$1 keep=$2 also=$3 d name
+    for d in "$dir"/*; do
+        if [ ! -d "$d" ] || [ -L "$d" ]; then continue; fi
+        name=${d##*/}
+        if [ "$name" = "$keep" ] || [ "$name" = "$also" ]; then continue; fi
+        chmod -R u+rwX "$d" 2>/dev/null || true
+        rm -rf "$d"
+    done
+}
+
+# Run once the proxy is up, and through it: npm runs the scripts of what it
+# installs, and they get the session's confinement, not the host's network.
+# The only directory they can write is the new version's own.
+agent_apptainer_prepare() {
+    local dir latest current new out version log
+    dir=$(codex_bin_dir)
+    current=$(codex_current)
+    CODEX_DIR=''
+    [ -z "$current" ] || CODEX_DIR="$dir/$current"
+
+    latest=''
+    if have curl; then
+        latest=$(curl -fsSL --max-time 5 https://registry.npmjs.org/@openai/codex/latest 2>/dev/null \
+            | { jq -r .version 2>/dev/null || grep -o '"version":"[^"]*"' | head -1 | cut -d'"' -f4; })
+        latest=$(printf '%s' "$latest" | tr -d ' \r\n')
+        # It becomes a directory name and an argument to npm.
+        case "$latest" in null|*[!A-Za-z0-9.+_-]*) latest='' ;; esac
+        if [ -z "$latest" ] && [ -n "$current" ]; then
+            lwarn "npm version check failed; running the installed Codex $current"
+            return 0
+        fi
+    elif [ -n "$current" ]; then
+        return 0
+    fi
+    if [ -n "$current" ] && [ "$latest" = "$current" ]; then return 0; fi
+
+    private_dir "$dir"
+    # One install at a time, where there is a way to say so. Without one the
+    # worst is two downloads of the same thing: each goes into a directory
+    # of its own and is moved into place whole.
+    if have flock; then
+        exec 7> "$dir/.lock"
+        if flock -w 300 7; then
+            current=$(codex_current)
+            [ -z "$current" ] || CODEX_DIR="$dir/$current"
+            if [ -n "$latest" ] && [ "$latest" = "$current" ]; then exec 7>&-; return 0; fi
+            # Whatever an install that was killed left behind.
+            rm -rf "$dir"/.new.* 2>/dev/null || true
+        fi
+    fi
+
+    if [ -n "$latest" ]; then
+        printf 'sandbox: Codex %s available (have: %s); installing it — this can take a minute...\n' \
+            "$latest" "${current:-none}" >&2
+    else
+        printf 'sandbox: Codex is not installed yet; installing the latest release — this can take a minute...\n' >&2
+    fi
+    new="$dir/.new.$$"
+    log="$APT_SESS/codex-install.log"
+    rm -rf "$new"
+    mkdir "$new" || ldie "cannot create $new"
+    session_env_reset
+    apptainer_network_env
+    APT_BINDS=()
+    apptainer_bind "$APT_RT/sock" /egress ro
+    apptainer_bind "$new" /opt/agent-sandbox/codex rw
+    # shellcheck disable=SC2016  # $1 is the container shell's
+    if out=$(apptainer_aux sh -c 'npm install -g --prefix /opt/agent-sandbox/codex --no-fund --no-audit --loglevel=error "@openai/codex@$1" >&2 && /opt/agent-sandbox/codex/bin/codex --version' sh "${latest:-latest}" 2>"$log"); then
+        version=$latest
+        [ -n "$version" ] || version=$(printf '%s\n' "$out" | sed -n 's/^[^0-9]*\([0-9][0-9A-Za-z.+_-]*\).*/\1/p' | head -1)
+    else
+        version=''
+    fi
+    session_env_reset
+
+    if [ -n "$version" ] && [ -x "$new/bin/codex" ]; then
+        if [ -d "$dir/$version" ]; then
+            chmod -R u+rwX "$new" 2>/dev/null || true
+            rm -rf "$new"
+        else
+            mv "$new" "$dir/$version" || ldie "cannot install Codex into $dir/$version"
+        fi
+        codex_switch "$dir" "$version" || ldie "cannot switch $dir/current to $version"
+        codex_prune "$dir" "$version" "$current"
+        CODEX_DIR="$dir/$version"
+        printf 'sandbox: now on Codex %s\n' "$version" >&2
+    else
+        grep -v '^[[:space:]]*$' "$log" 2>/dev/null | tail -n 6 | sed 's/^/sandbox:   /' >&2
+        chmod -R u+rwX "$new" 2>/dev/null || true
+        rm -rf "$new"
+        if [ -n "$current" ]; then
+            lwarn "could not install Codex ${latest:-latest}; running the installed Codex $current"
+        else
+            ldie "Codex is not installed yet, and installing it failed (above); there is nothing to run"
+        fi
+    fi
+    exec 7>&-
+}
+
+agent_apptainer_binds() {
+    apptainer_bind "$CONFIG_DIR" /home/agent/.codex rw
+    [ -z "$CODEX_DIR" ] || apptainer_bind "$CODEX_DIR" /opt/agent-sandbox/codex ro
+}
+
+agent_apptainer_doctor() {
+    local current
+    current=$(codex_current)
+    if [ -n "$current" ]; then
+        printf '  codex               %s (in %s)\n' "$current" "$(codex_bin_dir)"
+    else
+        printf '  codex               not installed yet — the first session installs it\n'
+    fi
+}
+
+apptainer_login_status() {
+    local current
+    current=$(codex_current)
+    if [ -z "$current" ]; then
+        printf 'Codex is not installed yet: the first session installs it\n'
+        return 0
+    fi
+    session_env_reset
+    apptainer_network_env
+    APT_BINDS=()
+    apptainer_bind "$1" /home/agent/.codex rw
+    apptainer_bind "$(codex_bin_dir)/$current" /opt/agent-sandbox/codex ro
+    apptainer_bind "$APT_RT/sock" /egress ro
+    apptainer_aux codex login status 2>&1
+    session_env_reset
 }
 
 launcher_main "$@"

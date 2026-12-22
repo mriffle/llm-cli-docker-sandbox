@@ -73,8 +73,29 @@ common_setup() {
     unset FAKE_APPTAINER_PROBE_SECCOMP FAKE_APPTAINER_PROBE_CAPS FAKE_APPTAINER_PROBE_PRIVS FAKE_APPTAINER_PROBE_NET
     unset FAKE_APPTAINER_SELFTEST_RC FAKE_APPTAINER_ARGV FAKE_APPTAINER_ENV
     unset APPTAINER_BIND APPTAINER_BINDPATH APPTAINER_TMPDIR APPTAINER_CACHEDIR SINGULARITY_BIND
+    unset FAKE_APPTAINER_FDS FAKE_APPTAINER_FULLENV FAKE_APPTAINER_CONF FAKE_APPTAINER_LIBEXEC
+    unset FAKE_APPTAINER_PROXY_RC FAKE_APPTAINER_PROXY_NO_SOCKET FAKE_APPTAINER_PROXY_PIDFILE
+    unset FAKE_APPTAINER_SESSION_RC FAKE_APPTAINER_SESSION_SLEEP FAKE_APPTAINER_SESSION_PIDFILE
+    unset FAKE_APPTAINER_GPUS FAKE_APPTAINER_ALWAYS_NV FAKE_APPTAINER_NO_USERNS
+    unset FAKE_APPTAINER_NPM_RC FAKE_APPTAINER_CONNECT
+    unset SANDBOX_HOST_SERVICES
     export FAKE_APPTAINER_LOG="$TESTDIR/apptainer.log"
     : > "$FAKE_APPTAINER_LOG"
+    # A session keeps its files under a directory with a fixed name in /tmp,
+    # and tries the user's runtime directory for its socket. Neither is the
+    # real one from a test.
+    export SANDBOX_SESSION_DIR="$TESTDIR/sessions"
+    mkdir -p "$SANDBOX_SESSION_DIR"
+    unset XDG_RUNTIME_DIR
+    # The launcher starts apptainer with nothing of its own environment but a
+    # few names, and the stand-in is steered through its environment: this
+    # lets the stand-in's own settings through, and nothing else.
+    export SANDBOX_FAKE_KEEP_ENV='FAKE_*'
+    # What the launcher reads of this machine for a GPU and for nesting. The
+    # machine this was written on is WSL2 with a GPU; a macOS runner has no
+    # /dev/fuse.
+    export SANDBOX_FAKE_WSL_GPU=no
+    export SANDBOX_FAKE_DEV_FUSE=yes
     # An image is built under a directory with a fixed name in /tmp. Not the
     # real one, from a test.
     export SANDBOX_APPTAINER_TMPDIR="$TESTDIR/buildtmp"
@@ -144,7 +165,8 @@ path_without() {
     done
     for t in bash sh env id date tr cut head tail find mkdir rmdir rm cp mv ln chmod \
              stat cat grep sed awk sort uniq wc basename dirname mktemp df cksum \
-             sha256sum shasum touch tee pwd sleep timeout uname expr getent xargs pwsh; do
+             sha256sum shasum touch tee pwd sleep timeout uname expr getent xargs pwsh \
+             mkfifo readlink setsid flock cmp; do
         case "$skip" in *" $t "*) continue ;; esac
         command -v "$t" >/dev/null 2>&1 && ln -sf "$(command -v "$t")" "$dir/$t"
     done

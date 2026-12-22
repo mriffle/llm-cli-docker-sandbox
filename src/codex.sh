@@ -122,6 +122,11 @@ agent_apptainer_post_build() {
     fi
 }
 
+# Under Apptainer, Codex is not in the image: the launcher installs it beside
+# the image, one directory a version, and `current` is a link to the one in
+# use. The installer only reports on that directory, and removes it.
+codex_bin_dir() { printf '%s/codex-bin' "$(apptainer_state_dir)"; }
+
 agent_check_extra() {
     local codex_version
     if [ -f "$SRC_DIR/config.toml" ]; then
@@ -129,16 +134,32 @@ agent_check_extra() {
     else
         printf '  config.toml         %smissing%s\n' "$C_YELLOW" "$C_RESET"
     fi
-    if image_exists "$IMAGE"; then
+    if manifest_has_runtime docker && have docker && image_exists "$IMAGE"; then
         codex_version=$(image_label "$IMAGE" codex_version)
         printf '  codex in image      %s\n' "${codex_version:-unknown (built without a pin)}"
+    fi
+    if manifest_has_runtime apptainer; then
+        codex_version=$(readlink "$(codex_bin_dir)/current" 2>/dev/null || printf '')
+        if [ -n "$codex_version" ] && [ -d "$(codex_bin_dir)/$codex_version" ]; then
+            printf '  Codex               %s (installed by the launcher, in %s)\n' "$codex_version" "$(codex_bin_dir)"
+        else
+            printf '  Codex               not installed yet (the first session under Apptainer installs it)\n'
+        fi
     fi
 }
 
 agent_uninstall_extra() {
+    local dir
     if [ -f "$SRC_DIR/config.toml" ]; then
         rm -f "$SRC_DIR/config.toml"
         ok "removed $SRC_DIR/config.toml"
+    fi
+    # A program, not a login: it goes with the image, whether or not --purge.
+    dir=$(codex_bin_dir)
+    if [ -d "$dir" ]; then
+        chmod -R u+rwX "$dir" 2>/dev/null || true
+        if rm -rf "$dir"; then ok "removed $dir"; fi
+        rmdir "$(apptainer_state_dir)" 2>/dev/null || true
     fi
     return 0
 }

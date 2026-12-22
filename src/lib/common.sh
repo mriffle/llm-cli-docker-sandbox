@@ -1982,6 +1982,9 @@ apptainer_uninstall() {
     # The profiles serve both agents: they go with the last image.
     for f in "$state"/*.sif; do [ ! -e "$f" ] || other=1; done
     if [ -z "$other" ]; then rm -f "$state"/seccomp-*.json; fi
+    # Where a session's socket goes when its own directory cannot hold one.
+    # Empty unless a launcher was killed there.
+    rmdir "$state/run" 2>/dev/null || true
     rmdir "$state" 2>/dev/null || true
 }
 

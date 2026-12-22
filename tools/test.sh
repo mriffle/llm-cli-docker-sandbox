@@ -102,7 +102,8 @@ if wants lint; then
                 bad "shellcheck reported findings"
             fi
             if shellcheck --severity=style --shell=bash \
-                 "$ROOT"/src/lib/common.sh "$ROOT"/src/assets/launcher-common.sh; then
+                 "$ROOT"/src/lib/common.sh "$ROOT"/src/assets/launcher-common.sh \
+                 "$ROOT"/src/assets/launcher-apptainer.sh; then
                 pass "shellcheck (shared fragments)"
             else
                 bad "shellcheck reported findings in src/"

@@ -1,0 +1,582 @@
+#!/usr/bin/env bats
+# Sessions under the Apptainer runtime, started by the launchers themselves
+# against a real Apptainer: what a session is confined by, what it can reach
+# and through what, what survives it, and what happens to the proxy when the
+# launcher goes away.
+#
+# install.bats beside this file builds the images and starts containers by
+# hand. Here nothing is started by hand: every session is the launcher's own,
+# so what is checked is what a user gets. The integration tier says what the
+# launcher asks of Apptainer; this says what Apptainer then does.
+#
+# To look around inside a session, `claude` in it is replaced by a script.
+# The session's PATH begins with ~/.local/bin, which is the login's own
+# directory on this machine, so a script left there as `claude` is what the
+# launcher's session runs, with everything else exactly as it is for the
+# real one.
+#
+# Needs Linux, an Apptainer of 1.2 or later that can build, and the internet;
+# anywhere else it skips. CI sets SANDBOX_E2E_REQUIRE_APPTAINER_RUNTIME=1,
+# which turns the skip into a failure.
+
+REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
+
+usable_apptainer() {
+    [ "$(uname -s)" = Linux ] || return 1
+    command -v apptainer >/dev/null 2>&1 || return 1
+    apptainer --version >/dev/null 2>&1 || return 1
+    case "$(uname -m)" in x86_64|aarch64|arm64) ;; *) return 1 ;; esac
+}
+
+need_apptainer() {
+    if usable_apptainer; then return 0; fi
+    if [ -n "${SANDBOX_E2E_REQUIRE_APPTAINER_RUNTIME:-}" ]; then
+        echo "an Apptainer that can be used is required here (SANDBOX_E2E_REQUIRE_APPTAINER_RUNTIME)" >&2
+        return 1
+    fi
+    skip "no usable Apptainer on this machine"
+}
+
+e2e_env() {
+    export HOME="$E2E_HOME"
+    export XDG_DATA_HOME="$E2E_HOME/.local/share"
+    export XDG_CACHE_HOME="$E2E_HOME/.cache"
+    export SANDBOX_APPTAINER_TMPDIR="$E2E_TMP/build"
+    export SANDBOX_SESSION_DIR="$E2E_TMP/sess"
+    export SANDBOX_NO_UPDATE_CHECK=1 NO_COLOR=1
+    export SANDBOX_RUNTIME=apptainer
+    export GIT_CONFIG_GLOBAL="$E2E_HOME/.gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+    unset XDG_CONFIG_HOME GH_TOKEN GITHUB_TOKEN SANDBOX_PROFILE SANDBOX_GIT SANDBOX_NO_GIT
+    unset SANDBOX_APPTAINER SANDBOX_GPU SANDBOX_NO_GPU SANDBOX_HOST_SERVICES SANDBOX_DOCKER SANDBOX_WORKDIR
+}
+
+setup_file() {
+    need_apptainer
+    export E2E_HOME="$BATS_FILE_TMPDIR/home"
+    mkdir -p "$E2E_HOME"
+    # Short, and directly under /tmp: a build unpacks an image here, and a
+    # session keeps its home here.
+    E2E_TMP=$(mktemp -d /tmp/sbx-run.XXXXXX)
+    export E2E_TMP
+    mkdir -p "$E2E_TMP/build" "$E2E_TMP/sess"
+    e2e_env
+    unset SANDBOX_RUNTIME
+    git config --global user.name "Ada Lovelace"
+    git config --global user.email "ada@example.com"
+
+    # Claude's image with Apptainer in it, for the nesting tests.
+    bash "$REPO_ROOT/install/claude.sh" --runtime apptainer --with-apptainer --no-path-edit \
+        > "$BATS_FILE_TMPDIR/claude.out" 2> "$BATS_FILE_TMPDIR/claude.err"
+    echo "$?" > "$BATS_FILE_TMPDIR/claude.rc"
+    bash "$REPO_ROOT/install/codex.sh" --runtime apptainer --no-path-edit \
+        > "$BATS_FILE_TMPDIR/codex.out" 2> "$BATS_FILE_TMPDIR/codex.err"
+    echo "$?" > "$BATS_FILE_TMPDIR/codex.rc"
+}
+
+teardown_file() {
+    [ -n "${E2E_TMP:-}" ] || return 0
+    chmod -R u+rwX "$E2E_TMP" 2>/dev/null || true
+    rm -rf "$E2E_TMP"
+}
+
+setup() {
+    need_apptainer
+    e2e_env
+    STATE="$XDG_DATA_HOME/agent-sandbox/apptainer"
+    BASE="$SANDBOX_SESSION_DIR/agent-sandbox-$(id -u)"
+    LAUNCH="$HOME/.local/bin/claude-sandbox"
+    CODEX="$HOME/.local/bin/codex-sandbox"
+    PROJECT="$E2E_TMP/proj"
+    mkdir -p "$PROJECT"
+    cd "$PROJECT"
+    BG=''
+}
+
+teardown() {
+    [ -z "${BG:-}" ] || kill "$BG" 2>/dev/null || true
+}
+
+fail_with() { printf '%s\n' "$1" >&2; printf -- '--- output ---\n%s\n' "${output:-<none>}" >&2; return 1; }
+assert_success() { [ "$status" -eq 0 ] || fail_with "expected success, got $status"; }
+assert_status() { [ "$status" -eq "$1" ] || fail_with "expected exit $1, got $status"; }
+assert_output_contains() { case "$output" in *"$1"*) return 0 ;; *) fail_with "expected output to contain: $1" ;; esac; }
+refute_output_contains() { case "$output" in *"$1"*) fail_with "expected output NOT to contain: $1" ;; *) return 0 ;; esac; }
+
+# stand_in SCRIPT — from here on `claude` in a session is this shell script.
+stand_in() {
+    mkdir -p "$STATE/claude-local/bin"
+    rm -f "$STATE/claude-local/bin/claude"
+    printf '#!/bin/sh\n%s\n' "$1" > "$STATE/claude-local/bin/claude"
+    chmod 755 "$STATE/claude-local/bin/claude"
+}
+
+# Nothing of a session's is left: its directory is gone, and so is every
+# process that was started from it. The pattern is a path of this file's own.
+nothing_left() {
+    local i=0
+    [ -z "$(ls -A "$BASE" 2>/dev/null)" ] || fail_with "left in $BASE: $(ls -A "$BASE")"
+    while pgrep -u "$(id -u)" -f "$SANDBOX_SESSION_DIR/agent-sandbox" >/dev/null 2>&1 && [ "$i" -lt 30 ]; do
+        sleep 0.1; i=$((i + 1))
+    done
+    ! pgrep -u "$(id -u)" -f "$SANDBOX_SESSION_DIR/agent-sandbox" >/dev/null 2>&1 \
+        || fail_with "still running: $(pgrep -u "$(id -u)" -af "$SANDBOX_SESSION_DIR/agent-sandbox")"
+}
+
+# The one-line answer to a request through the relay, from inside a session.
+ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); let d = \"\"; s.on(\"connect\", () => s.write(process.argv[1] + \"\\r\\n\\r\\n\")); s.on(\"data\", x => { d += x; }); s.on(\"close\", () => console.log(process.argv[2] + \"=\" + d.split(\"\\r\\n\")[0])); s.on(\"error\", e => console.log(process.argv[2] + \"=ERR \" + e.code)); setTimeout(() => process.exit(), 15000).unref()" "$1" "$2"; }'
+
+# ---------------------------------------------------------------------------
+# The real agents, started by the launcher
+# ---------------------------------------------------------------------------
+
+@test "session: both images are built, and nothing else of this file runs without them" {
+    [ "$(cat "$BATS_FILE_TMPDIR/claude.rc")" = 0 ] || { tail -40 "$BATS_FILE_TMPDIR/claude.err" >&2; false; }
+    [ "$(cat "$BATS_FILE_TMPDIR/codex.rc")" = 0 ] || { tail -40 "$BATS_FILE_TMPDIR/codex.err" >&2; false; }
+    grep -q '^apptainer=1$' "$STATE/claude.sif.labels"
+}
+
+@test "session: claude-sandbox --version runs Claude Code, installing it into the login's directory the first time" {
+    run "$LAUNCH" --version
+    assert_success
+    assert_output_contains 'sandbox: Apptainer runtime (apptainer '
+    assert_output_contains 'sandbox: moving Claude Code into the claude-local volume (once)...'
+    assert_output_contains 'sandbox: done; Claude Code now updates itself there'
+    assert_output_contains '(Claude Code)'
+    [ -L "$STATE/claude-local/bin/claude" ] || fail_with "nothing was installed into claude-local"
+    nothing_left
+    # And the second time it is simply there. The flag means the same.
+    unset SANDBOX_RUNTIME
+    run "$LAUNCH" --sandbox-runtime=apptainer --version
+    assert_success
+    refute_output_contains 'moving Claude Code'
+    assert_output_contains '(Claude Code)'
+    nothing_left
+}
+
+@test "session: Claude Code reaches its API through the proxy, and gets the API's own answer to a key that is not one" {
+    # As far as a test can go without an account: the request leaves the
+    # session, crosses the relay and the proxy, and the answer is Anthropic's.
+    printf '{"env":{"ANTHROPIC_API_KEY":"sk-ant-api03-not-a-key"}}\n' > "$STATE/claude-config/settings.json"
+    run "$LAUNCH" -p "say hi" < /dev/null
+    rm -f "$STATE/claude-config/settings.json"
+    assert_output_contains 'Invalid API key'
+    nothing_left
+}
+
+@test "session: with no runtime named the launch is Docker's, and does not turn to the Apptainer that is set up" {
+    unset SANDBOX_RUNTIME
+    # Whatever Docker is or is not on this machine, there is no Docker
+    # sandbox for this home: the launch must fail, and say where Apptainer is.
+    run "$LAUNCH" --version
+    [ "$status" -ne 0 ] || fail_with "a launch that named no runtime succeeded"
+    refute_output_contains '(Claude Code)'
+    assert_output_contains 'Apptainer is also set up here: rerun with --sandbox-runtime=apptainer'
+    nothing_left
+}
+
+@test "session: codex-sandbox installs Codex beside the image through the proxy, and runs it from a read-only bind" {
+    run "$CODEX" --version
+    assert_success
+    assert_output_contains '); installing it'
+    assert_output_contains 'sandbox: now on Codex '
+    assert_output_contains 'codex-cli '
+    local v
+    v=$(readlink "$STATE/codex-bin/current")
+    [ -x "$STATE/codex-bin/$v/bin/codex" ] || fail_with "no Codex in $STATE/codex-bin/$v"
+    assert_output_contains "codex-cli $v"
+    [ -z "$(ls -A "$STATE/codex-bin" | grep '^\.new')" ]
+    nothing_left
+    run "$CODEX" --version
+    assert_success
+    refute_output_contains 'installing it'
+    assert_output_contains "codex-cli $v"
+    # Asked of Codex itself, in a container of its own.
+    run "$CODEX" --sandbox-list-profiles
+    assert_success
+    assert_output_contains 'Codex CLI logins for'
+    assert_output_contains 'not logged in'
+    nothing_left
+}
+
+@test "session: doctor finds every protection on, the proxy working, and leaves nothing" {
+    run "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains '  runtime             apptainer'
+    assert_output_contains '  system-call filter  on'
+    assert_output_contains '  privileges          none, and none can be gained'
+    assert_output_contains '  network of its own  none'
+    assert_output_contains '  proxy               ok — reached api.anthropic.com through it'
+    assert_output_contains '  apptainer in image  yes'
+    assert_output_contains '  nested containers   ok'
+    nothing_left
+    run "$CODEX" --sandbox-doctor
+    assert_success
+    assert_output_contains '  proxy               ok — reached api.openai.com through it'
+    assert_output_contains '  codex               '
+    nothing_left
+}
+
+# ---------------------------------------------------------------------------
+# What a session is confined by (APPTAINER-PLAN.md, section 6)
+# ---------------------------------------------------------------------------
+
+@test "confined: its own user, its own home, the project, and nothing of the host's environment or descriptors" {
+    stand_in '
+        echo "id=$(id -un) uid=$(id -u) home=$HOME pwd=$PWD args=$*"
+        echo "secret=[${MODULE_SECRET-unset}] evil=[${EVIL-unset}] bind=[${APPTAINER_BIND-unset}] xdg=[${XDG_DATA_HOME-unset}]"
+        echo "net=$SANDBOX_NETWORK proxy=$HTTPS_PROXY node=$NODE_USE_ENV_PROXY"
+        echo "git=$(git config --get user.name) <$(git config --get user.email)>"
+        echo "fds=$(ls /proc/self/fd | tr "\n" " ")"
+        ls /home 2>/dev/null | sed "s/^/home-entry=/"
+        test -e "$HOSTHOME" && echo "host-home-visible"
+        echo "pid1=$(cat /proc/1/comm)"
+        echo done'
+    export MODULE_SECRET=hunter2 APPTAINERENV_EVIL=1 APPTAINER_BIND=/etc APPTAINERENV_HOSTHOME="$HOME"
+    run "$LAUNCH" one "two words" 5</dev/null
+    assert_success
+    assert_output_contains "id=$(id -un) uid=$(id -u) home=/home/agent pwd=$PROJECT args=one two words"
+    assert_output_contains 'secret=[unset] evil=[unset] bind=[unset] xdg=[unset]'
+    assert_output_contains 'net=proxy proxy=http://127.0.0.1:3128 node=1'
+    assert_output_contains 'git=Ada Lovelace <ada@example.com>'
+    # The listing itself is the fourth.
+    assert_output_contains 'fds=0 1 2 3 '
+    # /home is the image's: the agent's, and the one the base image came
+    # with. Nobody's from this machine.
+    assert_output_contains 'home-entry=agent'
+    [ -z "$(printf '%s\n' "$output" | sed -n 's/^home-entry=//p' | grep -v -x -e agent -e node)" ] \
+        || fail_with "something of the host's /home is in the session"
+    refute_output_contains 'host-home-visible'
+    assert_output_contains 'pid1=appinit'
+    nothing_left
+}
+
+@test "confined: filtered, unprivileged, no way to a namespace or a mount, and orphans are reaped" {
+    stand_in '
+        grep -E "^(Seccomp|NoNewPrivs|CapEff):" /proc/self/status | tr -s "\t " " "
+        unshare -Ur true 2>&1 | head -1
+        unshare -m true 2>&1 | head -1
+        python3 -c "import ctypes, os; r = ctypes.CDLL(None, use_errno=True).mount(b\"none\", b\"/mnt\", b\"tmpfs\", 0, None); print(\"mount=\" + os.strerror(ctypes.get_errno()))"
+        node -e "new (require(\"worker_threads\").Worker)(\"1\", {eval: true}).on(\"exit\", () => console.log(\"thread-ok\"))"
+        ( sleep 0.3 & ) ; sleep 1
+        echo "zombies=$(ps -eo stat= | grep -c Z)"
+        touch /usr/local/x 2>&1 | sed "s/^/rootfs: /"
+        dd if=/dev/zero of=/tmp/big bs=1M count=100 2>/dev/null && echo "tmp=$(du -m /tmp/big | cut -f1)"
+        echo home > "$HOME/note" && echo "home-writable"'
+    run "$LAUNCH"
+    assert_success
+    assert_output_contains 'Seccomp: 2'
+    assert_output_contains 'NoNewPrivs: 1'
+    assert_output_contains 'CapEff: 0000000000000000'
+    assert_output_contains 'unshare failed: Operation not permitted'
+    assert_output_contains 'mount=Operation not permitted'
+    assert_output_contains 'thread-ok'
+    assert_output_contains 'zombies=0'
+    assert_output_contains 'rootfs: touch: cannot touch'
+    assert_output_contains 'Read-only file system'
+    # On disk, not the 64 MiB a container gets by default.
+    assert_output_contains 'tmp=100'
+    assert_output_contains 'home-writable'
+    nothing_left
+}
+
+@test "confined: clone3 answers ENOSYS traced or not, and a tracer cannot ask for seccomp events" {
+    cp "$REPO_ROOT/tests/fixtures/c/clone3-probe.c" "$PROJECT/clone3-probe.c"
+    stand_in 'gcc -static -O1 -o /tmp/probe clone3-probe.c 2>&1 && /tmp/probe'
+    run "$LAUNCH"
+    rm -f "$PROJECT/clone3-probe.c"
+    assert_success
+    assert_output_contains 'clone3(plain): errno=38'
+    assert_output_contains 'clone3(CLONE_NEWUSER): errno=38'
+    assert_output_contains 'unshare(CLONE_NEWUSER): errno=1 '
+    assert_output_contains 'PTRACE_SEIZE asking for seccomp events: errno=1 '
+    assert_output_contains 'plain PTRACE_SEIZE: OK'
+    assert_output_contains 'PTRACE_SETOPTIONS asking for seccomp events: errno=1 '
+    assert_output_contains 'traced clone3(CLONE_NEWUSER): errno=38'
+}
+
+@test "network: out through the proxy and only through it; no interface, no route, no DNS, no socket of the host's" {
+    stand_in '
+        echo "interfaces=$(awk -F: "NR > 2 { gsub(/ /, \"\", \$1); printf \"%s \", \$1 }" /proc/net/dev)"
+        echo "abstract=$(grep -c "@" /proc/net/unix)"
+        getent hosts github.com >/dev/null 2>&1 && echo dns-works || echo no-dns
+        node -e "const s = require(\"net\").connect({host: \"1.1.1.1\", port: 443, timeout: 4000}); const say = r => { console.log(\"direct=\" + r); process.exit(); }; s.on(\"connect\", () => say(\"open\")); s.on(\"error\", () => say(\"none\")); s.on(\"timeout\", () => say(\"none\"))"
+        echo "curl=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 30 https://github.com/ 2>&1)"
+        node -e "fetch(\"https://api.anthropic.com/\", {signal: AbortSignal.timeout(30000)}).then(r => console.log(\"fetch=answered\"), e => console.log(\"fetch=FAILED \" + ((e.cause && (e.cause.code || e.cause.message)) || e.message)))"
+        git ls-remote https://github.com/apptainer/apptainer HEAD 2>&1 | cut -c1-40 | sed "s/^/git=/"
+        touch /egress/x 2>&1 | sed "s/^/egress: /"
+        ls /egress | tr "\n" " "; echo'
+    run "$LAUNCH"
+    assert_success
+    assert_output_contains 'interfaces=lo '
+    assert_output_contains 'abstract=0'
+    assert_output_contains 'no-dns'
+    assert_output_contains 'direct=none'
+    assert_output_contains 'curl=200'
+    assert_output_contains 'fetch=answered'
+    [ "$(printf '%s\n' "$output" | sed -n 's/^git=//p' | tr -d '0-9a-f\t ')" = '' ] || fail_with "git ls-remote did not answer with a commit"
+    [ -n "$(printf '%s\n' "$output" | sed -n 's/^git=//p')" ]
+    assert_output_contains 'egress: touch: cannot touch'
+    assert_output_contains 'e.sock ready'
+}
+
+@test "network: the proxy refuses this machine, plain http and what is not a CONNECT; --sandbox-host-services opens the machine's own address and not loopback" {
+    local own
+    own=$(hostname -I 2>/dev/null | awk '{ print $1 }')
+    stand_in "$ASK"'
+        ask "CONNECT 127.0.0.1:22 HTTP/1.1" loopback
+        ask "CONNECT localhost:22 HTTP/1.1" localhost
+        ask "CONNECT 169.254.169.254:80 HTTP/1.1" metadata
+        ask "GET http://example.com/ HTTP/1.1" plainhttp
+        [ -z "$1" ] || ask "CONNECT $1:1 HTTP/1.1" own
+        echo "curlhttp=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 20 http://example.com/ 2>&1)"'
+    run "$LAUNCH" "$own"
+    assert_success
+    assert_output_contains 'loopback=HTTP/1.1 403 Forbidden'
+    assert_output_contains 'localhost=HTTP/1.1 403 Forbidden'
+    assert_output_contains 'metadata=HTTP/1.1 403 Forbidden'
+    assert_output_contains 'plainhttp=HTTP/1.1 405 Method Not Allowed'
+    assert_output_contains 'curlhttp=405'
+    [ -n "$own" ] || skip "this machine reports no address of its own"
+    assert_output_contains 'own=HTTP/1.1 403 Forbidden'
+    run "$LAUNCH" --sandbox-host-services "$own"
+    assert_success
+    # Nothing listens on port 1: what comes back is the failed connection,
+    # which is to say the policy let it be attempted.
+    assert_output_contains 'own=HTTP/1.1 502 Bad Gateway'
+    assert_output_contains 'loopback=HTTP/1.1 403 Forbidden'
+}
+
+# ---------------------------------------------------------------------------
+# What a session is given
+# ---------------------------------------------------------------------------
+
+@test "given: the project is writable as the host's user, and what is mounted read-only is read-only" {
+    local odd="$E2E_TMP/we,ird:pa th\"q"
+    mkdir -p "$E2E_TMP/tree/proj" "$E2E_TMP/tree/other" "$E2E_TMP/ro" "$E2E_TMP/rw" "$odd"
+    echo data > "$E2E_TMP/ro/file"; echo odd > "$odd/file"
+    cd "$E2E_TMP/tree/proj"
+    stand_in '
+        echo made > here && echo "project-writable"
+        cat "$1/file"; touch "$1/x" 2>&1 | sed "s/^/ro: /"
+        echo made > "$2/there" && echo "rw-writable"
+        cat "$3/file"; touch "$3/x" 2>&1 | sed "s/^/odd: /"
+        ls "$4" | tr "\n" " "; echo; touch "$4/other/x" 2>&1 | sed "s/^/parent: /"
+        echo again > here2 && echo "project-still-writable"'
+    # The read-only parent of the project is given last.
+    run "$LAUNCH" --sandbox-ro "$E2E_TMP/ro" --sandbox-rw "$E2E_TMP/rw" --sandbox-ro "$odd" --sandbox-ro "$E2E_TMP/tree" \
+        "$E2E_TMP/ro" "$E2E_TMP/rw" "$odd" "$E2E_TMP/tree"
+    assert_success
+    assert_output_contains 'project-writable'
+    assert_output_contains 'data'
+    assert_output_contains 'ro: touch: cannot touch'
+    assert_output_contains 'rw-writable'
+    # A comma, a colon, a space and a quote in the path.
+    assert_output_contains 'odd'
+    assert_output_contains 'odd: touch: cannot touch'
+    assert_output_contains 'other proj'
+    assert_output_contains 'parent: touch: cannot touch'
+    assert_output_contains 'project-still-writable'
+    [ "$(cat "$E2E_TMP/tree/proj/here")" = made ] && [ "$(cat "$E2E_TMP/rw/there")" = made ]
+    [ "$(stat -c %u "$E2E_TMP/tree/proj/here" 2>/dev/null || stat -f %u "$E2E_TMP/tree/proj/here")" = "$(id -u)" ] || fail_with "a file the session made is not the host user's"
+    [ ! -e "$E2E_TMP/ro/x" ] && [ ! -e "$odd/x" ]
+}
+
+@test "given: a git credential arrives whole, the helper works, and the token is on no command line" {
+    mkdir -p "$E2E_TMP/repo"
+    cd "$E2E_TMP/repo"
+    git init -q . && git remote add origin https://github.com/ada/engine.git
+    # What a shell would expand, were the value ever evaluated by one.
+    export GH_TOKEN='ghp_s3cret$HOME`id`"q'
+    stand_in '
+        printf "protocol=https\nhost=github.com\n\n" | git credential fill | sed "s/^/cred: /"
+        echo "$$" > /tmp/ready; sleep 4'
+    "$LAUNCH" --sandbox-git > "$BATS_TEST_TMPDIR/out" 2>&1 &
+    BG=$!
+    sleep 2.5
+    # While the session runs: no process of this user's has it as an argument.
+    ! ps -u "$(id -u)" -o args= | grep -F 'ghp_s3cret' | grep -v grep \
+        || fail_with "the token is on a command line"
+    wait "$BG"; BG=''
+    output=$(cat "$BATS_TEST_TMPDIR/out")
+    case "$output" in *'cred: username=x-access-token'*) ;; *) fail_with "the helper gave no user name" ;; esac
+    # shellcheck disable=SC2016
+    grep -qxF 'cred: password=ghp_s3cret$HOME`id`"q' "$BATS_TEST_TMPDIR/out" || fail_with "the token did not arrive byte for byte"
+}
+
+@test "given: the login and the binary persist from one session to the next, and the rest of the home does not" {
+    stand_in 'echo kept > "$HOME/.claude/marker"; echo kept > "$HOME/.local/marker"; echo gone > "$HOME/scratch"; echo gone > /tmp/scratch'
+    run "$LAUNCH"
+    assert_success
+    stand_in 'cat "$HOME/.claude/marker" "$HOME/.local/marker"; ls "$HOME/scratch" /tmp/scratch 2>&1 | sed "s/^/later: /"'
+    run "$LAUNCH"
+    assert_success
+    [ "$(printf '%s\n' "$output" | grep -c '^kept$')" -eq 2 ] || fail_with "the login or the binary directory did not persist"
+    refute_output_contains 'later: /home/agent/scratch'
+    [ -f "$STATE/claude-config/marker" ] && [ -f "$STATE/claude-local/marker" ]
+    rm -f "$STATE/claude-config/marker" "$STATE/claude-local/marker"
+}
+
+@test "given: a profile is another login that shares what is recorded per project, and cannot see the default login" {
+    echo secret > "$STATE/claude-config/.credentials.json"
+    stand_in 'mkdir -p "$HOME/.claude/projects/p"; echo memory > "$HOME/.claude/projects/p/MEMORY.md"; echo mine > "$HOME/.claude/settings.json"'
+    run "$LAUNCH"
+    assert_success
+    stand_in '
+        cat "$HOME/.claude/projects/p/MEMORY.md"
+        ls -A "$HOME/.claude" | tr "\n" " "; echo
+        cat "$HOME/.claude/.credentials.json" 2>&1 | sed "s/^/creds: /"
+        echo theirs > "$HOME/.claude/projects/p/from-work"'
+    run "$LAUNCH" --sandbox-profile work
+    assert_success
+    assert_output_contains 'profile work is new'
+    assert_output_contains 'memory'
+    refute_output_contains 'creds: secret'
+    refute_output_contains 'settings.json'
+    assert_output_contains 'file-history paste-cache plans projects'
+    [ "$(stat -c %a "$STATE/claude-profile-work")" = 700 ]
+    [ -f "$STATE/claude-config/projects/p/from-work" ] || fail_with "what the profile recorded is not in the shared store"
+    run "$LAUNCH" --sandbox-list-profiles
+    assert_success
+    assert_output_contains '  work           '
+    run "$LAUNCH" --sandbox-delete-profile work --yes
+    assert_success
+    [ ! -e "$STATE/claude-profile-work" ] && [ -f "$STATE/claude-config/projects/p/MEMORY.md" ]
+    rm -rf "$STATE/claude-config/.credentials.json" "$STATE/claude-config/projects" "$STATE/claude-config/settings.json"
+}
+
+# ---------------------------------------------------------------------------
+# The proxy's lifetime
+# ---------------------------------------------------------------------------
+
+@test "lifetime: Ctrl-C is the session's, and the proxy outlives it" {
+    # The interrupt goes to every process in the terminal's foreground, as it
+    # does when a key is pressed. The session handles it and goes on, and
+    # still has a network.
+    stand_in 'trap "echo interrupted" INT; echo "$$" > /tmp/up; sleep 3 & wait; sleep 1
+        echo "after=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 30 https://github.com/ 2>&1)"'
+    setsid bash "$LAUNCH" > "$BATS_TEST_TMPDIR/out" 2>&1 < /dev/null &
+    BG=$!
+    sleep 2
+    kill -INT -- "-$BG"
+    local i=0
+    while kill -0 "$BG" 2>/dev/null && [ "$i" -lt 400 ]; do sleep 0.1; i=$((i + 1)); done
+    ! kill -0 "$BG" 2>/dev/null || fail_with "the session did not end"
+    BG=''
+    output=$(cat "$BATS_TEST_TMPDIR/out")
+    assert_output_contains 'interrupted'
+    assert_output_contains 'after=200'
+    nothing_left
+}
+
+@test "lifetime: a launcher that is stopped takes its session, its proxy and its directory with it" {
+    stand_in 'sleep 60'
+    bash "$LAUNCH" > "$BATS_TEST_TMPDIR/out" 2>&1 < /dev/null &
+    BG=$!
+    local i=0
+    while [ -z "$(ls -A "$BASE"/*.d/rt/sock/ready 2>/dev/null)" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    sleep 1
+    kill -TERM "$BG"
+    i=0
+    while kill -0 "$BG" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    ! kill -0 "$BG" 2>/dev/null || fail_with "the launcher is still running 10 s after SIGTERM"
+    BG=''
+    nothing_left
+}
+
+@test "lifetime: a launcher that is killed outright loses its proxy within seconds, and the next launch sweeps what it left" {
+    stand_in 'sleep 20'
+    bash "$LAUNCH" > "$BATS_TEST_TMPDIR/out" 2>&1 < /dev/null &
+    BG=$!
+    local i=0 proxy
+    while [ -z "$(ls -A "$BASE"/*.d/rt/sock/ready 2>/dev/null)" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    sleep 1
+    proxy=$(pgrep -u "$(id -u)" -f "egress-proxy.js --socket" | head -1)
+    [ -n "$proxy" ] || fail_with "no proxy is running"
+    kill -KILL "$BG"; BG=''
+    i=0
+    while pgrep -u "$(id -u)" -f "$SANDBOX_SESSION_DIR/agent-sandbox.*egress-proxy" >/dev/null 2>&1 && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    ! pgrep -u "$(id -u)" -f "$SANDBOX_SESSION_DIR/agent-sandbox.*egress-proxy" >/dev/null 2>&1 \
+        || fail_with "the proxy is still running 5 s after its launcher was killed"
+    # The session itself is still there, with no network, and so is its
+    # directory. End it by its own process ID, and let the next launch sweep.
+    [ -n "$(ls -A "$BASE")" ] || fail_with "the session directory vanished by itself"
+    for i in $(pgrep -u "$(id -u)" -f "$SANDBOX_SESSION_DIR/agent-sandbox"); do kill "$i" 2>/dev/null || true; done
+    sleep 1
+    stand_in 'echo swept'
+    run "$LAUNCH"
+    assert_success
+    nothing_left
+}
+
+# ---------------------------------------------------------------------------
+# The GPU, and Apptainer inside the session
+# ---------------------------------------------------------------------------
+
+@test "gpu: where the host has one it is in the session, and --sandbox-no-gpu leaves it out" {
+    if [ ! -e /dev/nvidiactl ] && [ ! -e /usr/lib/wsl/lib/libcuda.so.1 ] && ! command -v nvidia-smi >/dev/null 2>&1; then
+        skip "no NVIDIA driver on this machine"
+    fi
+    stand_in 'nvidia-smi -L 2>&1 | head -2; grep -E "^Seccomp:" /proc/self/status'
+    run "$LAUNCH"
+    assert_success
+    assert_output_contains 'sandbox: GPU: '
+    assert_output_contains 'GPU 0: '
+    assert_output_contains 'Seccomp:	2'
+    run "$LAUNCH" --sandbox-no-gpu
+    refute_output_contains 'GPU 0: '
+    refute_output_contains 'sandbox: GPU: '
+}
+
+@test "nested: with --sandbox-apptainer the agent can run a container, pull one through the proxy, and build one" {
+    [ -e /dev/fuse ] || skip "this machine has no /dev/fuse"
+    cat > "$PROJECT/inner.def" <<'EOF'
+Bootstrap: docker
+From: alpine:3.20
+
+%post
+    echo built-inside > /marker
+EOF
+    stand_in '
+        echo "bind=[${APPTAINER_BIND-unset}]"
+        apptainer --version
+        apptainer pull --force /tmp/alpine.sif docker://alpine:3.20 >/tmp/pull.log 2>&1 && echo pulled || { echo pull-failed; tail -5 /tmp/pull.log; }
+        apptainer exec --containall /tmp/alpine.sif sh -c "echo inner-pid1=\$(cat /proc/1/comm) inner-id=\$(id -u)" 2>&1 | tail -1
+        apptainer build --fakeroot --ignore-fakeroot-command /tmp/inner.sif inner.def >/tmp/build.log 2>&1 && echo built || { echo build-failed; tail -5 /tmp/build.log; }
+        apptainer exec /tmp/inner.sif cat /marker 2>&1 | tail -1
+        grep -E "^(NoNewPrivs|CapEff):" /proc/self/status | tr -s "\t " " "'
+    run "$LAUNCH" --sandbox-apptainer
+    rm -f "$PROJECT/inner.def"
+    assert_success
+    assert_output_contains '--sandbox-apptainer: this session can create user namespaces and mount'
+    assert_output_contains 'bind=[unset]'
+    assert_output_contains 'apptainer version '
+    assert_output_contains 'pulled'
+    assert_output_contains 'inner-pid1=appinit'
+    assert_output_contains 'built'
+    assert_output_contains 'built-inside'
+    # Still without privileges of its own.
+    assert_output_contains 'NoNewPrivs: 1'
+    assert_output_contains 'CapEff: 0000000000000000'
+    nothing_left
+}
+
+@test "nested: without the flag the same session cannot" {
+    stand_in 'unshare -Urpfm --mount-proc true 2>&1 | head -1; echo "rc=$?"'
+    run "$LAUNCH"
+    assert_success
+    assert_output_contains 'Operation not permitted'
+}
+
+# ---------------------------------------------------------------------------
+# Taking it away
+# ---------------------------------------------------------------------------
+
+@test "session: --uninstall --purge removes Codex, the images and every login" {
+    unset SANDBOX_RUNTIME
+    run bash "$REPO_ROOT/install/codex.sh" --uninstall --purge --yes
+    assert_success
+    [ ! -e "$STATE/codex-bin" ] || fail_with "Codex was left in $STATE/codex-bin"
+    run bash "$REPO_ROOT/install/claude.sh" --uninstall --purge --yes
+    assert_success
+    [ ! -e "$STATE" ] || fail_with "left under $STATE: $(ls -A "$STATE")"
+}
