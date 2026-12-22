@@ -19,6 +19,30 @@
 > **v1.8.1 (2026-12-20)** fixed the tmux environment bug this plan had put in
 > M0, on its own, because it turned out to hand sessions privileges nobody
 > asked for. M0 no longer includes it; §5.5 says what is left to do there.
+>
+> **2026-12-22.** The owner settled the open question in §5.2: the `.def`
+> files are generated from the Dockerfiles, not written by hand (D9, §2.2).
+> Working that through found a hole in the step wrapper this plan prescribed:
+> `( body ) || exit 1` does not stop a body that relies on `set -e`. §5.2 has
+> the form to use instead. The same day the owner answered the
+> questions the plan had left as "decide" (D10 to D14, §2.2), so **no design
+> question is open.** What remains is unmeasured hosts (§8). Still nothing
+> implemented, and the owner has not yet said to start.
+>
+> Also on 2026-12-22 the owner ruled that **the installer never picks
+> Apptainer by itself** (D15): no `--runtime` flag means Docker, as no
+> `--sandbox-runtime` flag does at launch. That replaced the installer's
+> "Docker if usable, otherwise Apptainer" rule throughout §5.3. He also made
+> it a requirement that Docker users see no regression (D16); §5.10 collects
+> the rules that follow, from a review of this plan against the v1.8.1 code.
+> The follow-up question on upgrades is answered: a plain upgrade means
+> Docker too (D17). The remaining questions were then put to him one at a
+> time, and each answer is in §2.2 (D17 to D32). They changed the shape of
+> the work as well as its details: everything happens on a branch, there is
+> **one release, v1.9.0, after M2** (M0 is no longer released by itself),
+> and the owner tests on a cluster between M0 and M1. **No design question
+> is open.** Nothing is implemented, no branch exists yet, and he has not
+> said to start.
 
 ---
 
@@ -43,8 +67,8 @@ and on 1.1.9, 1.2.5, 1.3.6, 1.5.5 and 1.6.1 unpacked from their release `.deb`s.
 
 | # | Decision | Why |
 |---|---|---|
-| D1 | **Runtime is chosen per launch**: `--sandbox-runtime=docker\|apptainer` (also `--sandbox-runtime X`), or `SANDBOX_RUNTIME`. The installer sets up every runtime the user asks for (`--runtime all` sets up both). | Owner's choice. Images and state differ per runtime, so the user must say which runtime a session uses. **Refinement:** with no `--runtime` flag, a host where Docker works gets Apptainer only when asked, or when the manifest already records it (§5.3). Otherwise every Docker user who also has Apptainer installed would get an unrequested fakeroot build on `--sandbox-upgrade`. Which runtime a launch uses when none is named is D6. |
-| D2 | **Apptainer images are built locally** with `apptainer build --fakeroot` from a hand-maintained `.def` next to each Dockerfile. A test keeps the `.def` and the Dockerfile in step. | Owner's choice. It keeps the current model: readable source, built where it runs. Building from a Dockerfile needs Apptainer ≥1.5 plus a BuildKit or Docker daemon, so it is out. |
+| D1 | **Runtime is chosen per launch**: `--sandbox-runtime=docker\|apptainer` (also `--sandbox-runtime X`), or `SANDBOX_RUNTIME`. The installer sets up every runtime the user asks for (`--runtime all` sets up both). | Owner's choice. Images and state differ per runtime, so the user must say which runtime a session uses. **Refinement (D15, which replaces an earlier one):** with no `--runtime` flag the installer means Docker, always. It never sets up Apptainer unasked, whatever is or is not installed. Which runtime a launch uses when none is named is D6, and it is the same answer. |
+| D2 | **Apptainer images are built locally** with `apptainer build --fakeroot` from a `.def` next to each Dockerfile. **Refinement (D9):** the `.def` is generated from the Dockerfile, not maintained by hand with a test to keep the two in step, as this row first said. | Owner's choice. It keeps the current model: readable source, built where it runs. Building from a Dockerfile needs Apptainer ≥1.5 plus a BuildKit or Docker daemon, so it is out. |
 | D3 | **Network is proxy-only egress.** The sandbox has no network namespace route out. An HTTP CONNECT proxy runs outside it and is reached over a unix socket. There is no SOCKS and no host-network opt-in. | Owner's choice. Unprivileged Apptainer offers only host networking or none. This is the same pattern as Anthropic's `sandbox-runtime`. |
 | D4 | **Linux and WSL2 only.** The PowerShell launcher refuses `apptainer` with a pointer to WSL2. | Apptainer does not run natively on macOS or Windows. |
 | D5 | **Nothing beyond Apptainer.** No pasta, slirp4netns or socat. The proxy and relay are node scripts run with the image's own `node`. | Owner's constraint. Both images are `FROM node:24-slim`. |
@@ -62,15 +86,61 @@ raised a question this plan had not asked. The owner answered them:
 
 What follows from D6:
 - Someone on a cluster sets `SANDBOX_RUNTIME=apptainer` once, in their shell
-  profile, or types the flag. The installer says so when it sets up Apptainer
-  on a host where Docker is not usable, and the launcher's "Docker is not
-  available" error says so whenever an Apptainer image exists (§5.5).
+  profile, or types the flag. The installer says so whenever it sets up
+  Apptainer, and the launcher's "Docker is not available" error says so
+  whenever Apptainer is present on the machine (§5.5, D15).
 - `--sandbox-runtime` and `--sandbox-apptainer` sit side by side and mean
   unrelated things. The help text and the README have to say which is which
   in one line each.
 
 Two things still need building for features that postdate the plan, with no
 decision owed: GPU passthrough (§5.6) and login profiles (§5.3).
+
+### 2.2 Decided on 2026-12-22
+
+| # | Decision | Why |
+|---|---|---|
+| D9 | **The `.def` files are generated from the Dockerfiles.** `tools/build.sh` translates each Dockerfile into its `.def` and the result is committed. Nobody edits a `.def`. §5.2 has the rules. | Owner's choice. A test comparing two hand-written files has to parse the Dockerfile just as a translator does, so writing the second file by hand saves no code and adds a copy of every step to keep current. As specified, that test also checked only `RUN` bodies and `ENV` lines: step order, `ARG` defaults and build-time exports could have drifted past it, and a drifted build fails quietly (§3.1). D2 is otherwise unchanged: the SIF is still built locally, from a readable `.def`. **Revisit if** the two images are ever meant to differ in more than the marked steps; a translator that is mostly exceptions is worse than two files. |
+| D10 | **No `--import-sif` in the first release.** Someone whose Apptainer can run containers but cannot build images gets the precise explanation of §5.3 and nothing more. | Owner's choice. The installer could not verify what is inside an imported image, only what its sidecar file claims. Reopen if a real site turns up that needs it. |
+| D11 | **SingularityCE is refused, by name**, in the installer, the launcher and doctor (§5.3). | Owner's choice. None of the launch or build flags has been measured on it. |
+| D12 | **The proxy refuses plain `http://`.** It handles `CONNECT` and nothing else (§5.7). | Owner's choice. Nothing the spike ran needed plain http, and supporting it means parsing and rewriting requests at the trust boundary. It is a residual difference from Docker (§6). |
+| D13 | **The proxy refuses the host's own addresses by default**: every address that belongs to one of the host's interfaces, not only loopback. A setting allows them: `--sandbox-host-services`, or `SANDBOX_HOST_SERVICES=1` (D18, §5.7). | Owner's choice. Services on a shared node often listen on every address, so refusing loopback alone leaves them reachable. This is stricter than Docker, whose bridge reaches them (§6). |
+| D14 | **An edited Dockerfile is not translated.** Someone who customises the installed Dockerfile edits the `.def` beside it as well (§5.2). | Owner's choice. It follows from D9: the translator runs in this repository and is not shipped. |
+| D15 | **The installer never picks Apptainer by itself.** No `--runtime` flag means Docker, on every machine. If the runtime in force, named or assumed, is not usable, that is an error, and nothing is set up for the other one. When the other runtime is present on the machine, the error says so and gives the commands to use it (§5.3). The launcher follows the same rule (D6, §5.5). | Owner's choice: "I don't like the idea of ever picking apptainer automatically." One rule for the installer and the launcher, and the same on every machine. It also removes a regression: under the earlier rule, a Docker user with Apptainer installed and the daemon stopped would have got an Apptainer build where today they are told how to start Docker. |
+| D16 | **A Docker user sees no regression.** Sessions, logins, memory, volumes, mount paths, flags, exit codes and messages stay as they are at v1.8.1, except for the short list in §5.10. | Owner's requirement: "It's essential we not introduce regressions." |
+| D17 | **A plain upgrade means Docker too.** An upgrade that names no runtime never rebuilds an Apptainer image, even one set up earlier. To upgrade Apptainer, name it, or run `--sandbox-upgrade` from an Apptainer session. The launcher's "new version available" notice, when printed in an Apptainer session, shows the upgrade command with the Apptainer runtime in it (§5.3). | Owner's choice, between this and "a plain upgrade refreshes whatever is installed". One meaning for "no runtime named", and no half-finished upgrades. The few people it costs a second step are each told the exact command. |
+| D18 | **The setting that lets a session reach services on its own machine is `--sandbox-host-services`, with `SANDBOX_HOST_SERVICES=1` as its variable form.** Both forms, as every other on/off setting has. | Owner's choice, over `--sandbox-allow-host` and the variable-only working name `SANDBOX_EGRESS_ALLOW_HOST`. It says what the setting is for, and it does not suggest that localhost works: loopback stays refused with it on (D13). |
+| D19 | **The PowerShell installer gets a `-Runtime` option.** `-Runtime docker` is the same as leaving it out; `-Runtime apptainer` and `-Runtime all` stop with a message pointing to WSL2 and installing nothing (§5.5). | Owner's choice, over adding nothing. It matches what the PowerShell launcher does, and replaces PowerShell's own "parameter cannot be found" error, which reads like a broken installer, with one that says why. |
+| D20 | **Untested kinds of machine are allowed, behind a check the tool makes itself.** A setuid Apptainer install, arm64 and a native-Linux GPU are not refused for being unmeasured. At install time, and in `--sandbox-doctor`, a test container confirms from inside that the protections are really on (the system-call filter, no privileges, no route to the network), and a machine that fails one is refused with the reason (§5.3). The docs list these kinds as untested. | Owner's choice, over refusing them until tested and over allowing them on documentation alone. Clusters with GPUs and older installs are who the feature is for; and the outcome to prevent is a session with a protection quietly missing, which a check on the machine catches and a list of tested machines does not. |
+| D21 | **The cluster is tested after M0 and before M1.** M0 starts without waiting. The owner then runs a prepared script himself on a node of a cluster with Apptainer, and M1 does not begin until the result is in (§7). | Owner's choice, over testing before any work and over testing only before release. M0 is Docker-only and does not depend on the answer; M1 and M2 do, and M2 is the largest piece, so a surprise is cheapest to meet before they are written. |
+| D22 | **A temporary GitHub workflow finds out, during M0, whether GitHub's Ubuntu runner can run unprivileged Apptainer.** On a throwaway branch; the owner sees the file before it is pushed and says when; the branch is deleted once the result is read (§7). | Owner's choice, over waiting for M1's real CI job and over running it himself. M1's automated tests are designed around the answer, and the runner is the one AppArmor machine that can be reached without him. |
+| D23 | **The `errnoRet` limitation is reported to the Apptainer project**, as an ordinary public issue, with no urgency. It is checked for accuracy and for an existing report, drafted during M1, read by the owner, and posted by him or from his account only when he says so (§7). | Owner's choice, over not filing and over deciding after release. A fix would let a later version rest on one rule, as Docker does, and helps others who write filters for Apptainer. It changes nothing about this project's schedule. |
+| D24 | **One release, at the end.** Everything stays on the branch until M2 is finished and tested; then one merge into `main`. M0 is not released by itself, as this plan first said (§7). | Owner's choice, over two releases. It is what the branch is for: `main` is untouched until the whole thing is proven, and a cluster result that sends the design back costs no user anything. Users rebuild once. The small-step test of the Docker change that a separate M0 release offered is made on the branch instead. |
+| D25 | **The release is v1.9.0**, the next minor version (or the next free one, should a fix take that number first). | Owner's choice, over v2.0.0. A minor number says "a new feature, and nothing you rely on has changed", which is the promise of D16 and the project's own pattern (v1.2.0, v1.7.0, v1.8.0 each added a feature). A major number would tell Docker users to expect breakage. |
+| D26 | **Whether a machine can build images is decided by a trial build; the configuration is read only to explain a failure.** If the reading finds nothing wrong, the message shows Apptainer's own error and does not guess (§5.3). | Owner's choice, over a trial build alone and over predicting from the configuration alone. A real attempt is the only reliable answer to "does it work here"; reading the configuration is the only way to tell the user why not. The plan had named both without choosing. |
+| D27 | **The generated `.def` files live in `install/`**, with the other generated files, not in `src/assets` (§5.2). | Owner's choice, over `src/assets` (which this plan first had, for the build script's convenience) and over not committing them. The repository's rule needs no new exception, and the existing staleness check covers them unchanged. |
+| D28 | **Docker-only steps are marked by a comment line in the Dockerfile itself**, `# @docker-only: <reason>`, directly above the step, and the markers stay in the Dockerfile users receive (§5.2). | Owner's choice, over a separate list in the repository (which can drift when a step is edited) and over stripping the markers before shipping (more build logic, and it hides from a customising user which steps are Docker-only). |
+| D29 | **`--sandbox-host-services` in a Docker session is an error**, not a note and not ignored, **in both forms**: the typed flag and `SANDBOX_HOST_SERVICES=1` from the environment. The name stays as D18 has it (§5.7). | Owner's choice; the error is his rule. He raised an Apptainer-specific name (`--sandbox-apptainer-host-services`, or one without the `--sandbox-` prefix) and then kept D18's. What was put to him, not his stated reasons: a name without the prefix would be handed to the agent, and one with it sits beside `--sandbox-apptainer`, which means something else. The error message carries what the name does not: that the setting is the Apptainer runtime's. |
+| D30 | **On native Windows, `SANDBOX_RUNTIME=apptainer` in the environment is an error**, as the typed `--sandbox-runtime=apptainer` already was (§5.5). | Owner's choice, over this plan's original "ignore it with a note and start Docker". It was the last place where the tool would run a runtime other than the one indicated, and it makes Windows behave as macOS does. |
+| D31 | **That importing an image is not supported is said in the README, not in the "cannot build" error** (§5.3). | Owner's choice, over saying nothing anywhere and over a line in the error. The error stays about the remedy; the README answers the "can I do it another way" question honestly, without advertising a workaround nobody tests. |
+| D32 | **Under Apptainer, `--sandbox-no-gpu` is an error on an installation that gives every container the GPU** (a site's `always use nv`). Found by a test container, and only when the setting is given (§5.6). | Owner's choice, over a warning and over leaving it to `--sandbox-doctor`. The user indicated one thing and would silently have got another, which is the pattern D15, D29 and D30 rule out. |
+
+### 2.3 Settled by the implementer, not by the owner
+
+Details with no effect a user would see, decided while writing this plan and
+told to the owner on 2026-12-22. They are not his decisions and can be
+changed without asking, with a reason.
+
+- The proxy reads the host's own addresses at each connection, not once at
+  startup (§5.7 item 5): interfaces come and go during a session.
+- The line about warning when a tmux attach crosses runtimes is removed
+  from §5.5. Session names differ by runtime (§5.3), so it cannot happen.
+- With one release (D24) the launcher's "oldest image it will drive" starts
+  as v1.9.0; there is no older Apptainer image.
+- A value of `-Runtime` the PowerShell installer does not know is refused
+  with the list of accepted ones (D19).
+- The translator is `tools/gen-def.sh`, called from `tools/build.sh`, and
+  the Apptainer-only parts come from `src/assets/<agent>.def.in` (§5.2).
 
 ## 3. What was measured (evidence)
 
@@ -119,7 +189,7 @@ profile and `--net --network=none`. The harness is in Appendix D.
 | Inside `%post` | `HOME=/root`, uid 0, and `/tmp` is the host's disk, not the 64 MiB tmpfs: a 200 MB write succeeds. The Dockerfile's downloads to `/tmp` work unchanged. |
 | Native Claude installer with `HOME=/opt/agent-sandbox/claude-home` | Works. The binary lands in `claude-home/.local/share/claude/versions/<v>` and hard-links into the seed. The installer also leaves `.claude.json`, `.claude/`, `.cache/` and `.npm/` there, to be removed in the same step. |
 | `userdel node` in `%post` | Works with and without a subuid range. `id -un` in the session is then the host user's own name (Apptainer adds it to `/etc/passwd`). |
-| **A failing `a && b && c` chain does not stop `%post`.** | The spike's `%post` began with `set -eu`, and `-e` ignores a failure anywhere in an `&&` list but its last command. A build whose `apt-get` failed went on, hit `curl: not found` twice, and **exited 0 with a 76 MiB image that had no toolchain and no Claude Code**. Docker fails the same `RUN`, because there the chain's status is the step's status. Every `RUN` body copied into `%post` needs `\|\| exit 1` (or a `( … ) \|\| exit 1` wrapper). |
+| **A failing `a && b && c` chain does not stop `%post`.** | The spike's `%post` began with `set -eu`, and `-e` ignores a failure anywhere in an `&&` list but its last command. A build whose `apt-get` failed went on, hit `curl: not found` twice, and **exited 0 with a 76 MiB image that had no toolchain and no Claude Code**. Docker fails the same `RUN`, because there the chain's status is the step's status. Every `RUN` body copied into `%post` has to be made fatal. The spike did it with `( … ) \|\| exit 1`, which only works for an `&&` chain; §5.2 has the form that works for any body. |
 | Build with a subuid range (the default `--fakeroot` mode) | Works. The agent is mapped to root plus 65536 subordinate IDs. |
 | Build with no subuid range, host has the `fakeroot` command (`--ignore-subuid`) | **Fails in 4 s.** Apptainer binds the *host's* `libfakeroot.so` into the build, and this host's needs glibc 2.38 while `node:24-slim` (Debian 12) has 2.36. It will work on a host older than the image and fail on one newer. |
 | Build with no subuid range and no `fakeroot` command (`--ignore-subuid --ignore-fakeroot-command`): root-mapped namespace only | Without `APT::Sandbox::User "root";`, `apt-get` fails (`seteuid 42 failed`), and then the row above turns that into a silently broken image. **With it, the build works: 37 s, same size, and the resulting image passed the session checks.** The only noise is one `chown root:adm` warning from apt's log. |
@@ -164,7 +234,7 @@ profile and `--net --network=none`. The harness is in Appendix D.
 | Codex installed per §5.8 (`npm install -g --prefix` into a host directory, host network, the image's npm) | 3.9 s, 414 MB, and runs from a read-only bind at `/opt/agent-sandbox/codex`. |
 | git (https clone and `ls-remote`), npm (`view`, `install -g` to the prefix), pip (`download`, venv install), cargo (a crate from crates.io), curl, python `urllib` | All work through the proxy with only the §5.6 variables. |
 | Node's own `fetch` and `https.get` | Work with `NODE_USE_ENV_PROXY=1`. Without it `fetch` fails with `EAI_AGAIN`: it tries DNS, and there is none. The variable is required. |
-| Plain `http://` URLs | The prototype answers 405: curl sends `GET http://…`, not CONNECT. §5.7 has to decide this. |
+| Plain `http://` URLs | The prototype answers 405: curl sends `GET http://…`, not CONNECT. Decided since: it stays refused (D12). |
 | **What CONNECT carries** | Anything. `CONNECT github.com:22` returned GitHub's `SSH-2.0-…` banner. Egress is "any TCP, to any port, for a client that speaks CONNECT", not "HTTP(S) only". |
 | `ssh` in the session | Not installed, and not in the Docker image either. git over ssh fails under both runtimes for the same reason. |
 | Proxy refusals | `localhost` (resolving to `::1`), `127.0.0.1` and `169.254.169.254` are refused and logged. |
@@ -215,11 +285,12 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
 - Move tooling out of `/home/agent` into **`/opt/agent-sandbox/`**:
   - the Claude seed and entrypoint, now `/opt/agent-sandbox/claude-seed/` and `/opt/agent-sandbox/entrypoint`
   - Codex, via `npm install -g --prefix /opt/agent-sandbox/codex`
-  - the proxy and relay scripts
+  - the proxy and relay scripts, **in the Apptainer image only** (§5.10
+    rule 8); the Docker image has no use for them
 - `/home/agent` keeps only empty mount points.
 - **Keep the Docker image's populated `/home/agent/.local`.** Docker fills a *new*
   volume from the image, and `tests/e2e/real-docker.bats` (~:147, "no download")
-  depends on that. Allowlist that step in the parity test.
+  depends on that. Mark that step Docker-only (§5.2).
 - **The entrypoint keeps running `claude install`** on an empty `claude-local`.
   An earlier draft asked whether copying a seeded `~/.local` tree would be
   better. Measured: the install through the relay adds about 3 s to the first
@@ -230,8 +301,8 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
   `npm config set prefix` writes `~/.npmrc`, which `--home` hides.
 - **Reshape the Dockerfiles so every `RUN` runs as root** with absolute paths and
   an explicit `HOME=`, before `USER agent`. Apptainer's `%post` runs as fake root
-  with `HOME=/root` and without the `ENV` lines, so this is what makes the RUN
-  bodies identical. The Claude native installer must run with
+  with `HOME=/root`, so this is what lets one `RUN` body serve both builds
+  unchanged (§5.2 carries the `ENV` lines across). The Claude native installer must run with
   `HOME=/opt/agent-sandbox/claude-home` (or similar) and its binary is then
   hard-linked into the seed. Measured: this works, and the installer's own
   leftovers under that `HOME` (`.claude.json`, `.claude/`, `.cache/`, `.npm/`)
@@ -239,24 +310,111 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
   Dockerfile's downloads to `/tmp` need no change.
 - The Dockerfile has gained two Docker-only pieces since this was written, the
   `docker:29-cli` copy and the optional Apptainer step (`WITH_APPTAINER`). The
-  first goes on the parity allowlist. The second belongs in the `.def` as
+  first is marked Docker-only. The second belongs in the `.def` as
   well (D7), see §5.2.
+- **Running every `RUN` as root must not change who owns the agent's
+  files** (D16). Today the steps after `USER agent` create
+  `/home/agent/.claude`, `.local`, `.cargo` and `.codex` as the agent, and
+  Docker gives a new volume the ownership of the directory it is mounted
+  on. Created by root and left that way, a new volume is root-owned and the
+  agent cannot write its login. Each such directory is chowned to the agent
+  in the step that makes it. Four e2e tests already assert this (volumes
+  owned by the host user; a new profile volume the agent can write); they
+  are the check, and they must pass unmodified.
+- **The step that fills `/home/agent/.local` in the Docker image keeps
+  running as the agent, with `HOME=/home/agent`.** It is Docker-only and
+  marked so, so it is not bound by the root-only rule, and a tree installed
+  under another `HOME` and copied across may carry links that point back
+  there. A dangling `~/.local/bin/claude` would make every new volume
+  download Claude Code at first launch (the e2e "no download" test).
+- **Keep the Codex install the last expensive step of its Dockerfile.** The
+  launcher rebuilds that image whenever Codex ships, several times a week,
+  and today only the final layer is rebuilt. Moving the install earlier
+  would make every one of those rebuilds redo what follows it.
+- **Put the `# @docker-only` markers of §5.2 in during M0**, though nothing
+  reads them until M1. They are comments in files M0 is already reshaping,
+  and every change to a Dockerfile rebuilds every user's image.
 - `reserved_container_path` (`launcher-common.sh` ~:127) must reserve:
-  - `/opt/agent-sandbox` and everything under it
-  - `/egress`
-  - `/.singularity.d`, `/singularity` and `/environment`
+  - `/opt/agent-sandbox` and everything under it, under both runtimes
+  - `/egress`, **under the Apptainer runtime only**
+  - `/.singularity.d`, `/singularity` and `/environment`, likewise
 
-  `SANDBOX_WORKDIR` (~:139) must also be checked against this list. That is an
-  existing gap.
+  The last two lines mean nothing in a Docker container, and a project that
+  happens to live at one of those host paths must keep mirroring there under
+  Docker (D16). The PowerShell launcher has its own copy of the list
+  (`Test-ReservedContainerPath`); it gains `/opt/agent-sandbox` only.
+
+  `SANDBOX_WORKDIR` is not checked against the list today: any value is
+  used as given. **Do not start checking it against the whole list.** Values
+  such as `/home/agent/proj`, `/srv` or `/mnt` work under Docker now and
+  would be refused (D16). Check it against `/opt/agent-sandbox` under both
+  runtimes, where a mount would hide the entrypoint, and against the
+  Apptainer-only paths under Apptainer.
 - Sync `MANUAL.md`, whose Claude Dockerfile is checked line by line by
   `tests/unit/docs.bats` (~:108).
 
 ### 5.2 `.def` files (M1)
 
-- Add `src/assets/claude.def` and `src/assets/codex.def`. Each is
-  `Bootstrap: docker` / `From: node:24-slim`.
-- Omit the Docker-only steps: the UID rename and `COPY --from=docker:29-cli`.
-- Add the Apptainer-only steps:
+- **The `.def` files are generated (D9).** `tools/gen-def.sh`, called from
+  `tools/build.sh`, translates `src/assets/claude.Dockerfile` and
+  `src/assets/codex.Dockerfile` into **`install/claude.def` and
+  `install/codex.def` (D27)**. The output is committed there, with the
+  other generated files, and never edited.
+  - The repository's one rule stands without a new exception: everything
+    generated is in `install/`, everything in `src/` is edited by hand.
+    (An earlier version of this section put the files in `src/assets`.)
+  - `tools/build.sh --check` already compares every file the build
+    produces with its copy in `install/`, so the existing
+    `generated-files-are-fresh` job covers the `.def` files as it stands.
+  - The build script needs one change: it generates the `.def` first, and
+    `# @embed` must be able to take a file the build has just produced,
+    not only one under `src/`. The installers embed it from there.
+  - Tests and the `MANUAL.md` check read `install/<agent>.def`.
+  - Like the installers, the file is reachable at a public address under
+    `RAW_BASE`. That is harmless; `MANUAL.md` may point to it for the
+    hand-build path.
+  - The stubs (`src/assets/<agent>.def.in`) are hand-written and stay in
+    `src/`.
+- **The translator must run on macOS**, because that CI job runs
+  `tools/build.sh`: bash 3.2 and BSD awk, no python. It runs in this
+  repository only and is not shipped. The installer writes the `.def` beside
+  the Dockerfile in `--src-dir`; a Dockerfile someone edits there is not
+  translated, so under Apptainer they edit the `.def` as well. Say so in the
+  README.
+- **What the translator does with each instruction:**
+  - `FROM image` becomes `Bootstrap: docker` / `From: image`.
+  - `RUN body` becomes one fatal step in `%post` (below), the body verbatim.
+  - `ENV` becomes an `export` at the same point in `%post`, and the last
+    value given to each name goes into `%environment` (still applied under
+    `--no-eval`). The position matters: `CARGO_HOME` is `/usr/local/cargo`
+    while rustup installs and `/home/agent/.cargo` afterwards. A
+    hand-written `.def` had to get that right by eye.
+  - `ARG NAME=default` becomes the assignment `NAME=default` at the same
+    point in `%post`.
+  - `USER`, `WORKDIR`, `ENTRYPOINT` and `CMD` are dropped: the session runs
+    as the host user, in the project, and `%runscript` does the entrypoint's
+    job.
+  - A comment block directly above a step travels with it.
+  - **Anything else stops the build**, an unmarked `COPY` included. A step
+    the Apptainer image needs must not vanish quietly.
+- **Docker-only steps are marked in the Dockerfile**, by a comment line
+  directly above them: `# @docker-only: <reason>`. It covers the
+  instructions up to the next blank line, and a marker with no reason stops
+  the build. This is the allowlist the parity test would have had, moved to
+  where the step is. **The markers are shipped, not stripped (D28):** the
+  installed Dockerfile carries them, about four comment lines, and they
+  tell someone customising it which steps have no counterpart in the
+  `.def` (D14). So each reason is written for that reader, as a plain
+  sentence. Marked:
+  - the UID rename, together with its `ARG UID` and `ARG GID`. Those two
+    must not become assignments: `UID` is read-only in bash.
+  - `COPY --from=docker:29-cli`
+  - the step that fills `/home/agent/.local` in the Docker image (§5.1)
+  - Codex's `npm install -g @openai/codex` (§5.8)
+- **The Apptainer-only parts come from a stub** per agent
+  (`src/assets/<agent>.def.in`), which the translator puts around the
+  translated steps:
+  - `%files`, for the proxy and the relay (§5.7)
   - `userdel node`, so `id -un` and `getpwuid` don't resolve to `node`/`/home/node`
   - `APT::Sandbox::User "root";`, **before the first `apt-get`**. Measured: an
     account with no subuid range cannot build without it, and it does no harm
@@ -264,29 +422,46 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
   - `%runscript` (relay + exec). It also unsets `APPTAINER_BIND` and
     `SINGULARITY_BIND`, which Apptainer sets in every session and which an
     Apptainer started by the agent would read as its own bind list (D7).
-  - `%environment` mirroring the Dockerfile `ENV`s (still applied under
-    `--no-eval`)
 - **The optional Apptainer step** (`--with-apptainer`, for
-  `--sandbox-apptainer`) is in the `.def` too, with the same body as the
-  Dockerfile's, including emptying `/etc/subuid` and `/etc/subgid`. A `.def`
-  has no `ARG`, and `--build-arg` templating is version-gated, so the
-  installer writes the `.def` with or without the step and the sidecar
-  records which (`apptainer=1`).
-- **Make every step fatal.** A Dockerfile `RUN a && b && c` copied into
-  `%post` no longer stops the build when `a` fails: `set -e` ignores it, and
-  the spike produced a broken image with exit status 0 that way. Each `RUN`
-  body goes in as `( body ) || exit 1`. The parity test checks the wrapper as
-  well as the body, and an intg test builds a `.def` whose first step fails.
+  `--sandbox-apptainer`) is not marked, so it is translated like any other
+  step, body unchanged, including emptying `/etc/subuid` and `/etc/subgid`.
+  `ARG WITH_APPTAINER=` arrives as the assignment `WITH_APPTAINER=`, and the
+  step's own `if [ -n "${WITH_APPTAINER}" ]` decides. A `.def` has no `ARG`,
+  and `--build-arg` templating is version-gated, so the installer rewrites
+  that one line to `WITH_APPTAINER=1` as it writes the `.def`, and the
+  sidecar records which (`apptainer=1`).
+- **Make every step fatal, with a wrapper that leaves `set -e` working.** A
+  Dockerfile `RUN a && b && c` copied into `%post` no longer stops the build
+  when `a` fails: `set -e` ignores it, and the spike produced a broken image
+  with exit status 0 that way. The translator emits each `RUN` body as:
+
+  ```
+  ( body )
+  [ $? -eq 0 ] || exit 1
+  ```
+
+  **Not `( body ) || exit 1`**, which this plan gave until 2026-12-22. A
+  subshell on the left of `||` runs with `-e` ignored, whatever the body
+  sets. Measured that day in dash and bash:
+  `( set -e; false; echo reached ) || exit 1` prints `reached` and exits 0.
+  The short form is safe only for a body that is a single `&&` chain. That
+  is all the spike's image had, which is why it passed there; the optional
+  Apptainer step is `set -eux; a; b; c`, and a failed download in it would
+  have gone on to build an image without Apptainer and report success. With
+  the two-line form both kinds of body stop the build (measured, same two
+  shells).
 - **Codex is not baked into `codex.sif`** (see §5.8).
-- **Parity test** (`tests/unit/images.bats`): every `RUN` body in a Dockerfile must
-  appear verbatim in the matching `.def`'s `%post`, and every `ENV` must appear in
-  `%environment`, except an explicit allowlist with a comment per entry.
-- *Open question for the owner:* instead of hand-maintaining the `.def` and
-  testing parity, `tools/build.sh` could **generate** it from the Dockerfile
-  with a small translator (`FROM`, `RUN`, `ENV`, skip an allowlist, append the
-  Apptainer-only sections from a stub). Drift becomes impossible rather than
-  detected. D2 stays intact: the SIF is still built locally from a `.def`
-  next to the Dockerfile; only who writes the `.def` changes.
+- **Tests** (`tests/unit/images.bats`). There is no parity test; these take
+  its place:
+  - the translator, on small fixture Dockerfiles: an unknown instruction, an
+    unmarked `COPY` and a marker with no reason each stop it; a marked block
+    leaves nothing behind, its `ARG`s included; an `ENV` set twice exports
+    both values in order and puts the last in `%environment`
+  - the committed `.def` files: every step carries the two-line wrapper, and
+    none has `||` after a subshell; the first `apt-get` comes after the apt
+    override; no `UID=` or `GID=` assignment
+  - an intg test builds a `.def` whose first step fails, and the e2e tier
+    does it for real with both kinds of body (§9)
 - **The seccomp profile is not in the image.** Apptainer reads
   `--security seccomp:FILE` on the host. The installer writes it into the
   state dir, as the launchers already write `seccomp-nested.json` into the
@@ -302,10 +477,15 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
 
 ### 5.3 Installer (M1)
 
-- **Runtime detection** replaces the hard Docker preflight (`src/lib/common.sh`
-  `preflight` ~:609, `docker_check` ~:318).
-- **"Usable" means usable.** A docker CLI without daemon permission counts as
-  absent, quietly. Apptainer is usable when all of these hold:
+- **The preflight checks the runtime in force, and only that one** (D15).
+  With no flag that is Docker, and `preflight` and `docker_check`
+  (`src/lib/common.sh`) run exactly as they do today: same checks, same
+  messages, same exit codes. The Apptainer checks below run only for
+  `--runtime apptainer` or `--runtime all`. The one addition on Docker's
+  path is the hint about the other runtime, after the existing message (see
+  "When the runtime in force cannot be used").
+- **"Usable" means usable.** For Docker that is today's `docker_check`,
+  unchanged. Apptainer is usable when all of these hold:
   - `apptainer` is present, at version **1.2 or later**. 1.1 silently ignores
     `--no-mount bind-paths` and applies binds in argv order; 1.0 has no
     `--no-eval`. (Measured on 1.2.5, not 1.2.0.)
@@ -318,48 +498,88 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
   the test for "can build" is a two-line `.def` built the way the real one
   will be. `/etc/subuid`, `apptainer buildcfg` and sysctls answer for one
   step, not for the feature.
-- Decide whether to accept SingularityCE (`singularity` only) or refuse it
-  explicitly.
-- **`--runtime docker|apptainer|all`.** With no flag:
-  - Docker if it is usable.
-  - Otherwise Apptainer.
-  - Plus whatever runtimes the manifest already records, so upgrades keep them.
+- **The installer checks the protections itself, on this machine (D20).**
+  Starting is not enough: the worst outcome for a sandbox is a session that
+  runs with a protection quietly missing. So the "can run" container, under
+  the session flags, reports from inside, and the installer refuses the
+  machine unless all of these hold:
+  - the system-call filter is active (`Seccomp: 2` in `/proc/self/status`)
+  - no privileges (`CapEff` is zero and `NoNewPrivs` is 1)
+  - no route to the network (no interface but loopback, and a connection
+    out fails)
 
-  This is about what gets *set up*, not what a launch uses: a launch that
-  names no runtime uses Docker (D6). So when the installer sets up Apptainer
-  because Docker is not usable, it ends by saying how to use it:
+  A failed check names the protection that is missing and exits 11
+  (installed, not usable); nothing is set up. `--sandbox-doctor` runs the
+  same checks (§5.9). This is what lets the kinds of machine nobody has
+  measured be allowed: a setuid install and arm64 (§8) are not refused by
+  name, and are not trusted by name either. The README lists them as
+  untested. SingularityCE stays refused (D11): it is a different program.
+  A GPU needs nothing more: it is already passed through only when a test
+  container can see it (§5.6), so an arrangement nobody measured means a
+  session without the GPU, not an unsafe one.
+- **SingularityCE is refused, by name (D11).** The test is "no `apptainer`
+  command, and a `singularity` one": an Apptainer install usually provides
+  `singularity` as well, as a compatibility link, so that name alone proves
+  nothing. The reason line says SingularityCE was found and is not supported,
+  not that nothing is installed. For the exit code it counts as Apptainer
+  not being installed, since the remedy is to install it. The launcher gives
+  the same refusal to `--sandbox-runtime=apptainer`, and doctor reports it.
+- **`--runtime docker|apptainer|all`, and no flag means `docker`** (D15).
+  There is no automatic mode. The installer sets up the runtime in force and
+  nothing else:
+  - no flag, or `--runtime docker`: Docker only. Apptainer is not probed,
+    not built and not touched, whether or not it is installed.
+  - `--runtime apptainer`: Apptainer only.
+  - `--runtime all`: both, and both must be usable. If either is not, fail
+    before setting up anything, say which, and name the flag for the one
+    that would work. `all` is the user indicating Docker as well as
+    Apptainer, so Docker's absence is an error here too.
+
+  Whenever it sets up Apptainer, the installer ends by saying how to use it,
+  because a launch that names no runtime uses Docker (D6):
   `--sandbox-runtime=apptainer` on each launch, or
   `export SANDBOX_RUNTIME=apptainer` in the shell profile. It does not write
   that line into an rc file itself.
+- **When the runtime in force cannot be used**, it is an error, and the
+  installer never turns to the other one (D15):
+  1. **Exit codes are today's**, applied to the runtime in force: **10** when
+     it is not installed, **11** when it is installed and cannot be used. For
+     Docker the message is the existing one, word for word
+     (`docker_missing_help` / `docker_unreachable_help`). For Apptainer it is
+     the reason (not installed, version too old, cannot build, SingularityCE,
+     not Linux or WSL2) and what an administrator would change.
+  2. **Nothing is set up for the other runtime.** A build failure is fatal,
+     as a failed `docker build` is today (exit 1).
+  3. **If the other runtime is present, say so, and give the commands.**
+     After the error above, for Docker unusable and Apptainer present:
 
-  **A Docker user who happens to have Apptainer installed never gets a surprise
-  fakeroot build** on `--sandbox-upgrade`. In auto mode, an Apptainer failure is
-  a warning. Keep exit codes 10 and 11 for "no runtime usable", so the existing
-  preflight tests keep their meaning.
-- **When a runtime is missing or only partly usable:**
-  1. **Neither runtime is usable.**
-     - Exit **10** when neither is installed at all. Exit **11** when at least
-       one is installed but none can be used.
-     - The message covers *both* runtimes:
-       - one line each saying why it's unusable (not installed, no daemon
-         permission, version too old, cannot build, …)
-       - then both remedies: the existing Docker install help
-         (`docker_missing_help` / `docker_unreachable_help`), and an Apptainer
-         route ("ask your administrators for Apptainer ≥ X in unprivileged mode,
-         with a subordinate UID range for your account")
-     - On macOS the Apptainer line says it is Linux and WSL2 only.
-  2. **A runtime asked for by name can't be set up.** If `--runtime docker` or
-     `--runtime apptainer` names a runtime that can't be set up, **fail loudly**:
-     - print that runtime's reason
-     - use the same exit-code rule as above
-     - install nothing for the other runtime
+     ```
+     Apptainer 1.4.5 is installed on this machine. To use it instead:
+       curl -fsSL <RAW_BASE>/install/claude.sh | bash -s -- --runtime apptainer
+     and then start sessions with
+       claude-sandbox --sandbox-runtime=apptainer
+     or put `export SANDBOX_RUNTIME=apptainer` in your shell profile.
+     It keeps its own logins and memory, separate from Docker's.
+     ```
 
-     A build failure for a runtime asked for by name is fatal, as a failed
-     `docker build` is today (exit 1).
-     **`--runtime all`** sets up whatever is usable. It prints one line per
-     skipped runtime saying why, and fails only if none is usable. In auto mode
-     (no flag), an Apptainer failure stays a warning.
-  3. **Apptainer can run containers but cannot build images.** The spike
+     - It is information, not a fallback: the exit code stays 10 or 11 and
+       nothing was installed.
+     - **"Present" is a cheap test**: the `apptainer` command exists, and
+       `apptainer --version` gives the number in the message. No container
+       is started and nothing is built on an error path; the
+       `--runtime apptainer` run does the real probing. If the version is
+       below 1.2, or what was found is SingularityCE (D11), the hint says
+       that instead of offering commands that will fail.
+     - With no Apptainer on the machine the hint is absent, and the output
+       is **byte for byte today's**. That includes macOS and Windows, where
+       it can never appear. The existing preflight tests therefore pass
+       unchanged (§5.10).
+     - The same the other way round: `--runtime apptainer` failing on a host
+       where `docker_check` passes says Docker is available and that the
+       plain command uses it.
+     - Like every diagnostic it goes to stderr; stdout is still only the
+       `export PATH=…` line.
+  4. **Apptainer can run containers but cannot build images.** The spike
      narrowed this: an account with no subordinate UID range *can* build, in a
      root-mapped namespace, provided unprivileged user namespaces are enabled.
      What is left is a setuid-only install on a host with user namespaces
@@ -370,19 +590,71 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
      - what an administrator would change (e.g. `usermod --add-subuids`, or
        allowing unprivileged user namespaces)
 
-     Detect this *before* building. How to probe it is open (§8, item 6);
-     candidates are a subuid/libsubid lookup plus `apptainer buildcfg`. When
-     Apptainer was the only candidate, this counts as unusable (exit 11).
-     *Open question for the owner:* a SIF built from the same `.def` is not
-     UID-specific, so an `--import-sif PATH` escape hatch could let these users
-     build on another machine and copy the image in. It would check the
-     sidecar's `def_sha` and refuse if the SIF and its directory are group- or
-     world-writable. It is not part of the plan until the owner decides.
+     Detect this *before* the real build, **by a trial build, and explain
+     a failure by reading the configuration (D26):**
+     - **The trial build decides.** A two-line `.def`, from the same base
+       image and with the same command as the real one (§5.3 "SIF build"),
+       so the download it makes is one the real build needs anyway. If it
+       builds, the real build goes ahead. Nothing read from the system can
+       overrule it, in either direction.
+     - **Reading explains, and only after a failure.** The subordinate ID
+       files, whether unprivileged user namespaces are enabled, and
+       `apptainer buildcfg` are consulted then, to say what is missing and
+       what an administrator would change.
+     - **If the reading finds nothing wrong, do not guess.** The message
+       says the trial build failed and shows Apptainer's own error.
+     - This is v1.7.0's lesson again: that release read one setting,
+       passed, and the feature failed on a real machine.
+
+     This counts as installed and unusable (exit 11).
+     **There is no way round it in the first release (D10).** A SIF built
+     from the same `.def` is not UID-specific, so an `--import-sif PATH`
+     option could let these users build on another machine and copy the
+     image in. The owner left it out: the installer could check the sidecar's
+     `def_sha` and the file modes, but not what is in the image. Do not
+     build it; reopen it if a real site needs it.
+     **The error message does not mention it; the README does (D31).** The
+     message keeps to what is wrong and what to ask an administrator for.
+     The README's Apptainer section says, in one sentence, that images
+     are built on the machine that runs them and that copying one in from
+     elsewhere is not supported in this release. Someone stuck here will
+     wonder whether they can build on a laptop and copy the file over, and
+     a hand-copied image would in fact run; the sentence is there so that
+     nobody relies on that by guesswork.
 - **Manifest** (`manifest_write` ~:389) gains:
-  - `runtimes=docker apptainer`
+  - `runtimes=docker apptainer`: what has been set up here, by request. It
+    is a record, and never a reason to set anything up (D15).
+    **A manifest with no `runtimes=` line means `docker`**: every manifest
+    written up to v1.8.1 is one.
   - `apptainer_nested=` (whether the SIF carries Apptainer, D7)
   - `sif_dir=`
   - `def_sha=`
+- **Upgrades follow the same rule** (D15):
+  - `--sandbox-upgrade` hands the launch's runtime to the installer. Under
+    the Apptainer runtime `do_upgrade` adds `--runtime apptainer`; under
+    Docker it passes what it passes today. So someone who lives in
+    `SANDBOX_RUNTIME=apptainer` upgrades without typing a flag.
+  - The plain installer command re-run on an Apptainer-only host is the
+    error above, with the hint: no flag means Docker.
+  - The launcher file serves both runtimes, so on a host with both set up,
+    upgrading one leaves the other's image built by an older release. For a
+    SIF the launcher reads `installer_version` from the sidecar and says so
+    at launch, with the command to rebuild. It refuses only when the image
+    is older than the oldest it can drive (a constant in the launcher, to be
+    raised when §5.7's contract changes). Nothing of the kind is added for
+    Docker, where the launcher and the image are always installed together.
+  - **A plain upgrade never rebuilds the Apptainer image (D17).** The owner
+    was asked whether an upgrade that names no runtime should also refresh
+    an Apptainer image set up earlier, and chose the strict rule: no runtime
+    named means Docker, for an upgrade as for a first install. The
+    alternative would have given "no runtime named" two meanings, and left
+    an upgrade half done when one of two rebuilds failed.
+  - **The update notice names the right command (D17).** `update_check`
+    prints "upgrade with: `<launcher> --sandbox-upgrade`". In an Apptainer
+    session it prints `<launcher> --sandbox-runtime=apptainer
+    --sandbox-upgrade`, so the command the user copies upgrades the runtime
+    they are using, whether they chose it with the flag or with
+    `SANDBOX_RUNTIME`. In a Docker session the notice is today's, unchanged.
 - **SIF build:**
   0. The command is `apptainer build --fakeroot --ignore-fakeroot-command`.
      The second flag matters: without a subuid range Apptainer otherwise binds
@@ -421,7 +693,10 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
   - `--sandbox-list-profiles` runs `claude auth status` / `codex login status`
     against each directory, with `claude-local` bound as well.
   - The tmux session name already carries the profile; it must carry the
-    runtime too.
+    runtime too, **as a suffix under Apptainer only**. A Docker session's
+    name stays what it is today, as the default login's did when profiles
+    were added, or someone with a detached session could not get back to it
+    after upgrading (§5.10).
 - `--check`, `--uninstall` and `--purge` cover Apptainer. `--check` re-verifies
   the directory modes and that the SIF and its directory are not group- or
   world-writable.
@@ -430,7 +705,9 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
   - `BUILD_EXTRA_ARGS` holds Docker `--label` flags, which `apptainer build`
     lacks.
   - `do_check` returns early with no Docker (~:893).
-- The installer, the launcher and the tests all refuse Apptainer on Darwin.
+- The installer, the launcher and the tests all refuse Apptainer on Darwin,
+  however it was asked for: `--runtime apptainer`, `--sandbox-runtime=apptainer`
+  or `SANDBOX_RUNTIME=apptainer` (the same rule as Windows, D30).
 
 ### 5.4 Neutral data model (M0, prerequisite)
 
@@ -455,19 +732,29 @@ existing tests.
   Apptainer. That holds on a host that has only ever had Apptainer: the
   launch fails, and the hint below tells the user what to type. Apptainer has
   separate logins and memory (D8).
-- **Point at the other runtime, but never switch to it.** When the chosen
-  runtime is unavailable at launch and the *other* runtime's image exists, the
-  error ends with a hint. For example: "Apptainer is also set up here: rerun with
-  `--sandbox-runtime=apptainer` (it keeps separate logins and memory)." The user
-  still chooses. The same hint goes in `--sandbox-doctor`.
+- **Point at the other runtime, but never switch to it** (D15). When the
+  runtime in force is unavailable at launch, the existing error is printed
+  unchanged, and a hint follows it if the other runtime is present. Two
+  cases, and the hint differs:
+  - *The other runtime is set up* (its image exists): "Apptainer is also set
+    up here: rerun with `--sandbox-runtime=apptainer`, or
+    `export SANDBOX_RUNTIME=apptainer` (it keeps separate logins and
+    memory)."
+  - *The other runtime is on the machine but was never set up*: the same
+    text as the installer's hint (§5.3), installer command first.
+
+  The test is as cheap as the installer's: a file check for the image, and
+  `command -v`. Nothing is probed on an error path. With no Apptainer on the
+  machine a Docker user's error is what it is today. The user still chooses.
+  The same hint goes in `--sandbox-doctor`.
 - **The chosen runtime's image doesn't exist.** This happens, for example, when
   `--sandbox-runtime=apptainer` is used before Apptainer was ever set up. The
   launcher stops and prints the install command for *that* runtime, as
   `ensure_docker_and_image` does today for a missing Docker image
   (`launcher-common.sh` ~:66):
   `curl -fsSL <RAW_BASE>/install/claude.sh | bash -s -- --runtime apptainer`.
-  The `--runtime` part matters: without it, the installer on a machine where
-  Docker works would not build the Apptainer image (§5.3). **Never build an
+  The `--runtime` part matters: without it the installer means Docker
+  (D15). **Never build an
   image on first launch.** That would be a multi-minute stall at the prompt, and
   it fails unpredictably where fakeroot is unavailable.
 - Print the runtime whenever it isn't Docker.
@@ -481,6 +768,8 @@ existing tests.
     `nest_probe` and `nest_args`, `agent_profile_prepare`, `list_profiles`,
     `delete_profile`, and the `volume-subpath` check
 - `--sandbox-docker` is refused under Apptainer.
+- `--sandbox-host-services` is refused under Docker (D29, §5.7): each
+  runtime refuses the one setting that belongs to the other.
 - `--sandbox-apptainer` under Apptainer is offered (D7); the run path is in
   §5.6. `--sandbox-docker` together with it is refused, as the first alone is.
 - **tmux:**
@@ -491,7 +780,8 @@ existing tests.
     list, `TMUX_FORWARD`, an unset one as an empty value (`tmux_env_prefix`).
   - What is left for this work: **add `SANDBOX_RUNTIME` to `TMUX_FORWARD`**,
     and with it every other setting the Apptainer path introduces
-    (`SANDBOX_SESSION_DIR`, any SIF override). `--sandbox-runtime` sets
+    (`SANDBOX_SESSION_DIR`, `SANDBOX_HOST_SERVICES` (D18, §5.7), any SIF
+    override). `--sandbox-runtime` sets
     `SANDBOX_RUNTIME` in the prefix loop, as the boolean flags set theirs, so
     the flag and the variable travel the same way. `tests/unit/launcher-env.bats`
     fails on a `SANDBOX_*` name the launcher reads that is not on the list,
@@ -500,12 +790,27 @@ existing tests.
     `SANDBOX_RUNTIME=apptainer` must not turn a later launch that named no
     runtime into an Apptainer one. It has to fall to Docker, and fail if
     Docker is not there.
-  - Warn when attaching to a session that was started under the other runtime.
 - **PowerShell** (`src/ps/assets/launcher-common.ps1`, mirroring the
   `--sandbox-docker` refusal at ~:572):
   - accept `=docker`
   - refuse `=apptainer` with a pointer to WSL2
-  - ignore `SANDBOX_RUNTIME=apptainer` from the environment, with a note
+  - **refuse `SANDBOX_RUNTIME=apptainer` from the environment as well
+    (D30)**, with the same message, which names the variable so the user
+    can remove it. Until 2026-12-22 this plan had the variable ignored
+    with a note and a Docker session started; that was the one place left
+    where the tool ran a runtime other than the one indicated (D6, D15).
+- **The PowerShell installer gets `-Runtime`** (D19; `src/ps/claude.ps1`,
+  `src/ps/codex.ps1`, `src/ps/lib.ps1`):
+  - `-Runtime docker` is exactly the same as leaving it out.
+  - `-Runtime apptainer` and `-Runtime all` stop before anything is
+    installed, with a message that says: the Apptainer runtime needs Linux
+    or WSL2 (see `WINDOWS.md`, and run the bash installer inside WSL2); and
+    `-WithApptainer` is the different thing, Apptainer *inside* a Docker
+    session.
+  - Any other value is refused with the list of accepted ones.
+  - Without it, a Windows user following the README would get PowerShell's
+    own "a parameter cannot be found that matches parameter name 'Runtime'".
+  - A Windows user who names no runtime sees no change (D16).
 
 ### 5.6 Launcher: the Apptainer run path (M2)
 
@@ -563,8 +868,9 @@ The launcher cannot `exec`, because it must own the proxy's lifetime.
      variables without it
    - `SANDBOX_NETWORK=proxy`, so the agent can see the network shape. Without
      it the model flails at `ping`, `nslookup` and ssh clones before working
-     out that only HTTP(S) through the proxy works. The README's "for the
-     agent" notes should say the same
+     out that only https through the proxy works: plain `http://` is refused
+     (D12), and so is anything on the host itself (D13). The README's "for
+     the agent" notes should say the same
 6. **Build the bind list:**
    - project `src:dst`, the state dirs onto `/home/agent/.claude` and
      `.local` (or `.codex`), `sock/` at `/egress` **read-only**, and the
@@ -649,8 +955,21 @@ daemon does not start in the session.
   `--nv --bind /dev/dxg --bind /usr/lib/wsl`, with
   `LD_LIBRARY_PATH=/usr/lib/wsl/lib:/.singularity.d/libs` in the session.
   The launcher adds these when `/dev/dxg` exists.
-- A site with `always use nv = yes` gives every session the GPU regardless.
-  Doctor reports it; `--sandbox-no-gpu` cannot undo it.
+- A site with `always use nv = yes` gives every session the GPU regardless,
+  and `--sandbox-no-gpu` cannot undo it. **So there `--sandbox-no-gpu` is an
+  error (D32):** the launch stops and says that this installation gives
+  every container the GPU, that the setting cannot be honoured, and that a
+  launch without it will have the GPU.
+  - It is found by doing, like the rest: when the setting is given, a
+    test container under the session flags and *without* the GPU
+    arguments runs `nvidia-smi -L`; a listed GPU means the site forces it.
+    One short container start, and only on a launch that asks for no GPU.
+  - Both forms, as with D29: `SANDBOX_NO_GPU=1` from the environment is
+    the same error, and the message names the variable.
+  - A launch that does not ask for "no GPU" is not checked and not
+    affected. Doctor still reports the site's setting.
+  - This is Apptainer only. Under Docker `--sandbox-no-gpu` always works,
+    and nothing about it changes (D16).
 
 ### 5.7 Egress proxy and relay (contract fixed in M1, because it lives in the image)
 
@@ -660,6 +979,9 @@ daemon does not start in the session.
 - readiness: the proxy writes `/egress/ready` after it starts listening, and the
   relay logs to stderr
 - the environment variables set in §5.6 step 5
+- how the launcher tells the proxy to allow the host's own addresses (D13):
+  the proxy is in the image and the launcher is not, so an old image must
+  not meet a launcher that asks in a way it does not understand
 
 **Proxy** (`/opt/agent-sandbox/egress-proxy.js`, in the SIF):
 - **It is a trust boundary.** It runs on the host network as the user's UID,
@@ -678,20 +1000,26 @@ daemon does not start in the session.
     but never echo them back
 - It listens on the unix socket, mode 0600, inside a 0700 directory. Other local
   users cannot connect.
-- It handles `CONNECT host:port`. Decide whether to also support absolute-form
-  `GET http://`. The prototype handles only CONNECT, so `http://` URLs fail
-  (measured: `curl http://example.com` gets the proxy's 405). Under Docker they
-  work. Nothing the spike ran needed one: npm, pip, cargo, git, both agents
-  and their updaters are all https. Supporting it means parsing and rewriting
-  a request, which is more trust-boundary code; refusing it is one more line
-  in the residual differences.
+- **It handles `CONNECT host:port` and nothing else (D12).** A plain
+  `http://` URL arrives as absolute-form `GET http://…` and is refused
+  (measured on the prototype: `curl http://example.com` gets its 405). Under
+  Docker those work. Nothing the spike ran needed one: npm, pip, cargo, git,
+  both agents and their updaters are all https. Supporting it would mean
+  parsing and rewriting a request, which is more trust-boundary code.
+  - Keep setting `HTTP_PROXY` and `http_proxy` anyway (§5.6 step 5). Without
+    them an `http://` request tries DNS and fails with a resolver error that
+    says nothing useful; with them it reaches the proxy and gets the reason.
+  - The refusal carries a one-line body saying that plain http is not
+    available in this session and to use https. It does not echo the request.
+  - It is listed in the residual differences (§6) and the README.
 - **CONNECT is not an HTTP filter.** Once the tunnel is up it carries any
   bytes: the spike read GitHub's SSH banner through `CONNECT github.com:22`.
   That is parity with Docker's open egress, and it is the right default, but
   describe it as what it is. A port allowlist (443 and 80 only) would be a
   real restriction Docker does not have; if it is ever wanted, it is an env
   knob here.
-- **Destination policy, matching Docker:**
+- **Destination policy: Docker's, except that the host itself is refused
+  (item 5):**
   1. Resolve the name and check **every** returned address.
   2. Connect to the *checked* address. Never pass the hostname to
      `net.connect`, or DNS rebinding gets around the check.
@@ -703,12 +1031,43 @@ daemon does not start in the session.
      - decimal, octal and hex IPv4 forms (normalise before checking)
   4. **Allow RFC1918 and ULA**, as Docker's bridge does. Cluster git servers and
      package mirrors live there. A deny-private mode can be an env knob later.
-  5. *Optional, tighter than Docker at no cost:* also refuse every address
-     that belongs to one of the host's own interfaces (`os.networkInterfaces()`
-     at startup). Docker's bridge lets the container reach host services
-     bound on the LAN address; the proxy can close that in a few lines.
-     Default to Docker parity, and expose it as a knob, unless the owner
-     prefers the tighter default.
+  5. **Refuse every address that belongs to one of the host's own
+     interfaces (D13).** Docker's bridge lets the container reach host
+     services bound on the LAN address or on every address; the proxy does
+     not, by default. This is the one place the policy is deliberately
+     stricter than Docker's.
+     - The list is `os.networkInterfaces()`. The proxy runs on the host
+       network, so that is the host's list. Read it at each check, not once
+       at startup: interfaces come and go during a session (a VPN, a docker
+       bridge).
+     - It applies after resolution, like the rest: a name that resolves to
+       one of the host's addresses is refused.
+     - **A setting allows them**, for someone who runs a service on the
+       machine that the agent is meant to use (a local model server, a
+       database, a package mirror on the same node). It is
+       `--sandbox-host-services`, or `SANDBOX_HOST_SERVICES=1` (D18): the
+       flag sets the variable in the prefix loop, as the other on/off
+       flags do. The launcher hands it to the proxy when it starts it. Loopback stays refused either way: the
+       setting restores Docker's behaviour, and Docker does not reach the
+       host's loopback.
+     - **Under the Docker runtime `--sandbox-host-services` is an error
+       (D29).** The setting has no meaning there, and the launch stops
+       before any container starts. The name does not say that it is
+       Apptainer's, so the message must: that it applies only to
+       `--sandbox-runtime=apptainer`, and that a Docker session is not
+       restricted this way and needs nothing to reach services on the
+       machine. (An earlier version of this plan printed a note and
+       carried on.)
+     - **In both forms.** `SANDBOX_HOST_SERVICES=1` from the environment
+       is the same error as the typed flag, and the message names the
+       variable when that is where the setting came from, so someone who
+       has it in a shell profile shared with a Docker machine knows what
+       to change. No setting is dropped silently, and nothing has to track
+       which form was used beyond choosing the wording.
+     - The PowerShell launcher, which only ever runs Docker, refuses it the
+       same way in both forms.
+     - The refusal's log line says which rule refused, so "that is my own
+       machine" is readable from `proxy.log`.
 - Log refusals to `proxy.log`.
 - Exit on EOF of the lifeline fifo.
 
@@ -748,11 +1107,84 @@ The Apptainer section reports:
 - any `APPTAINER_*`, `SINGULARITY*` or `APPTAINERENV_*` variables found in the
   host environment
 - site binds and `always use nv`
+- SingularityCE, when that is what the host has in place of Apptainer (D11)
+- whether the host's own addresses are allowed for this launch (D13)
 - a proxy self-test that resolves a name, since that is what breaks on 1.5+
   when the resolver bind is missing
 - the seccomp profile: present, and `Seccomp: 2` in a probe container
+- the other protections the installer checks (D20, §5.3), from the same
+  probe container: no privileges, and no route to the network. One line
+  each, and a failed one says which protection is missing
 
 Doctor must not return early when Docker is absent.
+
+For a Docker launch, the Apptainer section is one line when Apptainer is not
+set up (present or not, and the hint of §5.5 if present), and it starts no
+container. The Docker section's own lines do not change (§5.10).
+
+### 5.10 Docker stays as it is (D16)
+
+The owner's requirement: a Docker user sees no regression. This section is
+the list to check each milestone against. It came from reading this plan
+against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
+
+**What a Docker user may notice, and nothing else:**
+- One full image rebuild, at the upgrade to this release (D24: there is
+  one). Every release already rebuilds, because the Dockerfile's header
+  carries the version, but normally every layer comes from cache. M0
+  changes the steps, so this one takes minutes and needs the network. Say
+  so in the release notes.
+- `--help` gains the `--sandbox-runtime` line, and the installer's the
+  `--runtime` line.
+- `--sandbox-doctor` gains one Apptainer line (§5.9).
+- An error about Docker being unavailable gains a hint, **only on a machine
+  where Apptainer is present** (D15). Everywhere else, macOS and Windows
+  included, it is byte for byte today's.
+
+**Rules that keep it so:**
+1. **The installer never turns to Apptainer** (D15, §5.3). No flag means
+   Docker; Docker's preflight, messages and exit codes are untouched; the
+   Apptainer checks do not run unless Apptainer was named.
+2. **A manifest with no `runtimes=` line is a Docker install** (§5.3).
+3. **`SANDBOX_WORKDIR` keeps accepting what it accepts** (§5.1).
+4. **Apptainer's reserved paths are reserved under Apptainer only** (§5.1).
+5. **A Docker tmux session keeps its name**, and so does a Docker container
+   (§5.3).
+6. **Ownership under `/home/agent` is unchanged**, and the image's
+   pre-filled `~/.local` is still installed as the agent (§5.1).
+7. **A Codex release still rebuilds one layer** (§5.1).
+8. **The Dockerfile's steps change in M0 and not after.** M1 and M2 add
+   nothing to the Docker image: the proxy and the relay go into the SIF
+   only. With one release (D24) a later change no longer costs users a
+   second rebuild, but it would undo what M0's tests established about the
+   Docker image, so it is still not done casually.
+9. **The launcher does not depend on the image's layout** beyond the mount
+   points it already names (`/home/agent/.claude`, `.local`, `.codex`). The
+   installer writes the new launcher *before* it builds (`do_install`), so
+   after a failed build a new launcher runs against the old image. That
+   works today and must keep working: no `/opt/agent-sandbox` path in the
+   Docker run path, and no `--entrypoint` naming one.
+10. **No new work on a Docker launch**: no probe, no extra container, no
+    look at Apptainer unless the launch has already failed. Nothing new is
+    printed on a launch that succeeds.
+11. **The refactors change no Docker argv.** The neutral env and bind lists
+    (§5.4) and the dispatcher (§5.5) are internal; the fake `docker` records
+    the argv, and the existing assertions on it stay as they are.
+
+**How it is checked:**
+- The existing unit, integration and e2e tests pass **unmodified** through
+  M0, M1 and M2. A test that has to change is a behaviour change: list it
+  in the commit message with the reason, and add it to the list above if a
+  user could notice. Expected in M0: the tests that name the seed's path or
+  the image's layout, and nothing else.
+- **A new e2e test for the upgrade every existing user will make**: build
+  the image from the v1.8.1 Dockerfile (`git show v1.8.1:src/assets/…`),
+  create the volumes by running it, log nothing in, then install the new
+  version over it and start a session on the same volumes. Claude Code
+  starts from the volume without a download, the config volume is still
+  the agent's to write, and a profile's shared directories still mount.
+  Codex likewise. The npm-era-volume test is the model.
+- New integration tests in §9 for rules 1 to 5 and 10.
 
 ## 6. Security parity
 
@@ -762,7 +1194,7 @@ Doctor must not return early when Docker is absent.
 | Host environment isolation | only `-e` | `env -i` allowlist + `--containall`, and `--no-eval` |
 | Capabilities, `no_new_privs` | `--cap-drop=ALL`, `no-new-privileges` | default 0 and 1, plus `--no-privs` |
 | PID 1 reaps orphans | `--init` | `appinit` (pid namespace) |
-| Network | bridge: no host loopback, open egress | `--network=none` + proxy: no host loopback, no abstract sockets, TCP egress only through CONNECT, no UDP, no DNS |
+| Network | bridge: no host loopback, open egress | `--network=none` + proxy: no host loopback, no abstract sockets, none of the host's own addresses unless allowed (stricter), TCP egress only through CONNECT, no UDP, no DNS |
 | Persistent state privacy | root-only volumes | 0700 dirs, checked |
 | Secrets off the command line | bare `-e NAME` | `APPTAINERENV_*`, exported after the proxy starts |
 | Root filesystem | writable, ephemeral | read-only SIF (stricter); writable `/tmp` and home are per session |
@@ -784,19 +1216,28 @@ Doctor must not return early when Docker is absent.
     for one. An ordinary ptrace attach was measured to work.
   - the protection rests on two rules where Docker's rests on one. The e2e
     tier must assert both (§9), on every Apptainer version CI can reach.
-  - still worth an upstream issue asking Apptainer to honour `errnoRet`; the
-    fix is a few lines in `LoadSeccompConfig`, and it would let the profile
-    drop the `ptrace` rules.
+  - an upstream issue asking Apptainer to honour `errnoRet` will be filed
+    (D23, §7); the fix is a few lines in `LoadSeccompConfig`, and it would
+    let the profile drop the `ptrace` rules. The workaround stays for as
+    long as older versions are in use, which on clusters is years.
 - **32-bit programs do not run.** Under any Apptainer seccomp profile a
   32-bit system call kills the process (SIGSYS). Docker filters them like
   the 64-bit ones. Nothing in the image is 32-bit; a project that builds and
   runs `-m32` binaries would notice.
 - The host's hostname (UTS) and `/sys` are shared.
-- Site `always use nv` binds GPU devices, whatever `--sandbox-no-gpu` says.
+- Site `always use nv` binds GPU devices into every container. Where it is
+  set, `--sandbox-no-gpu` cannot be honoured and is refused (D32); under
+  Docker it always works.
 - **Proxy-only egress:** only a client that speaks CONNECT gets out. DNS
   lookups, UDP and ICMP don't work, and neither does plain TCP from a tool
-  that ignores the proxy variables. Plain `http://` depends on §5.7. git
+  that ignores the proxy variables. git
   over ssh is *not* a difference: neither image has an ssh client.
+- **Plain `http://` URLs are refused** (D12). Under Docker they work. A
+  package index or an internal mirror served only over http cannot be used.
+- **Services on the host itself are out of reach by default** (D13): a
+  database, a model server or a mirror listening on the machine's own
+  address. Under Docker the session can reach those. The setting in §5.7
+  allows them; the host's loopback stays closed under both runtimes.
 - **Read-only rootfs:** `rustup target add`, `rustup update` and anything else
   that writes under `/usr/local` fails with EROFS. Under Docker those work for
   the session. The fix is a project-local toolchain, as with everything else
@@ -809,8 +1250,26 @@ Doctor must not return early when Docker is absent.
 
 ## 7. Work plan
 
-Each milestone leaves the tree green. **Release only after M0, and after M2.**
-M1 by itself would ship a SIF that nothing can run.
+Each milestone leaves the tree green. **There is one release, after M2
+(D24).** Earlier versions of this plan released M0 by itself first; that is
+withdrawn.
+
+**All of this work happens on a new branch, not on `main`** (owner's
+instruction, 2026-12-22), so that it can be rolled back if it runs into
+difficulties. The installers and the update check are fetched from `main`,
+so merging is releasing, and nothing reaches a user until the branch is
+merged. That happens once, when M2 is finished and tested, the cluster has
+been run on (D21) and the finished launcher has been run there again.
+- `main` stays as it is until then. If the cluster check sends the design
+  back, no user's image has been changed for nothing.
+- Users rebuild their image once, for this release.
+- What a separate M0 release would have bought, the Docker change tried in
+  a small step, is done on the branch instead: **at the end of M0, before
+  any Apptainer code exists, the whole suite and the upgrade test of §5.10
+  pass.** A Docker problem found then belongs to M0 and nothing else.
+- The cost is a branch that lives a long time. A fix that has to go onto
+  `main` meanwhile is merged into the branch as well, promptly, not left
+  for the end.
 
 **Size:** this roughly doubles the launcher, adds a third runtime fake, a new
 e2e tier and a CI job, and touches the installer preflight that every existing
@@ -821,22 +1280,61 @@ to be the longest milestone by a wide margin.
   item 6 in part; results are in §3.1. Item 5 was make-or-break and passed:
   both agents reach their APIs through the CONNECT proxy. Nothing found
   changes the M0 layout, so **M0 can start.** What the spike could not reach
-  is everything that is not this WSL2 machine (§8 items 7 and 10 to 13);
-  those gate the *release* after M2, not the work before it.
-- **M0: prepare (Docker only, released as a minor version).**
+  is everything that is not this WSL2 machine (§8 items 7 and 10 to 13).
+  Since D21 the cluster (item 11) is tested between M0 and M1; the rest
+  gate the *release* after M2 or, under D20, do not gate it at all.
+- **M0: prepare (Docker only; on the branch, not released, D24).**
   - §5.1: `/opt` layout, root-only `RUN`s, `NPM_CONFIG_PREFIX`, reserved paths,
-    MANUAL sync.
+    the `# @docker-only` markers, MANUAL sync.
   - §5.4: neutral env and bind model.
+  - §5.10: the upgrade test from v1.8.1's image and volumes, written first,
+    and every rule there that M0 can break (3, 4, 6, 7, 9 and 11).
 
   The tmux environment bug that was listed here was fixed in v1.8.1.
 
-  This rebuilds every user's image; say so in the release notes.
+  This rebuilds every user's image when the one release comes; say so in
+  its notes.
   Files:
   - `src/assets/claude.Dockerfile`, `src/assets/codex.Dockerfile`
   - `src/assets/launcher-common.sh`, `src/assets/claude-sandbox`, `src/assets/codex-sandbox`
   - `MANUAL.md`, plus the matching tests
+- **Between M0 and M1: the cluster check (D21). M1 does not start until it
+  has been run and read.**
+  - The owner runs it himself, on a node of a cluster that has Apptainer.
+  - What he runs is one self-contained script, made from the spike harness
+    (Appendix D) and prepared during M0. It runs as an ordinary user, needs
+    no root, takes a few minutes, and prints a report: it builds a small
+    image the way §5.3 says, starts the proxy and a session under the §5.6
+    flags, and runs the §3.1 checks.
+  - It must answer §8 item 11 in particular: does the build work for that
+    account; do `--net --network=none` and `--security seccomp:` work on
+    that install; and do a unix socket, a fifo and `flock` work on the
+    filesystems the state, the image and the session directory would be on.
+    It records the kernel, the Apptainer version and whether the install is
+    setuid.
+  - The report will hold hostnames and paths. He reads it before passing
+    it on.
+  - A result that breaks part of the design is dealt with here, before the
+    Apptainer code exists; that is the reason for the order.
+- **During M0: the GitHub runner check (D22).** Answers §8 item 7, and is
+  the one AppArmor machine (item 10) reachable without the owner.
+  - A small temporary workflow that installs Apptainer from its official
+    package source on `ubuntu-latest` and runs the same checks as the
+    cluster script.
+  - It goes on its own throwaway branch, not `main` and not the work
+    branch, with a trigger for that branch only.
+  - **The owner sees the workflow file first, and it is pushed only when
+    he then says so.** His yes to the idea (2026-12-22) is not that
+    go-ahead. The file and its logs are public if the repository is, so
+    it holds nothing personal.
+  - The result is reported to him and written into §8; then the branch is
+    deleted.
+  - If the runner cannot run unprivileged Apptainer, M1's CI design (§9)
+    is revised before M1 starts.
 - **M1: Apptainer image and installer** (§5.2, §5.3, §5.7 contract):
-  - `src/assets/{claude,codex}.def`
+  - `tools/gen-def.sh`, called from `tools/build.sh`; the stubs
+    `src/assets/{claude,codex}.def.in`; and the generated, committed
+    `install/{claude,codex}.def` (D9, D27)
   - `tools/gen-seccomp.sh` and its new output,
     `src/assets/seccomp-apptainer-{amd64,arm64}.json`
   - `src/assets/egress-proxy.js`, `src/assets/egress-relay.js` (embedded with
@@ -845,6 +1343,15 @@ to be the longest milestone by a wide margin.
   - `tests/fixtures/fakebin/apptainer`
   - `tests/unit/images.bats`
   - intg tests in `tests/integration/claude-install.bats` and `codex-install.bats`
+  - **the upstream issue about `errnoRet` (D23)**, drafted here because the
+    profile generator is written here and Apptainer's loader is being
+    re-read anyway. Not urgent, and nothing waits on it. In order: confirm
+    the behaviour on Apptainer's current code (the reading was of 1.4.5,
+    1.6.0 and `main` as of 2026-12-18); search for an existing report;
+    draft the text; **the owner reads it; and it is posted by him, or from
+    his account only when he then says so.** It is an ordinary public
+    issue, not a security report: a profile that uses the feature is
+    refused outright, not silently weakened.
 - **M2: the Apptainer launcher, end to end** (§5.5–5.9):
   - the run path, the proxy lifecycle, Codex state-dir installs, doctor,
     PowerShell refusal
@@ -854,7 +1361,11 @@ to be the longest milestone by a wide margin.
   - a `tools/test.sh` `e2e-apptainer` tier
   - an `apptainer` CI job
   - docs: README, MANUAL, WINDOWS, CLAUDE.md
-  - release
+  - the release: the one merge into `main` (D24), when the owner says so.
+    **It is v1.9.0 (D25)**, or the next free minor number if a fix released
+    from `main` in the meantime has taken that one. The notes lead with the
+    two things a Docker user needs: the one full image rebuild, and that
+    nothing else changes for them.
 
 ## 8. Verify before you build on it
 
@@ -879,17 +1390,23 @@ Items 1 to 9 are the original list, with what the spike found. Each answer is
    is low, but it is the first thing to do with the M2 launcher.
 6. *Minimum version.* **1.2** for the launch flags (measured 1.2.5; 1.1.9
    fails two checks, 1.0.3 lacks `--no-eval`). **Still open:** setuid
-   installs and SingularityCE.
+   installs. SingularityCE is no longer a question: it is refused (D11).
 7. *Can the GitHub `ubuntu-latest` runner do unprivileged Apptainer?* **Open.**
    The existing `e2e` job loads an AppArmor profile for Apptainer *inside*
    Docker; a host install from the PPA brings its own profile. Find out with
-   a throwaway workflow before M1's CI work.
+   a throwaway workflow during M0 (D22, §7); the owner has agreed to it,
+   and sees the file before it is pushed.
 8. *`/dev/shm`.* **Usable.**
 9. *The native Claude Code binary under the profile.* **Runs**, as does
    Codex. **Still open:** what `--security seccomp:` does on an Apptainer
    built without seccomp support.
 
-Open, and not reachable from this machine:
+Open, and not reachable from this machine. **Not all of these block a
+release (D20):** a setuid install, arm64 and a native-Linux GPU are allowed
+without having been measured, because the installer checks the protections
+on the machine itself (§5.3) and the GPU is decided by a probe. They are
+documented as untested. Measuring them is still worth doing; it is no
+longer a condition.
 
 10. **A host with AppArmor.** Ubuntu 23.10 and later restrict unprivileged
     user namespaces; a packaged Apptainer ships a profile for itself, an
@@ -901,6 +1418,9 @@ Open, and not reachable from this machine:
     `--ignore-subuid`, which is not the same as not having one), and NFS,
     Lustre or GPFS under the state dir, the SIF and the session dir. Unix
     sockets, fifos, `flock` and SQLite all behave differently there.
+    **The owner tests this himself between M0 and M1 (D21, §7).** One
+    cluster is one data point: what that node does not have (a setuid
+    install, say, or Lustre) stays unmeasured and falls under D20.
 12. **A GPU on native Linux.** Only the WSL2 arrangement is measured (§5.6).
 13. **A real 1.5 or 1.6 install.** The unpacked 1.6.1 could not pack a SIF, so
     its build is measured only as far as `%post`. 1.6 also changed how
@@ -913,14 +1433,18 @@ Open, and not reachable from this machine:
 - **Fake `apptainer`** (`tests/fixtures/fakebin/apptainer`), modelled on the fake
   `docker`:
   - **Opt-in only:** it behaves as "not installed" (`exit 127`) unless
-    `FAKE_APPTAINER=1`. Otherwise every existing installer test changes in auto
-    mode.
+    `FAKE_APPTAINER=1`. Otherwise every existing "Docker is missing" test
+    gains the Apptainer hint (D15), on a developer's machine that has a real
+    Apptainer as well as here.
   - It records argv (`FAKE_APPTAINER_ARGV`) and the resolved `APPTAINERENV_*`
     (`FAKE_APPTAINER_ENV`).
   - `build` writes the SIF and sidecar into state.
   - `exec` of the proxy writes the `ready` marker. Don't fake a unix socket;
     a real one isn't portable.
   - It must be BSD-portable, for the macOS job.
+  - A fake `singularity` beside it, opt-in the same way, for the
+    SingularityCE refusal (D11). It only has to exist and answer
+    `--version`.
   - **It lands in the same commit as runtime detection.** Otherwise a developer
     box with real Apptainer runs real fakeroot builds inside the intg tier.
 - **Wire the fake in:**
@@ -930,12 +1454,59 @@ Open, and not reachable from this machine:
     10" tests depend on that.
   - If a host-side `stat -c` gets added, extend `check-portability.sh`.
 - **Integration:**
-  - The installer with only Apptainer, with both, and with neither.
-  - Neither runtime: exit 10 when neither is installed, 11 when one is installed
-    but unusable. The message names both runtimes and both remedies.
-  - `--runtime apptainer` or `--runtime docker` naming an unusable runtime fails
-    and installs nothing else. `--runtime all` with one unusable runtime sets up
-    the other and names the skipped one.
+  - **The installer never picks Apptainer (D15).** With no flag:
+    - Apptainer usable and no `docker` command: exit 10, Docker's existing
+      message, then the hint with the installer command, the launch flag
+      and `SANDBOX_RUNTIME`. The fake `apptainer` saw `--version` and
+      nothing else: no `exec`, no `build`.
+    - Apptainer usable, `docker` installed and the daemon unreachable: exit
+      11, Docker's existing message, the same hint, the same nothing else.
+    - No Apptainer: the output is identical to v1.8.1's, compared whole.
+      The existing preflight tests cover this by not being changed.
+    - Docker usable and Apptainer usable: Docker is set up, the fake
+      `apptainer` is never run, and no hint is printed.
+    - Apptainer below 1.2, and SingularityCE: the hint says so and offers
+      no commands.
+  - `--runtime apptainer` or `--runtime docker` naming an unusable runtime
+    fails with 10 or 11 and installs nothing. `--runtime apptainer` on a
+    host where Docker works says so. `--runtime all` with either runtime
+    unusable fails before setting up anything.
+  - A v1.8.1 manifest (no `runtimes=` line) upgrades as a Docker install.
+  - `--sandbox-upgrade` under the Apptainer runtime runs the installer with
+    `--runtime apptainer`; under Docker its arguments are today's.
+  - PowerShell installer (`tests/integration/powershell.bats`): `-Runtime
+    docker` installs as no flag does; `-Runtime apptainer` and `-Runtime
+    all` stop with the WSL2 message, name `-WithApptainer` as the other
+    thing, and run no `docker` command (D19).
+  - A plain upgrade on a host with both runtimes set up runs no
+    `apptainer build` (D17).
+  - The update notice shows `--sandbox-runtime=apptainer --sandbox-upgrade`
+    in an Apptainer session, chosen by flag or by `SANDBOX_RUNTIME`, and is
+    today's text in a Docker session (D17).
+  - A SIF whose sidecar names an older release draws the rebuild notice at
+    launch and still runs.
+  - `SANDBOX_WORKDIR=/home/agent/proj` and `=/srv` are used as given under
+    Docker; `=/opt/agent-sandbox/x` is refused under both runtimes.
+  - A project at `/egress` or `/environment` mirrors there under Docker and
+    falls back, saying so, under Apptainer.
+  - The tmux session and container names of a Docker launch are what
+    v1.8.1 gives; an Apptainer launch in the same directory gets a
+    different session.
+  - A host with `singularity` and no `apptainer` is refused by name, by the
+    installer and by `--sandbox-runtime=apptainer`, and nothing is built or
+    run. A host with both commands is an Apptainer host (D11).
+  - No `--import-sif` flag exists, and the "cannot build" message does not
+    offer one (D10).
+  - `--sandbox-host-services` and `SANDBOX_HOST_SERVICES=1` each reach the
+    proxy's start; it is absent by default; and it reaches a tmux pane
+    (D13, D18). Under the Docker runtime the flag and the variable are
+    each an error that says why, the variable's naming the variable, and
+    no `docker run` is made; the PowerShell launcher likewise (D29).
+  - The installer's protection checks (D20): with the fake `apptainer`
+    reporting a probe container with no filter, with a capability, or with
+    a network route, `--runtime apptainer` exits 11, names the missing
+    protection and builds nothing. One knob on the fake for each. With all
+    three in order it goes on to build. Doctor reports the same three.
   - Apptainer that can run but not build gets the specific "cannot build"
     explanation, with no `apptainer build` attempted. The fake `apptainer` needs
     a knob for this.
@@ -943,8 +1514,10 @@ Open, and not reachable from this machine:
   - At launch:
     - A missing image prints the install command with `--runtime <that runtime>`
       and builds nothing.
-    - An unavailable chosen runtime hints at the other only when the other's
-      image exists, and never switches to it.
+    - An unavailable runtime hints at the other when the other is present,
+      with the rerun flag if its image exists and the installer command if
+      it does not, and never switches to it. With the other absent the
+      error is today's, compared whole.
   - Launcher argv must contain `--containall`, `--no-eval`, `--no-privs`,
     `--no-mount bind-paths`, `--net --network=none`, `--security seccomp:`
     with a host path, sorted binds and the read-only `/egress`. The proxy's
@@ -967,13 +1540,24 @@ Open, and not reachable from this machine:
     `/dev/fuse` are in the session's argv, the probe ran first, and a SIF
     without Apptainer gets the `--with-apptainer` message. The e2e tier runs
     an inner `apptainer exec --containall` and an inner build (D7).
+  - `--sandbox-no-gpu` under Apptainer, with the fake listing a GPU in a
+    container that was given no GPU arguments: the launch is refused and
+    no session starts, by the flag and by `SANDBOX_NO_GPU=1`. With the
+    fake listing none, the session starts without `--nv`. A launch
+    without the setting makes no such probe. Under Docker the flag's
+    arguments are today's (D32).
   - A profile's session binds the four shared directories and never the
     default login's whole directory. As with Docker, assert on the session's
     own arguments.
-  - Pin `SANDBOX_FAKE_UNAME_S=Linux`; Darwin must refuse.
+  - Pin `SANDBOX_FAKE_UNAME_S=Linux`; Darwin must refuse, by the flag and
+    by `SANDBOX_RUNTIME=apptainer` alike. The PowerShell launcher refuses
+    both forms too, names the variable when it came from there, and runs
+    no `docker` command (D30).
 - **Unit:** the proxy's destination-policy table (via `node` in CI, or a
-  bash-tested pure function), runtime resolution, and the parity test. The
-  parity test checks that each `RUN` body is wrapped to be fatal (§5.2). The
+  bash-tested pure function), runtime resolution, and the `.def` translator
+  with the shape of what it generates (§5.2), which replace the parity test
+  of earlier versions of this plan. The translator's tests run on the macOS
+  job too. The
   committed profiles get a shape check like the one `tests/unit/docs.bats`
   has for `seccomp-nested.json`: no `errnoRet`, `clone3` under TRACE and
   nowhere else, the nine `ptrace` rules present.
@@ -981,13 +1565,23 @@ Open, and not reachable from this machine:
   line split across reads, pipelined bytes after the headers (must reach the
   upstream), an oversized header block, bracketed IPv6, decimal/octal/hex
   IPv4, a name resolving to a public and a loopback address (refused), a
-  literal `0.0.0.0`, and a port of 0 or 65536.
+  literal `0.0.0.0`, and a port of 0 or 65536. Also: an absolute-form
+  `GET http://…` is refused with the explanatory body and without the
+  request echoed (D12); and one of the host's own addresses is refused by
+  default, by literal and by a name resolving to it, allowed with the
+  setting, with loopback refused either way (D13). Give the policy function
+  the interface list as an argument, so the table does not depend on the
+  machine running it.
 - **docs.bats:**
-  - README `--sandbox-runtime` needs a literal `--sandbox-runtime)` case arm.
+  - README `--sandbox-runtime` needs a literal `--sandbox-runtime)` case arm,
+    and `--sandbox-host-services` one of its own (D18).
   - Add `--runtime` to the installer flag list (~:58).
   - Add the `apptainer` CI job to the job list (~:170) and to CLAUDE.md.
   - Add a state-dir equivalent of the volume test.
-  - Add a MANUAL `.def` mirror check.
+  - Add a MANUAL `.def` mirror check, against the generated file.
+  - CLAUDE.md's "one rule" section says `install/` now holds the `.def`
+    files as well as the installers (D27), and names `# @docker-only`
+    beside the other two directives.
 - **e2e** (`tests/e2e/real-apptainer.bats`, gated on a usable Apptainer):
   - Port the parity checks: zombie reaping, `CapEff`/`NoNewPrivs`, no route out,
     0 abstract sockets, proxy refusals, the API and `git ls-remote` via the
@@ -1003,7 +1597,9 @@ Open, and not reachable from this machine:
   - The proxy resolves a name. This is the check that fails on 1.5+ when the
     resolver bind is dropped.
   - Kill the launcher with SIGKILL: the proxy is gone within a few seconds.
-  - The built image runs: a `.def` step that fails must fail the build.
+  - The built image runs: a `.def` step that fails must fail the build. Two
+    cases, because they fail differently (§5.2): a failure inside an `&&`
+    chain, and one inside a `set -e; a; b` body.
   - Run the real launcher end to end (e.g. `claude-sandbox --sandbox-runtime=apptainer --version`).
     Apptainer needs no `-it`, so this is possible.
 - **CI:** a new `apptainer` job on `ubuntu-latest`, installing from
@@ -1043,6 +1639,11 @@ Open, and not reachable from this machine:
   open and the rule can be waved through from inside the session.
 - `set -e` does not stop `%post` at a failed `a && b`. A build can exit 0
   with nothing installed.
+- The obvious cure has the same disease: `( body ) || exit 1` switches `-e`
+  off inside the body, so a `set -e; a; b` step runs on past a failure and
+  the wrapper sees the status of `b`. Test the status on its own line.
+- A Dockerfile `ARG UID` cannot become a shell assignment: `UID` is
+  read-only in bash.
 - Without a subuid range Apptainer reaches for the host's `fakeroot`, and a
   host newer than the image breaks it. Always pass
   `--ignore-fakeroot-command`.
@@ -1068,8 +1669,15 @@ Open, and not reachable from this machine:
   `-list-profiles`, `-delete-profile`, `-tmux`, `-tmux-detached`, `-doctor`,
   `-upgrade`.
 - A launch that names no runtime uses Docker, and fails where Docker is not
-  usable (D6).
-- It has been run on something that is not WSL2 (§8 items 10 and 11).
+  usable (D6). An install that names no runtime sets up Docker, and fails
+  the same way (D15). Neither ever turns to Apptainer; both say that
+  Apptainer is there, and how to use it, when it is.
+- **A Docker user sees no regression (D16):** every rule in §5.10 holds, the
+  tests that existed at v1.8.1 pass unmodified apart from the changes listed
+  there, and the upgrade test from v1.8.1's image and volumes passes.
+- It has been run on something that is not WSL2 (§8 items 10 and 11). The
+  cluster half of that happens between M0 and M1 (D21), with the spike
+  harness; the finished launcher is run there again before release.
 - Every §6 control is asserted by an e2e test.
 - All tiers are green locally and in CI, including the new `apptainer` job and
   macOS.
@@ -1302,8 +1910,10 @@ first, and every step fatal. Built with
 no-subuid case) in 38 s. A copy with `false` spliced into the first chain
 fails the build, which the first spike image did not. A session from it runs
 Claude Code through the proxy and has no `APPTAINER_BIND`. It is the Claude
-image only, without the optional Apptainer step, and it is a draft of
-§5.2's `claude.def`, not the generated or parity-tested one.
+image only, without the optional Apptainer step. It was written by hand and
+is kept as measured: a picture of what §5.2's translator should produce,
+not its output. Its `( … ) || exit 1` wrapper is enough for these bodies,
+which are all `&&` chains, and is not the form to generate (§5.2).
 
 ```
 Bootstrap: docker
