@@ -1084,6 +1084,29 @@ runtime is named:
     [ ! -e "$(STATE)" ]
 }
 
+@test "--uninstall with a runtime named is refused, and removes nothing" {
+    # --uninstall removes every runtime's half (D35). Naming one would look
+    # like asking for less, and with --purge the difference is the other
+    # runtime's logins.
+    FAKE_APPTAINER=1 run_install claude --runtime all
+    : > "$(STATE)/claude-config/.credentials.json"
+    : > "$FAKE_DOCKER_LOG"
+    local rt
+    for rt in apptainer docker all; do
+        FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes --runtime "$rt"
+        assert_status 64
+        assert_output_contains '--uninstall takes no --runtime.'
+        assert_output_contains 'Nothing was removed.'
+    done
+    assert_file_exists "$(MANIFEST)"
+    assert_file_exists "$(SIF)"
+    assert_file_exists "$(DF)"
+    assert_executable "$(LAUNCHER)"
+    assert_file_exists "$(STATE)/claude-config/.credentials.json"
+    refute_docker_ran 'volume rm'
+    refute_docker_ran 'image rm'
+}
+
 @test "--uninstall of a Docker install reads as it always did" {
     run bash "$(old_installer)"
     run bash "$(old_installer)" --uninstall --purge --yes

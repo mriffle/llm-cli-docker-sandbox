@@ -3172,6 +3172,18 @@ apptainer_uninstall() {
 do_uninstall() {
     local vol launcher dockerfile purge_vols purge_dirs dir state
 
+    # --uninstall removes the sandbox under every runtime it was set up for.
+    # Someone who names one expects only that one to go, and with --purge
+    # the difference is the other runtime's logins. So a runtime named here
+    # is refused, before anything is touched.
+    if [ -n "${RUNTIME:-}" ]; then
+        oops "--uninstall takes no --runtime."
+        say "It removes the $AGENT_NAME sandbox under every runtime it was set up for here,"
+        say "Docker's and Apptainer's alike. Run it again without --runtime to do that."
+        say "Nothing was removed."
+        exit 64
+    fi
+
     if ! is_installed; then
         say "$AGENT_NAME sandbox is not installed (no manifest at $(manifest_path))."
         say "Nothing to do."

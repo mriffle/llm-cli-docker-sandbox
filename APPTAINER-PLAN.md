@@ -114,12 +114,12 @@
 >   `/opt/agent-sandbox` to write the proxy into, and the proxy said it was
 >   ready before it held its lifeline (§5.7, §10).
 > - **Waiting on the owner**, none of it blocking M2 (§7 has each in full):
->   what `--uninstall` means when no runtime is named; and the upstream report
+>   the upstream report
 >   (D23), for which **an open issue by someone else already exists**
 >   (apptainer/apptainer#3971), so what is drafted is a comment on it
 >   (Appendix E). Nothing has been posted. The wording of what a machine
->   like stock Ubuntu 26.04 is told was the third, and he has approved it as
->   built (D34).
+>   like stock Ubuntu 26.04 is told, and what `--uninstall` means with no
+>   runtime named, were the other two, and he has answered both (D34, D35).
 > - **What was run** is at the end of §7's M1 entry, with what was not. In
 >   short: the whole suite here, against real Docker and a real Apptainer
 >   1.4.5, and CI started by hand, where all six jobs pass, the new
@@ -213,6 +213,7 @@ decision owed: GPU passthrough (§5.6) and login profiles (§5.3).
 | D33 | **`SANDBOX_WORKDIR=/opt` is refused**, with the same message as a value inside `/opt/agent-sandbox`, under both runtimes and in the PowerShell launcher (§5.1). Decided 2026-12-22, after M0 was built that way. | Owner's choice, over leaving it accepted as this plan literally said. `/opt` is the parent of the directory the image keeps the sandbox's own files in, so a project mounted there hides the entrypoint and the session cannot start. Measured: docker's answer is a long runc error ending in `exec: "/opt/agent-sandbox/entrypoint": stat /opt/agent-sandbox/entrypoint: no such file or directory`, and the Codex image fails inside node. In v1.8.1 the value worked; nothing makes it work now, so the choice was between a refusal that says why and a failure that does not. Every other value is still used as given (§5.10 rule 3). |
 
 | D34 | **The message for a machine whose Apptainer is stopped by AppArmor is approved as built** (`explain_userns` in `src/lib/common.sh`; §5.3). It names the sysctl and the missing profile, says that Ubuntu's own `apptainer` package comes without one, and gives two remedies: the Apptainer project's packages "where they are available for your release", and an administrator loading a profile. Decided 2026-12-22, after M1 was built with it. | Owner's approval of the text as shown to him: "That text is fine." This is the case of §8.1, stock Ubuntu 23.10 and later, and will be the commonest refusal. What was put to him: it names the cause, promises no fix that may not exist for a release (the PPA does not serve 26.04 yet), and prints no `sudo` command. `tests/integration/apptainer-install.bats` holds the text whole, so that it changes only on purpose. |
+| D35 | **`--uninstall` removes the sandbox under every runtime it was set up for**, whether or not that is Docker alone: the launcher, each runtime's source file and image, and with `--purge` Docker's volumes and Apptainer's login directories together, listed and confirmed once (§5.3). Decided 2026-12-22, after M1 was built that way. | Owner's choice ("Let's go with option 1"), over reading "no runtime named means Docker" (D15, D17) as reaching `--uninstall`, which would have left an Apptainer-only user's uninstall removing nothing, and over also letting `--runtime` narrow it to one runtime. What was put to him: installing or upgrading the wrong runtime is the surprise worth a strict rule, and an uninstall that quietly leaves an image and its logins behind is the worse surprise the other way. Narrowing can be added later without changing this. |
 
 ### 2.3 Settled by the implementer, not by the owner
 
@@ -344,6 +345,13 @@ these departs from what a section said, that section now says "As built":
   `--version` fails is 11.
 - **`--check` reports every runtime the manifest names**, and the one named
   by `--runtime` if it is not set up. It starts no container.
+- **`--uninstall` with a `--runtime` is refused** (exit 64, nothing
+  removed). This follows from D35 and is not part of it: the owner chose
+  that `--uninstall` removes everything and did not choose a narrowing
+  form, so `--uninstall --purge --runtime apptainer` would otherwise have
+  deleted Docker's volumes for someone who named Apptainer. The
+  alternative is to accept the flag and ignore it. A refusal removes
+  nothing; if a narrowing form is ever wanted, this is where it goes.
 - **The manifest also records `def=`**, the definition file's path, beside
   the four lines §5.3 lists; and each runtime's lines are carried over
   unchanged by a run that is for the other runtime.
@@ -1086,8 +1094,7 @@ image, and where logins are kept"; the tests are
   login directories, profiles included, and the build cache. The login
   directories survive a plain `--uninstall`, as volumes do.
   **That `--uninstall` with no runtime named covers Apptainer too is the
-  implementer's choice, and a question for the owner** (§7): "no runtime
-  named means Docker" (D15, D17) could be read to reach it.
+  owner's decision (D35).** With a `--runtime` it is refused (§2.3).
 - **The hooks:** Codex's `agent_pre_build` did two things, and the half that
   writes `config.toml` into the source directory is now
   `agent_install_files`, which runs for either runtime. Under Docker the
@@ -1957,12 +1964,8 @@ to be the longest milestone by a wide margin.
     1. *The wording for a machine whose Apptainer cannot create a user
        namespace because of AppArmor* (stock Ubuntu 26.04, §8.1).
        **Answered: approved as built (D34).**
-    2. *What `--uninstall` means with no runtime named.* As built it
-       removes the sandbox under every runtime the manifest records, and
-       `--purge` deletes Docker's volumes and Apptainer's directories
-       together, after listing both. The stricter reading of "no runtime
-       named means Docker" would leave an Apptainer-only user's
-       `--uninstall` doing nothing.
+    2. *What `--uninstall` means with no runtime named.* **Answered: it
+       removes the sandbox under every runtime (D35), as built.**
     3. *The upstream report (D23).* Apptainer's `main` was re-read
        (d26b60a, 2026-12-22): the loader is unchanged. **An open issue
        already reports it**, apptainer/apptainer#3971, opened 2026-12-01 by
