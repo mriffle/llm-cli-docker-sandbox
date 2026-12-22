@@ -11,7 +11,8 @@
 #
 #   DIR...   further directories whose filesystems to test (a scratch or
 #            project filesystem, say), besides the usual ones
-#   --keep   leave the image and the working files behind, and say where
+#   --keep   leave the image, the build logs and the working files behind,
+#            and say where
 #
 #   APPTAINER_CHECK_DIR=/some/local/disk   build there and not in /tmp. It
 #            must be a local disk: a build under fakeroot fails on NFS,
@@ -21,8 +22,8 @@
 #   1. describes the machine and its Apptainer
 #   2. tests the filesystems the sandbox would keep things on: a fifo, a
 #      file lock, a unix socket and an SQLite database on each
-#   3. builds a small image (node:24-slim from Docker Hub, about 250 MB of
-#      downloads) the way the installer will
+#   3. builds a small image (node:24-slim from Docker Hub and a compiler from
+#      Debian, about 130 MB of downloads) the way the installer will
 #   4. starts the egress proxy and a session under the planned flags, and
 #      checks from inside that the protections are on and the network is
 #      reached only through the proxy
@@ -103,11 +104,14 @@ cleanup() {
     local d
     exec 9>&- 2>/dev/null
     [ -z "${PROXY_PID:-}" ] || kill "$PROXY_PID" 2>/dev/null
+    # The directories made beside each filesystem go either way; --keep is
+    # for the image and the logs.
     if [ -n "$KEEP" ]; then
         out ''; out "Kept: $WORK"
-        return
+    else
+        PROBE_DIRS+=("$WORK")
     fi
-    for d in "$WORK" ${PROBE_DIRS[@]+"${PROBE_DIRS[@]}"}; do
+    for d in ${PROBE_DIRS[@]+"${PROBE_DIRS[@]}"}; do
         [ -d "$d" ] || continue
         chmod -R u+rwX "$d" 2>/dev/null
         rm -rf "$d" 2>/dev/null
