@@ -60,9 +60,22 @@
 >   Claude Code or Codex fetched again.
 > - The details settled along the way are in §2.3, and one of them is a
 >   question for the owner (`SANDBOX_WORKDIR=/opt`).
-> - Still to do in M0 when this was written: the cluster script and the
->   draft workflow of §7. **M1 does not start until the cluster result is
->   in (D21).**
+> - The cluster script is `tools/apptainer-cluster-check.sh` (§7), and the
+>   temporary workflow is drafted. **Three things wait on the owner, each
+>   by itself:** his run of the script on a cluster node; his reading of
+>   the workflow before it is pushed (D22); and the `SANDBOX_WORKDIR=/opt`
+>   question in §2.3. **M1 does not start until the cluster result is in
+>   (D21).**
+> - **What was run:** `tools/test.sh` whole, on this machine (WSL2, Docker
+>   Desktop 29.1.3): build, lint, 88 unit tests, 435 integration tests, and
+>   76 end-to-end tests against real Docker, among them the upgrade from
+>   v1.8.1; and the Darwin sweep of the unit and integration tiers.
+>   **What was not:** CI. Its workflow runs for `main` and for pull
+>   requests, and this branch is neither, by design (D24). So the macOS job
+>   (bash 3.2 for real, BSD userland) and the Ubuntu job (AppArmor, the
+>   e2e tier on a runner) have not seen M0. bash 3.2 was reached only as
+>   far as parsing the installers and running the new list functions in the
+>   `bash:3.2` image.
 
 ---
 
@@ -1595,6 +1608,19 @@ to be the longest milestone by a wide margin.
     deleted.
   - If the runner cannot run unprivileged Apptainer, M1's CI design (§9)
     is revised before M1 starts.
+  - **Drafted in M0, not pushed.** The file is
+    `.github/workflows/apptainer-runner-check.yml`, on the local branch
+    `apptainer-runner-check`, which is the work branch plus that one
+    commit. It runs `tools/apptainer-cluster-check.sh` in nine jobs:
+    `ubuntu-latest`, `ubuntu-24.04` and the arm64 runner
+    (`ubuntu-24.04-arm`, the only arm64 machine in reach, for §8 item 14),
+    each with the package as installed, with the account's subordinate ID
+    ranges removed (§8 item 11's "no subuid entry", for real and not
+    simulated), and with `apptainer-suid` added (§8 item 6's setuid
+    install). Apptainer comes from `ppa:apptainer/ppa`, or from the
+    project's GitHub release where the PPA does not serve the runner's
+    Ubuntu yet. The owner may cut the matrix down; nine short jobs is what
+    one push can answer.
 - **M1: Apptainer image and installer** (§5.2, §5.3, §5.7 contract):
   - `tools/gen-def.sh`, called from `tools/build.sh`; the stubs
     `src/assets/{claude,codex}.def.in`; and the generated, committed
