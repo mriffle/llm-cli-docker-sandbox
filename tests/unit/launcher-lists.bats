@@ -139,3 +139,32 @@ rw" ] || fail_with "got: $(lines "${HOST_BINDS[@]}")"
     [ "$(lines "${HOST_MOUNT_FLAGS[@]}")" = "--sandbox-ro=$ro
 --sandbox-rw=$rw" ] || fail_with "got: $(lines "${HOST_MOUNT_FLAGS[@]}")"
 }
+
+# --- the sandbox's own directory ---------------------------------------------
+
+@test "reserved: /opt/agent-sandbox and everything in it, and nothing beside it" {
+    local p
+    for p in /opt/agent-sandbox /opt/agent-sandbox/x /opt/agent-sandbox/codex/bin /opt /home/agent /etc relative; do
+        reserved_container_path "$p" || fail_with "$p should be reserved"
+    done
+    for p in /opt/agent-sandboxes /opt/agent-sandbox-data/x /opt/proj /srv/x /home/agents/x /workspace; do
+        ! reserved_container_path "$p" || fail_with "$p should not be reserved"
+    done
+}
+
+@test "reserved: SANDBOX_WORKDIR is refused only where it would hide the sandbox's own directory" {
+    local v
+    for v in /opt/agent-sandbox /opt/agent-sandbox/x /opt; do
+        SANDBOX_WORKDIR=$v
+        case "$(workdir_refusal)" in
+            "SANDBOX_WORKDIR=$v would mount the project over /opt/agent-sandbox"*) ;;
+            *) fail_with "SANDBOX_WORKDIR=$v should be refused" ;;
+        esac
+    done
+    # Everything else is used as given, the reserved paths included: that is
+    # what v1.8.1 did, and people have these set.
+    for v in '' /workspace /home/agent/proj /srv /mnt /etc /opt/proj /opt/agent-sandboxes /OPT/agent-sandbox; do
+        SANDBOX_WORKDIR=$v
+        [ -z "$(workdir_refusal)" ] || fail_with "SANDBOX_WORKDIR=$v should be accepted"
+    done
+}

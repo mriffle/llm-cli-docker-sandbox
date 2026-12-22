@@ -1149,8 +1149,6 @@ cat <<'__SANDBOX_ASSET_EOF__'
 
 FROM node:24-slim
 
-ARG CODEX_VERSION=latest
-
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git curl ca-certificates \
     build-essential pkg-config \
@@ -1160,6 +1158,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Docker CLI for --sandbox-docker; see the Claude Dockerfile note. Inert until
 # that flag mounts the socket.
+# @docker-only: there is a Docker socket to hand to a session only under Docker.
 COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker:29-cli /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
 
@@ -1175,6 +1174,7 @@ RUN curl -fsSL --retry 3 --retry-connrefused https://sh.rustup.rs -o /tmp/rustup
 
 # UID/GID must match the host user (see the Claude Dockerfile note, including
 # why an already-taken UID is renamed rather than treated as an error)
+# @docker-only: a Docker image is built for one user's UID; an Apptainer session runs as whoever starts it.
 ARG UID=1001
 ARG GID=1001
 RUN set -eux; \
@@ -1219,20 +1219,39 @@ RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
 RUN mkdir -p /etc/codex \
     && printf '%s\n' 'approval_policy = "never"' 'sandbox_mode = "danger-full-access"' \
         > /etc/codex/config.toml
-USER agent
-# Only the default, for a container run by hand. The launchers override it with
-# `docker run -w`, mounting the project at the same path it has on the host so
-# that each project keeps its own agent memory and session history.
-WORKDIR /workspace
 
 ENV CARGO_HOME=/home/agent/.cargo
 
-RUN npm config set prefix /home/agent/.npm-global \
-    && npm install -g @openai/codex@${CODEX_VERSION}
+# Writable (ephemeral) prefix, so the agent can `npm install -g` a tool; see
+# the Claude Dockerfile note. Codex itself is not installed there.
+ENV NPM_CONFIG_PREFIX=/home/agent/.npm-global
 
+# The directories that back named volumes, made by the agent so that each
+# volume is agent-owned at its first mount, and the default working directory.
+# That one is only for a container run by hand: the launchers override it with
+# `docker run -w`, mounting the project at the same path it has on the host so
+# that each project keeps its own agent memory and session history.
+# @docker-only: Docker gives a new volume the owner of the image directory it is mounted on; Apptainer binds directories of the host.
+USER agent
 RUN mkdir -p /home/agent/.codex /home/agent/.cargo
+WORKDIR /workspace
+USER root
 
-ENV PATH=/home/agent/.npm-global/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH
+# Codex, under /opt/agent-sandbox with the rest of what the sandbox itself
+# runs, and not in the agent's npm prefix. Keep this the last step that does
+# any work, and CODEX_VERSION declared here and no earlier: the launcher
+# rebuilds the image for every Codex release, and a build argument makes every
+# RUN after its ARG line run again. Declared at the top of the file, as it was
+# until v1.8.1, each release reinstalled the toolchains as well.
+# @docker-only: under Apptainer the launcher installs Codex into a directory of the host and binds it here, so that a Codex release does not mean building an image.
+ARG CODEX_VERSION=latest
+RUN HOME=/root npm install -g --prefix /opt/agent-sandbox/codex @openai/codex@${CODEX_VERSION} \
+    && rm -rf /root/.npm
+
+USER agent
+# The agent's own prefix first: a `npm install -g` in a session wins, as it
+# did when Codex shared that prefix.
+ENV PATH=/home/agent/.npm-global/bin:/opt/agent-sandbox/codex/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH
 __SANDBOX_ASSET_EOF__
 }
 ASSET_DOCKERFILE=$(__asset_ASSET_DOCKERFILE)
@@ -1468,21 +1487,37 @@ host_workdir() {
 # own filesystem instead of in a fresh directory. Mounting under a system
 # directory (/opt/proj, /tmp/proj, macOS's /var/folders/x/proj) is fine —
 # docker just creates it — so only these exact paths fall back:
-#   /, /home and the bare top-level directories, which the image needs, and
+#   /, /home and the bare top-level directories, which the image needs,
 #   /home/agent, which is the agent's own home: a host user actually named
 #   `agent` would otherwise expose their entire home directory to a session
-#   that is supposed to see nothing but the project.
+#   that is supposed to see nothing but the project, and
+#   /opt/agent-sandbox and everything in it, where the image keeps what the
+#   sandbox itself runs: the entrypoint, and the agent where it is baked in.
 # The fallback warns. A silent one would rebuild the collision invisibly.
 # True for a path that must not be mounted over inside the container: not
-# absolute, one of the reserved directories above, or the agent's own home.
-# Shared by the project mount and by --sandbox-ro.
+# absolute, one of the reserved directories above, the agent's own home, or
+# the sandbox's own directory. Shared by the project mount and by --sandbox-ro.
 reserved_container_path() {
     case "$1" in
         /home/agent|/home/agent/*) return 0 ;;
+        /opt/agent-sandbox|/opt/agent-sandbox/*) return 0 ;;
         /|/bin|/boot|/dev|/etc|/home|/lib|/lib32|/lib64|/media|/mnt|/opt) return 0 ;;
         /proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var) return 0 ;;
         /*) return 1 ;;
         *) return 0 ;;
+    esac
+}
+
+# Why SANDBOX_WORKDIR cannot be used, or nothing when it can. It is not held
+# to the list above: any value is used as given, and /home/agent/proj, /srv
+# and /mnt all work. The exception is a value that would mount the project
+# over the sandbox's own directory, because that session could not start: the
+# image's entrypoint would be under the mount. /opt is its parent, and hides
+# it just the same.
+workdir_refusal() {
+    case "${SANDBOX_WORKDIR:-}" in
+        /opt|/opt/agent-sandbox|/opt/agent-sandbox/*)
+            printf 'SANDBOX_WORKDIR=%s would mount the project over /opt/agent-sandbox, where the image keeps what the sandbox itself runs' "$SANDBOX_WORKDIR" ;;
     esac
 }
 
@@ -2898,12 +2933,17 @@ doctor_host_mounts() {
 }
 
 doctor() {
-    local manifest vol owner latest label_uid name email host below sock gid others api
+    local manifest vol owner latest label_uid name email host below sock gid others api reason
     printf '%s sandbox — doctor\n' "$AGENT_NAME"
     printf '  launcher version    %s (%s)\n' "$SANDBOX_VERSION" "$(launcher_self)"
     printf '  user / uid          %s / %s\n' "$(sandbox_user)" "$(id -u)"
     printf '  login profile       %s\n' "${SANDBOX_PROFILE:-default}"
-    printf '  project mount       %s -> %s\n' "$(host_workdir)" "$(container_workdir)"
+    reason=$(workdir_refusal)
+    if [ -n "$reason" ]; then
+        printf '  project mount       REFUSED — %s\n' "$reason"
+    else
+        printf '  project mount       %s -> %s\n' "$(host_workdir)" "$(container_workdir)"
+    fi
     doctor_host_mounts ro ${RO_PATHS[@]+"${RO_PATHS[@]}"}
     doctor_host_mounts rw ${RW_PATHS[@]+"${RW_PATHS[@]}"}
 
@@ -3220,6 +3260,7 @@ USAGE
 }
 
 launcher_main() {
+    local reason
     IMAGE="$IMAGE_BASENAME-$(sandbox_user)"
     SANDBOX_PROFILE=${SANDBOX_PROFILE:-}
     # Consumed before the dispatch below, so they compose in any order:
@@ -3275,6 +3316,10 @@ launcher_main() {
     host_mount_args
     case "${1:-}" in
         --sandbox-upgrade)        shift; do_upgrade "$@"; exit $? ;;
+    esac
+    reason=$(workdir_refusal)
+    [ -z "$reason" ] || ldie "$reason"
+    case "${1:-}" in
         --sandbox-tmux)           shift; tmux_launch attach "$@"; exit $? ;;
         --sandbox-tmux-detached)  shift; tmux_launch detach "$@"; exit $? ;;
     esac

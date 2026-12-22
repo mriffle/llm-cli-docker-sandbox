@@ -43,6 +43,26 @@
 > and the owner tests on a cluster between M0 and M1. **No design question
 > is open.** Nothing is implemented, no branch exists yet, and he has not
 > said to start.
+>
+> **M0 is built (2026-12-22, branch `apptainer-runtime`).** The owner said to
+> start, and the Docker-only preparation of §7 is done: the image layout of
+> §5.1, the neutral lists of §5.4, and the tests of §5.10. No Apptainer code
+> exists. What building it changed in this plan:
+> - **A Codex release never rebuilt one layer.** §5.1 said it did and told
+>   M0 to keep it so. Measured at v1.8.1: every release reran every step
+>   from the first `apt-get`, 52 s on this machine, because the version's
+>   `ARG` line was at the top of the Dockerfile. It is now above the one step
+>   that uses it, and a release takes 13 s. §5.1 and §5.10 rule 7 say what is
+>   true now.
+> - **The upgrade is not a full rebuild either.** The toolchain steps were
+>   left byte for byte as they were, so an upgrading user's cache still holds
+>   them: 28 s for the Claude image and 16 s for Codex's, measured, with only
+>   Claude Code or Codex fetched again.
+> - The details settled along the way are in §2.3, and one of them is a
+>   question for the owner (`SANDBOX_WORKDIR=/opt`).
+> - Still to do in M0 when this was written: the cluster script and the
+>   draft workflow of §7. **M1 does not start until the cluster result is
+>   in (D21).**
 
 ---
 
@@ -141,6 +161,72 @@ changed without asking, with a reason.
   with the list of accepted ones (D19).
 - The translator is `tools/gen-def.sh`, called from `tools/build.sh`, and
   the Apptainer-only parts come from `src/assets/<agent>.def.in` (§5.2).
+
+Settled while building M0 (2026-12-22), on the same footing:
+
+- **How the Claude Code seed is made.** §5.1 had one shared step install
+  under `/opt/agent-sandbox/claude-home` and a Docker-only step fill
+  `~/.local` afterwards. That puts the 300 MB binary in the Docker image
+  twice: a hard link shares the file only when one `RUN` makes both names,
+  and anything that touches the file in a later layer copies it. So the
+  order is the other way round. The Docker-only step runs first, as the
+  agent with the agent's home, exactly as v1.8.1's did, and links the seed
+  from what it installed. The shared step after it makes the seed only
+  where there is none, which under Docker is never and under Apptainer is
+  always. The image is the size it was, and `~/.local` is installed as it
+  always was. The cost: the Docker build never runs the shared step's
+  install. `tests/e2e/image-layout.bats` does, by building the Dockerfile
+  without its marked steps.
+- **The directories volumes are mounted on are made by the agent, not made
+  by root and chowned.** §5.1 said "chowned in the step that makes it". The
+  Docker-only step that runs as the agent makes them, as v1.8.1 did, so
+  there is nothing to chown and no step that can forget to. For Codex that
+  is a small marked block of its own, which also holds `WORKDIR`, because
+  `/workspace` is the agent's for the same reason.
+- **Codex is installed by root**, into `/opt/agent-sandbox/codex`, and the
+  npm cache it leaves is removed in the same step (the image is 230 MB
+  smaller). The agent cannot change it, which is also how it will be under
+  Apptainer, where the directory is a read-only bind. `PATH` has the
+  agent's own npm prefix ahead of it, so a `npm install -g` in a session
+  still wins, as it did when Codex lived in that prefix.
+- **The environment is one ordered list with a secret flag, not two
+  lists** (§5.4). Docker's `-e` arguments then come out in v1.8.1's order,
+  with the credential's bare names between the pairs where they were, and
+  rule 11 of §5.10 can be checked by comparing argv whole.
+- **The secret is exported when docker's arguments are made, not when the
+  credential is found.** The probes the launcher runs in between (the GPU,
+  nesting) no longer have the token in their environment. No argument
+  changes.
+- **The toolchain steps of both Dockerfiles are untouched**, so that an
+  upgrading user's build cache still has them (measured, above).
+- **`MANUAL.md` shows the Dockerfiles without the `# @docker-only`
+  markers** for now. They are comments, and nothing in the manual can
+  explain them until there is an Apptainer section to point at. M2's docs
+  pass decides whether the hand-build path shows them.
+- **The upgrade test runs v1.8.1's released installers**, kept in
+  `tests/fixtures/v1.8.1`, and not a Dockerfile taken from the tag (§5.10).
+- **`tests/integration/docker-parity.bats`** is how rule 11 is checked,
+  and messages with it: every scenario through v1.8.1's launcher and this
+  tree's, records compared whole. M1 and M2 must keep it passing; a
+  difference that is meant (the `--help` line, the doctor line, the hint)
+  leaves that file for a test that names it.
+- `path_without` in `tests/helper.bash` gave every call the same directory
+  (`$skip` was expanded before it was assigned), so a second call in one
+  test found the first one's tool. Fixed. §9's "accept several tools" is
+  still to do, in M1.
+
+**One M0 detail is not settled, because a user could meet it.** It is
+built the way recommended here and waits for the owner's word:
+
+- **`SANDBOX_WORKDIR=/opt` is refused, as well as anything inside
+  `/opt/agent-sandbox`.** §5.1 names the second. The first hides the
+  sandbox's directory just the same, being its parent, and the session
+  cannot start. Measured: docker answers `exec:
+  "/opt/agent-sandbox/entrypoint": stat /opt/agent-sandbox/entrypoint: no
+  such file or directory` at the end of a long runc error, and the Codex
+  image fails inside node. In v1.8.1 that value worked. So the choice is
+  between a refusal that says why and a failure that does not; nothing
+  makes it work. Put to the owner 2026-12-22.
 
 ## 3. What was measured (evidence)
 
@@ -291,6 +377,25 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
 - **Keep the Docker image's populated `/home/agent/.local`.** Docker fills a *new*
   volume from the image, and `tests/e2e/real-docker.bats` (~:147, "no download")
   depends on that. Mark that step Docker-only (§5.2).
+- **As built**, the Docker-only step comes first and the shared one after
+  it (§2.3 has why):
+  1. *Docker-only, as the agent:* the native installer into `~/.local`, the
+     seed hard-linked from it, the installer's own config removed, and the
+     mount points made.
+  2. *Shared, as root:* `if [ ! -x /opt/agent-sandbox/claude-seed/claude ]`,
+     the same installer with `HOME=/opt/agent-sandbox/claude-home`, the
+     binary linked into the seed, and that home removed. Docker finds the
+     seed and does nothing.
+  3. *Shared, as root:* the entrypoint, written to
+     `/opt/agent-sandbox/entrypoint`. It names the seed by its full path.
+     Its messages are v1.8.1's, "claude-local volume" included; under
+     Apptainer that is a directory, and M1 decides whether the wording
+     should follow.
+
+  Do not `chmod -R` or `chown -R` `/opt/agent-sandbox` in a Dockerfile
+  step: over the seed it copies 300 MB into that layer. The spike's `.def`
+  ended with `chmod -R a+rX /opt/agent-sandbox`; if the Apptainer build
+  needs that, it goes in the stub, where there are no layers.
 - **The entrypoint keeps running `claude install`** on an empty `claude-local`.
   An earlier draft asked whether copying a seeded `~/.local` tree would be
   better. Measured: the install through the relay adds about 3 s to the first
@@ -321,6 +426,10 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
   in the step that makes it. Four e2e tests already assert this (volumes
   owned by the host user; a new profile volume the agent can write); they
   are the check, and they must pass unmodified.
+  **As built:** the agent makes them, in the Docker-only step, so nothing
+  needs chowning (§2.3). The four tests pass unmodified, and
+  `tests/e2e/upgrade.bats` compares the owner and mode of every mount
+  point with v1.8.1's image.
 - **The step that fills `/home/agent/.local` in the Docker image keeps
   running as the agent, with `HOME=/home/agent`.** It is Docker-only and
   marked so, so it is not bound by the root-only rule, and a tree installed
@@ -328,9 +437,20 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
   there. A dangling `~/.local/bin/claude` would make every new volume
   download Claude Code at first launch (the e2e "no download" test).
 - **Keep the Codex install the last expensive step of its Dockerfile.** The
-  launcher rebuilds that image whenever Codex ships, several times a week,
-  and today only the final layer is rebuilt. Moving the install earlier
-  would make every one of those rebuilds redo what follows it.
+  launcher rebuilds that image whenever Codex ships, several times a week.
+  Moving the install earlier would make every one of those rebuilds redo
+  what follows it.
+  - **This bullet said "today only the final layer is rebuilt". It was
+    not.** Measured at v1.8.1: a build with a new `CODEX_VERSION` reran
+    every step from the first `apt-get`, because `ARG CODEX_VERSION` was
+    declared at the top and a changed build argument reruns every `RUN`
+    after its `ARG` line. 52 s here, on a fast network, where the install
+    alone is 13 s.
+  - **As built:** the `ARG` line is directly above the install, inside the
+    same marked block, and the install is the last instruction that makes
+    a layer (`WORKDIR` moved above it). A release now rebuilds exactly one
+    layer; `tests/e2e/image-layout.bats` compares the layer lists, and
+    `tests/unit/images.bats` holds the Dockerfile to both.
 - **Put the `# @docker-only` markers of §5.2 in during M0**, though nothing
   reads them until M1. They are comments in files M0 is already reshaping,
   and every change to a Dockerfile rebuilds every user's image.
@@ -350,6 +470,13 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
   would be refused (D16). Check it against `/opt/agent-sandbox` under both
   runtimes, where a mount would hide the entrypoint, and against the
   Apptainer-only paths under Apptainer.
+
+  **As built** (`workdir_refusal`, and `Get-WorkdirRefusal` in the
+  PowerShell launcher): refused before any container or tmux session, with
+  the reason; `--sandbox-doctor` reports it and carries on; `--sandbox-help`,
+  `--sandbox-version` and `--sandbox-upgrade` are not held up by it. `/opt`
+  itself is refused too, pending the owner (§2.3). M2 adds the
+  Apptainer-only paths to the same function.
 - Sync `MANUAL.md`, whose Claude Dockerfile is checked line by line by
   `tests/unit/docs.bats` (~:108).
 
@@ -411,6 +538,24 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
   - `COPY --from=docker:29-cli`
   - the step that fills `/home/agent/.local` in the Docker image (§5.1)
   - Codex's `npm install -g @openai/codex` (§5.8)
+
+  **As they stand in the Dockerfiles since M0**, which is what the
+  translator will meet:
+  - The marker is the last comment line above the instructions. The
+    comments that explain the step are above the marker, so they are
+    outside the block and stay behind as comments; harmless.
+  - A block can hold `USER` and `WORKDIR` lines as well as `RUN`, `COPY`
+    and `ARG`. The Claude block is `RUN` (as root), `USER agent`, `RUN`,
+    `USER root`. Codex has a block of its own for the mount points and
+    `WORKDIR`, since it has no install into the agent's home to put them
+    with; so it carries four markers and Claude three.
+  - `ARG CODEX_VERSION` is inside the Codex install's block and goes with
+    it.
+  - Outside the blocks every `RUN` is root's, and the only `USER` and
+    `WORKDIR` lines left are the last two, which the translator drops by
+    its own rule. `tests/unit/images.bats` asserts all of this, and the
+    awk in `tests/e2e/image-layout.bats` (`shared_steps`) is the block rule
+    in six lines.
 - **The Apptainer-only parts come from a stub** per agent
   (`src/assets/<agent>.def.in`), which the translator puts around the
   translated steps:
@@ -1154,6 +1299,31 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
   carries the version, but normally every layer comes from cache. M0
   changes the steps, so this one takes minutes and needs the network. Say
   so in the release notes.
+  - **Measured after M0: it is a partial rebuild.** The steps up to and
+    including the optional Apptainer one are unchanged, so they come from
+    cache where the cache still has them. What is fetched again is Claude
+    Code (28 s here) or Codex (16 s). Someone whose cache has been pruned
+    gets the full build, as on any release. The notes should say "a
+    rebuild that downloads Claude Code or Codex again", not "minutes".
+- **From M0, and not listed here before:**
+  - A Codex release rebuilds one layer and not the whole image (§5.1): the
+    launch that follows a release is about four times quicker.
+  - The Codex image is about 230 MB smaller (the npm cache is no longer
+    left in it).
+  - `/opt/agent-sandbox` cannot be mounted over. A project that lives at
+    that path on the host falls back to `/workspace`, saying so;
+    `--sandbox-ro` and `--sandbox-rw` refuse a path there; and
+    `SANDBOX_WORKDIR` set to it, or to something inside it, is an error.
+    Nobody is expected to have any of these.
+  - In a session, `npm config get prefix` gives the same answer as before,
+    but from the environment (`NPM_CONFIG_PREFIX`) and not from `~/.npmrc`,
+    which is gone. A project whose own `.npmrc` sets `prefix` used to
+    override the image's setting and no longer does (measured; npm 11
+    already calls that an error, "prefix cannot be changed from project
+    config", and then obeyed it).
+  - `codex` is at `/opt/agent-sandbox/codex/bin/codex` and is root's, not
+    in `~/.npm-global`. `~/.claude-seed` is gone, and with it the
+    `entrypoint` command that happened to be on `PATH`.
 - `--help` gains the `--sandbox-runtime` line, and the installer's the
   `--runtime` line.
 - `--sandbox-doctor` gains one Apptainer line (§5.9).
@@ -1172,7 +1342,8 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
    (§5.3).
 6. **Ownership under `/home/agent` is unchanged**, and the image's
    pre-filled `~/.local` is still installed as the agent (§5.1).
-7. **A Codex release still rebuilds one layer** (§5.1).
+7. **A Codex release rebuilds one layer** (§5.1). It did not before M0,
+   whatever this rule said; it does now, and must keep doing so.
 8. **The Dockerfile's steps change in M0 and not after.** M1 and M2 add
    nothing to the Docker image: the proxy and the relay go into the SIF
    only. With one release (D24) a later change no longer costs users a
@@ -1215,6 +1386,22 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
     terminal and bats has none, so `script(1)` lends one. The older e2e
     file avoids the launcher for that reason; this one does not have to.
 - New integration tests in §9 for rules 1 to 5 and 10.
+
+**Where each rule is checked, as of M0:**
+
+| Rule | Check |
+|---|---|
+| 3, `SANDBOX_WORKDIR` | `launcher.bats` ("used as given", "refused where it would hide"), `powershell.bats`, `launcher-lists.bats`, and the parity file's "where the project is mounted" |
+| 4, reserved paths | `launcher.bats`, `launcher-lists.bats`; the Apptainer-only half is M2's |
+| 5, names | the parity file compares the container's name and the tmux commands with v1.8.1's |
+| 6, ownership | `upgrade.bats` (each mount point's owner and mode against v1.8.1's image), `images.bats`, and `real-docker.bats` unmodified |
+| 7, one layer | `image-layout.bats` (layer lists before and after a version bump), `images.bats` |
+| 8, the Dockerfile changes once | nothing automatic; M1 and M2 must not touch a Docker step |
+| 9, launcher and image | `upgrade.bats` (this tree's launcher on the v1.8.1 image, for real), `launcher.bats` ("names the image's own layout") |
+| 10, no new work | the parity file: an extra docker command is a difference |
+| 11, no argv change | `tests/integration/docker-parity.bats`: 19 groups of scenarios, each run by v1.8.1's launcher and by this tree's, with every docker command, the container's environment, the tmux commands, the output and the exit status compared whole |
+
+Rules 1 and 2 are the installer's, and M1's to test.
 
 ## 6. Security parity
 

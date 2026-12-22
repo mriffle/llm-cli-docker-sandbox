@@ -1352,3 +1352,52 @@ ps_profile_setup() {
     assert_success
     assert_docker_ran 'docker volume rm codex-profile-work-testuser'
 }
+
+# --- the sandbox's own directory ---------------------------------------------
+# The image keeps what the sandbox itself runs under /opt/agent-sandbox, and
+# nothing may be mounted over it. The same rule as the shell launcher's.
+
+@test "ps launcher: a project in the sandbox's own directory falls back, and its neighbours do not" {
+    ps_install claude
+    : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_FAKE_PWD=/opt/agent-sandbox/proj run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    assert_output_contains 'cannot mirror /opt/agent-sandbox/proj inside the container'
+    grep -qxF -- '/opt/agent-sandbox/proj:/workspace' "$FAKE_DOCKER_ARGV" \
+        || fail_with "expected the /workspace fallback; argv was: $(cat "$FAKE_DOCKER_ARGV")"
+    : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_FAKE_PWD=/opt/agent-sandboxes/proj run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    refute_output_contains 'cannot mirror'
+    grep -qxF -- '/opt/agent-sandboxes/proj:/opt/agent-sandboxes/proj' "$FAKE_DOCKER_ARGV" \
+        || fail_with "expected the mirrored mount; argv was: $(cat "$FAKE_DOCKER_ARGV")"
+}
+
+@test "ps launcher: SANDBOX_WORKDIR is refused where it would hide the sandbox's own directory" {
+    ps_install claude
+    local v
+    for v in /opt/agent-sandbox /opt/agent-sandbox/proj /opt; do
+        : > "$FAKE_DOCKER_LOG"
+        SANDBOX_WORKDIR="$v" SANDBOX_FAKE_PWD='C:\dev\alpha' run "$PWSH" -NoProfile -File "$LAUNCHER"
+        assert_status 1
+        assert_output_contains "SANDBOX_WORKDIR=$v would mount the project over /opt/agent-sandbox"
+        refute_docker_ran 'docker run'
+    done
+    # Doctor reports it and carries on.
+    SANDBOX_WORKDIR=/opt/agent-sandbox SANDBOX_FAKE_PWD='C:\dev\alpha' run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_success
+    assert_output_contains 'project mount       REFUSED — SANDBOX_WORKDIR=/opt/agent-sandbox would mount'
+}
+
+@test "ps launcher: SANDBOX_WORKDIR is otherwise used as given" {
+    ps_install claude
+    local v
+    # A container path is case-sensitive: /OPT is not /opt.
+    for v in /home/agent/proj /srv /mnt /opt/proj /OPT/agent-sandbox; do
+        : > "$FAKE_DOCKER_ARGV"
+        SANDBOX_WORKDIR="$v" SANDBOX_FAKE_PWD='C:\dev\alpha' run "$PWSH" -NoProfile -File "$LAUNCHER"
+        assert_success
+        grep -qxF -- "C:\\dev\\alpha:$v" "$FAKE_DOCKER_ARGV" \
+            || fail_with "SANDBOX_WORKDIR=$v was not used as given; argv was: $(cat "$FAKE_DOCKER_ARGV")"
+    done
+}

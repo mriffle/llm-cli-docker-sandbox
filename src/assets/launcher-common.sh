@@ -209,21 +209,37 @@ host_workdir() {
 # own filesystem instead of in a fresh directory. Mounting under a system
 # directory (/opt/proj, /tmp/proj, macOS's /var/folders/x/proj) is fine —
 # docker just creates it — so only these exact paths fall back:
-#   /, /home and the bare top-level directories, which the image needs, and
+#   /, /home and the bare top-level directories, which the image needs,
 #   /home/agent, which is the agent's own home: a host user actually named
 #   `agent` would otherwise expose their entire home directory to a session
-#   that is supposed to see nothing but the project.
+#   that is supposed to see nothing but the project, and
+#   /opt/agent-sandbox and everything in it, where the image keeps what the
+#   sandbox itself runs: the entrypoint, and the agent where it is baked in.
 # The fallback warns. A silent one would rebuild the collision invisibly.
 # True for a path that must not be mounted over inside the container: not
-# absolute, one of the reserved directories above, or the agent's own home.
-# Shared by the project mount and by --sandbox-ro.
+# absolute, one of the reserved directories above, the agent's own home, or
+# the sandbox's own directory. Shared by the project mount and by --sandbox-ro.
 reserved_container_path() {
     case "$1" in
         /home/agent|/home/agent/*) return 0 ;;
+        /opt/agent-sandbox|/opt/agent-sandbox/*) return 0 ;;
         /|/bin|/boot|/dev|/etc|/home|/lib|/lib32|/lib64|/media|/mnt|/opt) return 0 ;;
         /proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var) return 0 ;;
         /*) return 1 ;;
         *) return 0 ;;
+    esac
+}
+
+# Why SANDBOX_WORKDIR cannot be used, or nothing when it can. It is not held
+# to the list above: any value is used as given, and /home/agent/proj, /srv
+# and /mnt all work. The exception is a value that would mount the project
+# over the sandbox's own directory, because that session could not start: the
+# image's entrypoint would be under the mount. /opt is its parent, and hides
+# it just the same.
+workdir_refusal() {
+    case "${SANDBOX_WORKDIR:-}" in
+        /opt|/opt/agent-sandbox|/opt/agent-sandbox/*)
+            printf 'SANDBOX_WORKDIR=%s would mount the project over /opt/agent-sandbox, where the image keeps what the sandbox itself runs' "$SANDBOX_WORKDIR" ;;
     esac
 }
 
@@ -1273,12 +1289,17 @@ doctor_host_mounts() {
 }
 
 doctor() {
-    local manifest vol owner latest label_uid name email host below sock gid others api
+    local manifest vol owner latest label_uid name email host below sock gid others api reason
     printf '%s sandbox — doctor\n' "$AGENT_NAME"
     printf '  launcher version    %s (%s)\n' "$SANDBOX_VERSION" "$(launcher_self)"
     printf '  user / uid          %s / %s\n' "$(sandbox_user)" "$(id -u)"
     printf '  login profile       %s\n' "${SANDBOX_PROFILE:-default}"
-    printf '  project mount       %s -> %s\n' "$(host_workdir)" "$(container_workdir)"
+    reason=$(workdir_refusal)
+    if [ -n "$reason" ]; then
+        printf '  project mount       REFUSED — %s\n' "$reason"
+    else
+        printf '  project mount       %s -> %s\n' "$(host_workdir)" "$(container_workdir)"
+    fi
     doctor_host_mounts ro ${RO_PATHS[@]+"${RO_PATHS[@]}"}
     doctor_host_mounts rw ${RW_PATHS[@]+"${RW_PATHS[@]}"}
 
@@ -1595,6 +1616,7 @@ USAGE
 }
 
 launcher_main() {
+    local reason
     IMAGE="$IMAGE_BASENAME-$(sandbox_user)"
     SANDBOX_PROFILE=${SANDBOX_PROFILE:-}
     # Consumed before the dispatch below, so they compose in any order:
@@ -1650,6 +1672,10 @@ launcher_main() {
     host_mount_args
     case "${1:-}" in
         --sandbox-upgrade)        shift; do_upgrade "$@"; exit $? ;;
+    esac
+    reason=$(workdir_refusal)
+    [ -z "$reason" ] || ldie "$reason"
+    case "${1:-}" in
         --sandbox-tmux)           shift; tmux_launch attach "$@"; exit $? ;;
         --sandbox-tmux-detached)  shift; tmux_launch detach "$@"; exit $? ;;
     esac

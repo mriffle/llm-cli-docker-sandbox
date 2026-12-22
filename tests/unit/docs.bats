@@ -117,6 +117,19 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
     done < <(grep -vE '^[[:space:]]*(#|$)' "$REPO_ROOT/src/assets/claude.Dockerfile")
 }
 
+@test "the Codex Dockerfile the installer embeds matches the one MANUAL.md documents" {
+    local line
+    while IFS= read -r line; do
+        grep -qF -- "$line" "$REPO_ROOT/MANUAL.md" \
+            || fail_with "MANUAL.md is missing a Dockerfile line the installer ships: $line"
+    done < <(grep -vE '^[[:space:]]*(#|$)' "$REPO_ROOT/src/assets/codex.Dockerfile")
+    # And the other way for the one line that was wrong in both until
+    # v1.8.1: declared at the top, the version made every release a full
+    # rebuild.
+    [ "$(grep -c '^ARG CODEX_VERSION=' "$REPO_ROOT/MANUAL.md")" -eq 1 ] \
+        || fail_with "MANUAL.md declares CODEX_VERSION more than once"
+}
+
 @test "the Claude image installs Claude Code natively, not with npm" {
     # An npm install updates itself in the image layer, so every update was
     # lost at the end of the session. Only the native install lives in the

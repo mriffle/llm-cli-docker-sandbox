@@ -32,6 +32,15 @@ is how the launchers carry `src/assets/seccomp-nested.json`. That file is
 generated too: `tools/gen-seccomp.sh` derives it from Docker's default profile
 at a pinned moby tag. Re-run it when bumping the tag; never edit the JSON.
 
+The two Dockerfiles carry one more kind of comment, `# @docker-only: <reason>`.
+It is directly above a step that exists for Docker alone, and covers the
+instructions up to the next blank line. Nothing in the build reads it yet: the
+Apptainer work (`APPTAINER-PLAN.md`) will generate a second image definition
+from the same files and leave those steps out. Until then
+`tests/unit/images.bats` holds the Dockerfiles to the rules that makes
+possible, and `tests/e2e/image-layout.bats` builds each one without its marked
+steps. The markers ship in the installed Dockerfile on purpose.
+
 ## Hard constraints
 
 These are not style preferences. Each one has already broken the build.
@@ -61,6 +70,21 @@ Four tiers, `tools/test.sh [build|lint|unit|intg|e2e]`:
 | `unit` | `src/lib/common.sh` sourced directly |
 | `intg` | the built installers and launchers against a scripted fake `docker` |
 | `e2e` | real Docker — real images, real UIDs, real volumes |
+
+Two files exist to hold a Docker user's experience still while the code
+around it changes, and both run v1.8.1 itself, from the released installers
+kept in `tests/fixtures/v1.8.1` (never edit those):
+
+- `tests/integration/docker-parity.bats` runs each scenario through v1.8.1's
+  launcher and through this tree's, in the same staged world, and compares
+  everything: each docker command argument for argument, the container's
+  environment, the tmux commands, the output and the exit status. A change
+  that is meant gets a test of its own saying what changed, and its scenario
+  leaves that file; do not loosen the comparison to let one through.
+- `tests/e2e/upgrade.bats` installs v1.8.1, uses it, installs this tree over
+  it, and starts sessions on the same volumes. It runs the launchers' own
+  sessions, with `script(1)` standing in for the terminal `docker run -it`
+  wants.
 
 The fake `docker`, `curl`, `tmux`, `wsl.exe`, `git` and `gh` live in
 `tests/fixtures/fakebin`. The last two are not optional niceties: the launcher
@@ -199,6 +223,40 @@ runs under `pwsh` on the Linux runner.
   image. Also, `autoUpdates: false` in `.claude.json` is harmless once
   `installMethod` is `native` and `autoUpdatesProtectedForNative` is `true`:
   that combination only disables the legacy npm updater.
+
+- **The launcher must not know how the image is laid out.** The installer
+  writes the new launcher before it builds, so after a build that fails the
+  new launcher runs against the old image, and Codex's launcher rebuilds from
+  whatever Dockerfile is on disk. After v1.8.1 the sandbox's own files are
+  under `/opt/agent-sandbox` (the entrypoint, the Claude Code seed, Codex)
+  and no longer in the agent's home, and the launcher works with either
+  because it names neither: no path under `/opt/agent-sandbox` and no
+  `--entrypoint` in any docker command. It only refuses to mount over that
+  directory (`reserved_container_path`, `workdir_refusal`).
+- **A new volume takes its owner from the image directory it is mounted on.**
+  So the directories that back volumes (`~/.claude`, `~/.local`, `~/.codex`)
+  are made by the agent user, in a step that runs as the agent. Made by root
+  the volume is root's, and the agent cannot save its login. Everything else
+  in the Dockerfiles runs as root, which is what lets the Apptainer build
+  share the steps, so this is the one place that must not be "tidied".
+  `tests/e2e/upgrade.bats` compares each mount point's owner with v1.8.1's.
+- **The Claude Code seed is a hard link, and only while one step makes both
+  names.** The binary is 300 MB. `~/.local/share/claude/versions/<v>` and
+  `/opt/agent-sandbox/claude-seed/claude` are one file because the same `RUN`
+  creates both. A `chmod -R` or `chown -R` over either in a later step copies
+  the file into that layer, and the image quietly grows by 300 MB. For the
+  same reason the seed cannot be made first and `~/.local` filled from it
+  afterwards. `tests/e2e/image-layout.bats` checks they are still one file.
+- **A build argument reruns every `RUN` after its `ARG` line.** Until v1.8.1
+  `ARG CODEX_VERSION` was at the top of the Codex Dockerfile, so each Codex
+  release, which the launcher rebuilds for several times a week, reinstalled
+  apt's packages and the Rust toolchain as well (52 s against 13 s, measured).
+  It is now declared directly above the one step that uses it, and that step
+  is the last one that makes a layer. Keep both true.
+- **Docker fills a volume from the image whenever the volume is empty, not
+  only the first time.** A test that empties a volume to imitate an old one
+  gets the image's contents straight back at the next mount. Leave a file in
+  it, as the npm-era tests do with `touch ~/.local/bin/uv`.
 
 - **Whether a GPU reaches the session is the daemon's answer, not the host's.**
   Same lesson as the socket's group: the daemon may be Docker Desktop's VM, a

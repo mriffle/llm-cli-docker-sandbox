@@ -163,14 +163,30 @@ function ConvertTo-ContainerPath {
 # guard list, including /home/agent — the agent's own home, which a host user
 # actually named `agent` would otherwise expose in full.
 # True for a container path that must not be mounted over: not absolute, one
-# of the reserved directories, or the agent's own home. Shared by the project
+# of the reserved directories, the agent's own home, or /opt/agent-sandbox,
+# where the image keeps what the sandbox itself runs. Shared by the project
 # mount and by --sandbox-ro and --sandbox-rw.
 function Test-ReservedContainerPath {
     param([string]$Path)
     $reserved = @('/', '/bin', '/boot', '/dev', '/etc', '/home', '/lib', '/lib32',
                   '/lib64', '/media', '/mnt', '/opt', '/proc', '/root', '/run',
-                  '/sbin', '/srv', '/sys', '/tmp', '/usr', '/var', '/home/agent')
-    return ($Path -notlike '/*' -or $reserved -contains $Path -or $Path -like '/home/agent/*')
+                  '/sbin', '/srv', '/sys', '/tmp', '/usr', '/var', '/home/agent',
+                  '/opt/agent-sandbox')
+    return ($Path -notlike '/*' -or $reserved -contains $Path -or
+            $Path -like '/home/agent/*' -or $Path -like '/opt/agent-sandbox/*')
+}
+
+# Why SANDBOX_WORKDIR cannot be used, or '' when it can. It is not held to
+# the list above: any value is used as given. The exception is one that would
+# mount the project over the sandbox's own directory, or over /opt, its
+# parent: the image's entrypoint would be under the mount, and the session
+# could not start.
+function Get-WorkdirRefusal {
+    $w = $env:SANDBOX_WORKDIR
+    if ($w -ceq '/opt' -or $w -ceq '/opt/agent-sandbox' -or $w -clike '/opt/agent-sandbox/*') {
+        return "SANDBOX_WORKDIR=$w would mount the project over /opt/agent-sandbox, where the image keeps what the sandbox itself runs"
+    }
+    return ''
 }
 
 function Get-ContainerWorkdir {
@@ -817,7 +833,12 @@ function Show-Doctor {
     Write-Host "  launcher version    $SandboxVersion"
     Write-Host "  user                $(Get-User)"
     Write-Host "  login profile       $(if ($script:SandboxProfile) { $script:SandboxProfile } else { 'default' })"
-    Write-Host "  project mount       $(Get-HostWorkdir) -> $(Get-ContainerWorkdir)"
+    $refusal = Get-WorkdirRefusal
+    if ($refusal) {
+        Write-Host "  project mount       REFUSED — $refusal"
+    } else {
+        Write-Host "  project mount       $(Get-HostWorkdir) -> $(Get-ContainerWorkdir)"
+    }
     # What --sandbox-ro or --sandbox-rw would mount, or why it would refuse.
     # Reported, never fatal.
     foreach ($m in @(@{ Mode = 'ro'; Label = 'read-only mount '; Paths = $script:ReadOnlyPaths },
@@ -1203,6 +1224,8 @@ function Invoke-LauncherMain {
     }
     # Resolve and refuse before anything slow or stateful (the image check, a
     # Codex rebuild): a bad path should fail at the prompt.
+    $refusal = Get-WorkdirRefusal
+    if ($refusal) { Stop-Launcher $refusal }
     $script:HostMountArgs = @(Get-HostMountArgs)
     Assert-DockerAndImage
     Test-SandboxUpdate

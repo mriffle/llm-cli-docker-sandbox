@@ -759,8 +759,6 @@ $AssetDockerfile = @'
 
 FROM node:24-slim
 
-ARG CODEX_VERSION=latest
-
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git curl ca-certificates \
     build-essential pkg-config \
@@ -770,6 +768,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Docker CLI for --sandbox-docker; see the Claude Dockerfile note. Inert until
 # that flag mounts the socket.
+# @docker-only: there is a Docker socket to hand to a session only under Docker.
 COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker:29-cli /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
 
@@ -785,6 +784,7 @@ RUN curl -fsSL --retry 3 --retry-connrefused https://sh.rustup.rs -o /tmp/rustup
 
 # UID/GID must match the host user (see the Claude Dockerfile note, including
 # why an already-taken UID is renamed rather than treated as an error)
+# @docker-only: a Docker image is built for one user's UID; an Apptainer session runs as whoever starts it.
 ARG UID=1001
 ARG GID=1001
 RUN set -eux; \
@@ -829,20 +829,39 @@ RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
 RUN mkdir -p /etc/codex \
     && printf '%s\n' 'approval_policy = "never"' 'sandbox_mode = "danger-full-access"' \
         > /etc/codex/config.toml
-USER agent
-# Only the default, for a container run by hand. The launchers override it with
-# `docker run -w`, mounting the project at the same path it has on the host so
-# that each project keeps its own agent memory and session history.
-WORKDIR /workspace
 
 ENV CARGO_HOME=/home/agent/.cargo
 
-RUN npm config set prefix /home/agent/.npm-global \
-    && npm install -g @openai/codex@${CODEX_VERSION}
+# Writable (ephemeral) prefix, so the agent can `npm install -g` a tool; see
+# the Claude Dockerfile note. Codex itself is not installed there.
+ENV NPM_CONFIG_PREFIX=/home/agent/.npm-global
 
+# The directories that back named volumes, made by the agent so that each
+# volume is agent-owned at its first mount, and the default working directory.
+# That one is only for a container run by hand: the launchers override it with
+# `docker run -w`, mounting the project at the same path it has on the host so
+# that each project keeps its own agent memory and session history.
+# @docker-only: Docker gives a new volume the owner of the image directory it is mounted on; Apptainer binds directories of the host.
+USER agent
 RUN mkdir -p /home/agent/.codex /home/agent/.cargo
+WORKDIR /workspace
+USER root
 
-ENV PATH=/home/agent/.npm-global/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH
+# Codex, under /opt/agent-sandbox with the rest of what the sandbox itself
+# runs, and not in the agent's npm prefix. Keep this the last step that does
+# any work, and CODEX_VERSION declared here and no earlier: the launcher
+# rebuilds the image for every Codex release, and a build argument makes every
+# RUN after its ARG line run again. Declared at the top of the file, as it was
+# until v1.8.1, each release reinstalled the toolchains as well.
+# @docker-only: under Apptainer the launcher installs Codex into a directory of the host and binds it here, so that a Codex release does not mean building an image.
+ARG CODEX_VERSION=latest
+RUN HOME=/root npm install -g --prefix /opt/agent-sandbox/codex @openai/codex@${CODEX_VERSION} \
+    && rm -rf /root/.npm
+
+USER agent
+# The agent's own prefix first: a `npm install -g` in a session wins, as it
+# did when Codex shared that prefix.
+ENV PATH=/home/agent/.npm-global/bin:/opt/agent-sandbox/codex/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH
 '@
 $AssetLauncher = @'
 # codex-sandbox.ps1 — run Codex CLI sandboxed in the current directory.
@@ -1029,14 +1048,30 @@ function ConvertTo-ContainerPath {
 # guard list, including /home/agent — the agent's own home, which a host user
 # actually named `agent` would otherwise expose in full.
 # True for a container path that must not be mounted over: not absolute, one
-# of the reserved directories, or the agent's own home. Shared by the project
+# of the reserved directories, the agent's own home, or /opt/agent-sandbox,
+# where the image keeps what the sandbox itself runs. Shared by the project
 # mount and by --sandbox-ro and --sandbox-rw.
 function Test-ReservedContainerPath {
     param([string]$Path)
     $reserved = @('/', '/bin', '/boot', '/dev', '/etc', '/home', '/lib', '/lib32',
                   '/lib64', '/media', '/mnt', '/opt', '/proc', '/root', '/run',
-                  '/sbin', '/srv', '/sys', '/tmp', '/usr', '/var', '/home/agent')
-    return ($Path -notlike '/*' -or $reserved -contains $Path -or $Path -like '/home/agent/*')
+                  '/sbin', '/srv', '/sys', '/tmp', '/usr', '/var', '/home/agent',
+                  '/opt/agent-sandbox')
+    return ($Path -notlike '/*' -or $reserved -contains $Path -or
+            $Path -like '/home/agent/*' -or $Path -like '/opt/agent-sandbox/*')
+}
+
+# Why SANDBOX_WORKDIR cannot be used, or '' when it can. It is not held to
+# the list above: any value is used as given. The exception is one that would
+# mount the project over the sandbox's own directory, or over /opt, its
+# parent: the image's entrypoint would be under the mount, and the session
+# could not start.
+function Get-WorkdirRefusal {
+    $w = $env:SANDBOX_WORKDIR
+    if ($w -ceq '/opt' -or $w -ceq '/opt/agent-sandbox' -or $w -clike '/opt/agent-sandbox/*') {
+        return "SANDBOX_WORKDIR=$w would mount the project over /opt/agent-sandbox, where the image keeps what the sandbox itself runs"
+    }
+    return ''
 }
 
 function Get-ContainerWorkdir {
@@ -2049,7 +2084,12 @@ function Show-Doctor {
     Write-Host "  launcher version    $SandboxVersion"
     Write-Host "  user                $(Get-User)"
     Write-Host "  login profile       $(if ($script:SandboxProfile) { $script:SandboxProfile } else { 'default' })"
-    Write-Host "  project mount       $(Get-HostWorkdir) -> $(Get-ContainerWorkdir)"
+    $refusal = Get-WorkdirRefusal
+    if ($refusal) {
+        Write-Host "  project mount       REFUSED — $refusal"
+    } else {
+        Write-Host "  project mount       $(Get-HostWorkdir) -> $(Get-ContainerWorkdir)"
+    }
     # What --sandbox-ro or --sandbox-rw would mount, or why it would refuse.
     # Reported, never fatal.
     foreach ($m in @(@{ Mode = 'ro'; Label = 'read-only mount '; Paths = $script:ReadOnlyPaths },
@@ -2435,6 +2475,8 @@ function Invoke-LauncherMain {
     }
     # Resolve and refuse before anything slow or stateful (the image check, a
     # Codex rebuild): a bad path should fail at the prompt.
+    $refusal = Get-WorkdirRefusal
+    if ($refusal) { Stop-Launcher $refusal }
     $script:HostMountArgs = @(Get-HostMountArgs)
     Assert-DockerAndImage
     Test-SandboxUpdate

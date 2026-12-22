@@ -2680,3 +2680,105 @@ stage_login() {
     assert_success
     assert_docker_ran 'docker volume rm codex-profile-work-testuser'
 }
+
+# --- the sandbox's own directory ---------------------------------------------
+# The image keeps what the sandbox itself runs under /opt/agent-sandbox: the
+# entrypoint, the Claude Code seed, Codex. Nothing may be mounted over it,
+# and that is the one new refusal a Docker user can meet. Everything else
+# about where things are mounted is as it was; docker-parity.bats holds it to
+# v1.8.1's launcher, argument for argument.
+
+@test "a project that lives in the sandbox's own directory falls back to /workspace and says so" {
+    cd "$PROJECT"
+    local p
+    for p in /opt/agent-sandbox /opt/agent-sandbox/proj; do
+        : > "$FAKE_DOCKER_ARGV"
+        SANDBOX_FAKE_PWD="$p" run bash "$LAUNCH"
+        assert_success
+        assert_output_contains "cannot mirror $p inside the container"
+        argv_has "$p:/workspace"
+    done
+    # Only that directory: a neighbour whose name merely starts the same way
+    # is somebody's project.
+    : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_FAKE_PWD=/opt/agent-sandboxes/proj run bash "$LAUNCH"
+    assert_success
+    refute_output_contains 'cannot mirror'
+    argv_has "/opt/agent-sandboxes/proj:/opt/agent-sandboxes/proj"
+}
+
+@test "SANDBOX_WORKDIR is refused where it would hide the sandbox's own directory, before any container" {
+    cd "$PROJECT"
+    local v
+    for v in /opt/agent-sandbox /opt/agent-sandbox/proj /opt; do
+        : > "$FAKE_DOCKER_LOG"
+        SANDBOX_WORKDIR="$v" run bash "$LAUNCH"
+        assert_status 1
+        assert_output_contains "SANDBOX_WORKDIR=$v would mount the project over /opt/agent-sandbox"
+        refute_docker_ran 'docker run'
+        refute_docker_ran 'docker volume create'
+    done
+    # In a tmux launch it is refused at the prompt, not inside a pane.
+    SANDBOX_WORKDIR=/opt/agent-sandbox/proj run bash "$LAUNCH" --sandbox-tmux-detached
+    assert_status 1
+    assert_output_contains "would mount the project over /opt/agent-sandbox"
+    refute_tmux_log 'new-session'
+}
+
+@test "SANDBOX_WORKDIR is otherwise used as given, as it always was" {
+    cd "$PROJECT"
+    local here v; here=$(pwd -P)
+    # Each of these is a path the mirror would not use, and each worked in
+    # v1.8.1: the setting says where, and is not second-guessed.
+    for v in /home/agent/proj /srv /mnt /etc/proj /opt/proj /opt/agent-sandboxes; do
+        : > "$FAKE_DOCKER_ARGV"
+        SANDBOX_WORKDIR="$v" run bash "$LAUNCH"
+        assert_success
+        argv_has "$here:$v"
+        argv_has "$v"
+    done
+}
+
+@test "a refused SANDBOX_WORKDIR does not get in the way of help, the version, doctor or an upgrade" {
+    cd "$PROJECT"
+    export SANDBOX_WORKDIR=/opt/agent-sandbox/proj
+    run bash "$LAUNCH" --sandbox-version
+    assert_success
+    run bash "$LAUNCH" --sandbox-help
+    assert_success
+    # Doctor reports it, and goes on to report the rest.
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains "project mount       REFUSED — SANDBOX_WORKDIR=/opt/agent-sandbox/proj would mount"
+    assert_output_contains "image               claude-sandbox-testuser"
+    # The way out of a broken install must stay open.
+    run bash "$LAUNCH" --sandbox-upgrade --no-path-edit
+    assert_success
+    assert_output_contains "fetching the latest installer"
+}
+
+@test "nothing a launch asks docker for names the image's own layout" {
+    # The installer writes the launcher before it builds the image, so after
+    # a build that failed this launcher runs against the image that is still
+    # there, whose layout is another release's. It must not care: no path
+    # under /opt/agent-sandbox, and no --entrypoint, in any docker command.
+    mkdir -p "$TESTDIR/data"
+    cd "$PROJECT"
+    : > "$FAKE_DOCKER_ARGV"
+    export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_layout_token"
+    run bash "$LAUNCH" --sandbox-git --sandbox-docker --sandbox-apptainer --sandbox-profile work --sandbox-ro "$TESTDIR/data"
+    assert_success
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    run bash "$LAUNCH" --sandbox-list-profiles
+    assert_success
+    FAKE_TMUX_SERVER_ENV='' run bash "$LAUNCH" --sandbox-tmux-detached
+    assert_success
+    bash "$(installer codex)" >/dev/null 2>&1
+    FAKE_CODEX_VERSION=9.9.9 run bash "$HOME/.local/bin/codex-sandbox" --sandbox-profile work
+    assert_success
+    assert_session_flag "--cap-drop=ALL" "claude-sandbox-testuser"
+    assert_session_flag "--cap-drop=ALL" "codex-sandbox-testuser"
+    ! grep -n -e '/opt/agent-sandbox' -e '^--entrypoint' "$FAKE_DOCKER_ARGV" \
+        || fail_with "a docker command names the image's layout"
+}

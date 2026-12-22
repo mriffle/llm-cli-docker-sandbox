@@ -779,6 +779,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # than installed from Docker's apt repository — no key or source-list handling,
 # and the multi-arch image gives the right binary on arm64 as well as amd64.
 # The CLI is a static Go binary despite being built on Alpine, so it runs here.
+# @docker-only: there is a Docker socket to hand to a session only under Docker.
 COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker:29-cli /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
 
@@ -800,6 +801,7 @@ RUN curl -fsSL --retry 3 --retry-connrefused https://sh.rustup.rs -o /tmp/rustup
 # node:24-slim already ships a `node` user at UID/GID 1000, which is the first
 # non-root UID on most Linux hosts. Take that identity over instead of failing
 # the build with "UID 1000 is not unique".
+# @docker-only: a Docker image is built for one user's UID; an Apptainer session runs as whoever starts it.
 ARG UID=1001
 ARG GID=1001
 RUN set -eux; \
@@ -842,36 +844,59 @@ RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
         rm -rf /tmp/apptainer.deb /var/lib/apt/lists/*; \
         : > /etc/subuid; : > /etc/subgid; \
     fi
-USER agent
-# Only the default, for a container run by hand. The launchers override it with
-# `docker run -w`, mounting the project at the same path it has on the host so
-# that each project keeps its own agent memory and session history.
-WORKDIR /workspace
 
 # Cargo runtime writes (registry cache, `cargo install`) go to writable
 # (ephemeral) home; the toolchain itself stays read-only in the image.
 ENV CARGO_HOME=/home/agent/.cargo
 
-# Writable (ephemeral) prefix, so the agent can `npm install -g` a tool.
-RUN npm config set prefix /home/agent/.npm-global
+# Writable (ephemeral) prefix, so the agent can `npm install -g` a tool. Set
+# in the environment, not with `npm config set`: that writes ~/.npmrc, and the
+# setting has to hold wherever the home directory comes from.
+ENV NPM_CONFIG_PREFIX=/home/agent/.npm-global
 
 # Claude Code, installed natively into ~/.local — not with npm. An npm install
 # records itself as "global", and its updater then rewrites the npm copy in
 # place, in the image layer, so every update was lost when the session ended.
-# The native install lives in ~/.local, which is the claude-local volume.
+# The native install lives in ~/.local, which is the claude-local volume, and
+# Docker fills a new volume from what the image has there. So this runs as the
+# agent, with the agent's home: the volume must be the agent's to write, and
+# the links the installer makes must point to where the volume is mounted.
 # Downloaded to a file for the same reason as rustup above.
 #
-# The binary is also hard-linked into ~/.claude-seed, outside both volumes
-# (same RUN, so the link costs no space): Docker fills a volume from the image
-# only while it is empty, so a claude-local volume from an npm-era image never
-# gets this ~/.local, and the entrypoint below installs from the seed instead.
-# The config the installer wrote goes, so a new claude-config volume starts empty.
+# The binary is also hard-linked to /opt/agent-sandbox/claude-seed, outside
+# both volumes (same RUN, so the link costs no space; it is 300 MB): Docker
+# fills a volume only while it is empty, so a claude-local volume from an
+# npm-era image never gets this ~/.local, and the entrypoint below installs
+# from the seed instead. The config the installer wrote goes, so a new
+# claude-config volume starts empty.
+#
+# Last, the directories that back named volumes, made by the agent so that
+# each volume is agent-owned at its first mount.
+# @docker-only: Docker fills a new volume from the image and gives it the image directory's owner; Apptainer binds directories of the host, and the entrypoint fills an empty one.
+RUN mkdir -p /opt/agent-sandbox/claude-seed && chown agent:agent /opt/agent-sandbox/claude-seed
+USER agent
 RUN curl -fsSL --retry 3 --retry-connrefused https://claude.ai/install.sh -o /tmp/claude-install.sh \
-    && bash /tmp/claude-install.sh latest \
+    && HOME=/home/agent bash /tmp/claude-install.sh latest \
     && rm -f /tmp/claude-install.sh \
-    && mkdir -p /home/agent/.claude-seed \
-    && ln /home/agent/.local/share/claude/versions/* /home/agent/.claude-seed/claude \
-    && rm -rf /home/agent/.claude /home/agent/.claude.json /home/agent/.cache/claude
+    && ln /home/agent/.local/share/claude/versions/* /opt/agent-sandbox/claude-seed/claude \
+    && rm -rf /home/agent/.claude /home/agent/.claude.json /home/agent/.cache/claude \
+    && mkdir -p /home/agent/.claude /home/agent/.local/bin /home/agent/.local/share \
+        /home/agent/.cargo
+USER root
+
+# The seed, for an image the step above did not already give one: the same
+# installer, run as root under a home of its own that is removed again, with
+# only the binary kept. Everything the sandbox itself needs at run time is
+# under /opt/agent-sandbox and nowhere in the agent's home, because a session
+# may get that home from outside the image.
+RUN if [ ! -x /opt/agent-sandbox/claude-seed/claude ]; then \
+        mkdir -p /opt/agent-sandbox/claude-seed /opt/agent-sandbox/claude-home \
+        && curl -fsSL --retry 3 --retry-connrefused https://claude.ai/install.sh -o /tmp/claude-install.sh \
+        && HOME=/opt/agent-sandbox/claude-home bash /tmp/claude-install.sh latest \
+        && rm -f /tmp/claude-install.sh \
+        && ln /opt/agent-sandbox/claude-home/.local/share/claude/versions/* /opt/agent-sandbox/claude-seed/claude \
+        && rm -rf /opt/agent-sandbox/claude-home; \
+    fi
 
 # Runs before every command, and only ever acts on `claude`. On a claude-local
 # volume with no native install yet it runs `claude install` once (a download
@@ -881,7 +906,7 @@ RUN printf '%s\n' \
     '#!/bin/sh' \
     'if [ "${1:-}" = claude ] && [ ! -x "$HOME/.local/bin/claude" ]; then' \
     '    echo "sandbox: moving Claude Code into the claude-local volume (once)..." >&2' \
-    '    if out=$("$HOME/.claude-seed/claude" install 2>&1); then' \
+    '    if out=$(/opt/agent-sandbox/claude-seed/claude install 2>&1); then' \
     '        echo "sandbox: done; Claude Code now updates itself there" >&2' \
     '    else' \
     '        printf "%s\n" "$out" >&2' \
@@ -889,17 +914,19 @@ RUN printf '%s\n' \
     '    fi' \
     'fi' \
     'exec "$@"' \
-    > /home/agent/.claude-seed/entrypoint \
-    && chmod 755 /home/agent/.claude-seed/entrypoint
+    > /opt/agent-sandbox/entrypoint \
+    && chmod 755 /opt/agent-sandbox/entrypoint
 
-# Pre-create dirs that back named volumes so they're agent-owned on first mount
-RUN mkdir -p /home/agent/.claude /home/agent/.local/bin /home/agent/.local/share \
-    /home/agent/.cargo
+USER agent
+# Only the default, for a container run by hand. The launchers override it with
+# `docker run -w`, mounting the project at the same path it has on the host so
+# that each project keeps its own agent memory and session history.
+WORKDIR /workspace
 
 # Order matters: the volume's self-updating claude (~/.local/bin) shadows the seed
-ENV PATH=/home/agent/.local/bin:/home/agent/.claude-seed:/home/agent/.npm-global/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH
+ENV PATH=/home/agent/.local/bin:/opt/agent-sandbox/claude-seed:/home/agent/.npm-global/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH
 ENV CLAUDE_CONFIG_DIR=/home/agent/.claude
-ENTRYPOINT ["/home/agent/.claude-seed/entrypoint"]
+ENTRYPOINT ["/opt/agent-sandbox/entrypoint"]
 CMD ["claude"]
 '@
 $AssetLauncher = @'
@@ -1083,14 +1110,30 @@ function ConvertTo-ContainerPath {
 # guard list, including /home/agent — the agent's own home, which a host user
 # actually named `agent` would otherwise expose in full.
 # True for a container path that must not be mounted over: not absolute, one
-# of the reserved directories, or the agent's own home. Shared by the project
+# of the reserved directories, the agent's own home, or /opt/agent-sandbox,
+# where the image keeps what the sandbox itself runs. Shared by the project
 # mount and by --sandbox-ro and --sandbox-rw.
 function Test-ReservedContainerPath {
     param([string]$Path)
     $reserved = @('/', '/bin', '/boot', '/dev', '/etc', '/home', '/lib', '/lib32',
                   '/lib64', '/media', '/mnt', '/opt', '/proc', '/root', '/run',
-                  '/sbin', '/srv', '/sys', '/tmp', '/usr', '/var', '/home/agent')
-    return ($Path -notlike '/*' -or $reserved -contains $Path -or $Path -like '/home/agent/*')
+                  '/sbin', '/srv', '/sys', '/tmp', '/usr', '/var', '/home/agent',
+                  '/opt/agent-sandbox')
+    return ($Path -notlike '/*' -or $reserved -contains $Path -or
+            $Path -like '/home/agent/*' -or $Path -like '/opt/agent-sandbox/*')
+}
+
+# Why SANDBOX_WORKDIR cannot be used, or '' when it can. It is not held to
+# the list above: any value is used as given. The exception is one that would
+# mount the project over the sandbox's own directory, or over /opt, its
+# parent: the image's entrypoint would be under the mount, and the session
+# could not start.
+function Get-WorkdirRefusal {
+    $w = $env:SANDBOX_WORKDIR
+    if ($w -ceq '/opt' -or $w -ceq '/opt/agent-sandbox' -or $w -clike '/opt/agent-sandbox/*') {
+        return "SANDBOX_WORKDIR=$w would mount the project over /opt/agent-sandbox, where the image keeps what the sandbox itself runs"
+    }
+    return ''
 }
 
 function Get-ContainerWorkdir {
@@ -2103,7 +2146,12 @@ function Show-Doctor {
     Write-Host "  launcher version    $SandboxVersion"
     Write-Host "  user                $(Get-User)"
     Write-Host "  login profile       $(if ($script:SandboxProfile) { $script:SandboxProfile } else { 'default' })"
-    Write-Host "  project mount       $(Get-HostWorkdir) -> $(Get-ContainerWorkdir)"
+    $refusal = Get-WorkdirRefusal
+    if ($refusal) {
+        Write-Host "  project mount       REFUSED — $refusal"
+    } else {
+        Write-Host "  project mount       $(Get-HostWorkdir) -> $(Get-ContainerWorkdir)"
+    }
     # What --sandbox-ro or --sandbox-rw would mount, or why it would refuse.
     # Reported, never fatal.
     foreach ($m in @(@{ Mode = 'ro'; Label = 'read-only mount '; Paths = $script:ReadOnlyPaths },
@@ -2489,6 +2537,8 @@ function Invoke-LauncherMain {
     }
     # Resolve and refuse before anything slow or stateful (the image check, a
     # Codex rebuild): a bad path should fail at the prompt.
+    $refusal = Get-WorkdirRefusal
+    if ($refusal) { Stop-Launcher $refusal }
     $script:HostMountArgs = @(Get-HostMountArgs)
     Assert-DockerAndImage
     Test-SandboxUpdate
