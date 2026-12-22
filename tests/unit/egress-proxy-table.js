@@ -1,0 +1,602 @@
+// The table test for src/assets/egress-proxy.js. Run by tests/unit/proxy.bats:
+//
+//   node egress-proxy-table.js parser|policy|live|socket
+//
+// The proxy is a trust boundary: it runs on the host's network, and the
+// sandboxed agent writes the bytes it parses. So the parser and the
+// destination policy are pure functions, and this file is their table. The
+// "live" group then drives the whole server over real sockets, with the name
+// lookup and the outgoing connection replaced, so that nothing here depends
+// on the machine it runs on or reaches the network.
+'use strict';
+
+const assert = require('assert');
+const net = require('net');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const proxy = require(path.join(__dirname, '..', '..', 'src', 'assets', 'egress-proxy.js'));
+
+let failed = 0;
+let ran = 0;
+function check(name, got, want) {
+    ran++;
+    try {
+        assert.deepStrictEqual(got, want);
+    } catch (e) {
+        failed++;
+        console.log('FAIL ' + name + '\n       got:  ' + JSON.stringify(got) + '\n       want: ' + JSON.stringify(want));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The parser
+// ---------------------------------------------------------------------------
+
+function parserGroup() {
+    const B = (s) => Buffer.from(s, 'latin1');
+
+    // --- finding the end of the header block ---
+    check('head: nothing yet', proxy.splitHead(B('CONNECT exa')).state, 'more');
+    check('head: a request line alone is not a request', proxy.splitHead(B('CONNECT a.example:443 HTTP/1.1\r\n')).state, 'more');
+    let r = proxy.splitHead(B('CONNECT a.example:443 HTTP/1.1\r\nHost: a.example\r\n\r\n'));
+    check('head: complete', [r.state, r.line, r.rest.length], ['done', 'CONNECT a.example:443 HTTP/1.1', 0]);
+    r = proxy.splitHead(B('CONNECT a.example:443 HTTP/1.1\r\n\r\n\x16\x03\x01hello'));
+    check('head: bytes after the block are kept', [r.state, r.rest.toString('latin1')], ['done', '\x16\x03\x01hello']);
+    check('head: 8 KiB without an end is too large', proxy.splitHead(Buffer.alloc(8193, 0x61)).state, 'toolarge');
+    check('head: exactly at the cap, still waiting', proxy.splitHead(Buffer.alloc(8192, 0x61)).state, 'more');
+    r = proxy.splitHead(Buffer.concat([B('CONNECT a.example:443 HTTP/1.1\r\nX: '), Buffer.alloc(8200, 0x61), B('\r\n\r\n')]));
+    check('head: an end that comes after the cap does not count', r.state, 'toolarge');
+    // A bare LF is not a line end here. Accepting it would make this parser
+    // and a stricter one downstream disagree about where a request stops.
+    check('head: bare LF does not end the block', proxy.splitHead(B('CONNECT a.example:443 HTTP/1.1\n\n')).state, 'more');
+
+    // --- the request line ---
+    const line = (s) => {
+        const t = proxy.parseRequestLine(s);
+        return t.ok ? [t.kind, t.host, t.port] : [t.status];
+    };
+    check('line: a name', line('CONNECT api.anthropic.com:443 HTTP/1.1'), ['name', 'api.anthropic.com', 443]);
+    check('line: HTTP/1.0', line('CONNECT example.com:8443 HTTP/1.0'), ['name', 'example.com', 8443]);
+    check('line: a name is lowercased', line('CONNECT API.Example.COM:443 HTTP/1.1'), ['name', 'api.example.com', 443]);
+    check('line: a trailing dot', line('CONNECT example.com.:443 HTTP/1.1'), ['name', 'example.com.', 443]);
+    check('line: one label', line('CONNECT gitserver:443 HTTP/1.1'), ['name', 'gitserver', 443]);
+    check('line: underscore and dash', line('CONNECT my_host-1.internal:22 HTTP/1.1'), ['name', 'my_host-1.internal', 22]);
+    check('line: IPv4', line('CONNECT 93.184.216.34:443 HTTP/1.1'), ['v4', '93.184.216.34', 443]);
+    check('line: bracketed IPv6', line('CONNECT [2606:4700::1111]:443 HTTP/1.1'), ['v6', '2606:4700:0:0:0:0:0:1111', 443]);
+    check('line: bracketed loopback parses (the policy refuses it)', line('CONNECT [::1]:443 HTTP/1.1'), ['v6', '0:0:0:0:0:0:0:1', 443]);
+    check('line: mapped IPv4 in brackets is the IPv4 address', line('CONNECT [::ffff:127.0.0.1]:80 HTTP/1.1'), ['v4', '127.0.0.1', 80]);
+
+    // Ports: 1 to 65535, in plain decimal.
+    check('line: port 1', line('CONNECT example.com:1 HTTP/1.1'), ['name', 'example.com', 1]);
+    check('line: port 65535', line('CONNECT example.com:65535 HTTP/1.1'), ['name', 'example.com', 65535]);
+    check('line: port 0', line('CONNECT example.com:0 HTTP/1.1'), [400]);
+    check('line: port 65536', line('CONNECT example.com:65536 HTTP/1.1'), [400]);
+    check('line: port with a leading zero', line('CONNECT example.com:0443 HTTP/1.1'), [400]);
+    check('line: port with a sign', line('CONNECT example.com:+443 HTTP/1.1'), [400]);
+    check('line: port in hex', line('CONNECT example.com:0x1bb HTTP/1.1'), [400]);
+    check('line: six digits', line('CONNECT example.com:100000 HTTP/1.1'), [400]);
+    check('line: no port', line('CONNECT example.com HTTP/1.1'), [400]);
+    check('line: empty port', line('CONNECT example.com: HTTP/1.1'), [400]);
+    check('line: empty host', line('CONNECT :443 HTTP/1.1'), [400]);
+
+    // Numeric IPv4 in every form a resolver would take. Each is the address
+    // it stands for, so the policy sees 127.0.0.1 and not a "name".
+    check('line: decimal IPv4', line('CONNECT 2130706433:80 HTTP/1.1'), ['v4', '127.0.0.1', 80]);
+    check('line: hex IPv4', line('CONNECT 0x7f000001:80 HTTP/1.1'), ['v4', '127.0.0.1', 80]);
+    check('line: hex parts', line('CONNECT 0x7f.0.0.0x1:80 HTTP/1.1'), ['v4', '127.0.0.1', 80]);
+    check('line: octal parts', line('CONNECT 0177.0.0.01:80 HTTP/1.1'), ['v4', '127.0.0.1', 80]);
+    check('line: two parts', line('CONNECT 127.1:80 HTTP/1.1'), ['v4', '127.0.0.1', 80]);
+    check('line: three parts', line('CONNECT 169.254.43518:80 HTTP/1.1'), ['v4', '169.254.169.254', 80]);
+    check('line: numeric with a trailing dot', line('CONNECT 127.0.0.1.:80 HTTP/1.1'), ['v4', '127.0.0.1', 80]);
+    check('line: literal 0.0.0.0', line('CONNECT 0.0.0.0:80 HTTP/1.1'), ['v4', '0.0.0.0', 80]);
+    check('line: a single 0', line('CONNECT 0:80 HTTP/1.1'), ['v4', '0.0.0.0', 80]);
+    // What ends in a number and is not an address is refused, not looked up.
+    check('line: a part out of range', line('CONNECT 256.0.0.1:80 HTTP/1.1'), [400]);
+    check('line: five parts', line('CONNECT 1.2.3.4.5:80 HTTP/1.1'), [400]);
+    check('line: a bad octal digit', line('CONNECT 08.0.0.1:80 HTTP/1.1'), [400]);
+    check('line: decimal too large', line('CONNECT 4294967296:80 HTTP/1.1'), [400]);
+    check('line: a name ending in a number', line('CONNECT example.123:80 HTTP/1.1'), [400]);
+    check('line: a name ending in hex', line('CONNECT example.0x7f:80 HTTP/1.1'), [400]);
+    check('line: an empty label', line('CONNECT a..example:80 HTTP/1.1'), [400]);
+    check('line: a label starting with a dash', line('CONNECT -a.example:80 HTTP/1.1'), [400]);
+
+    // Brackets hold IPv6 and nothing else.
+    check('line: IPv6 without brackets', line('CONNECT ::1:443 HTTP/1.1'), [400]);
+    check('line: a name in brackets', line('CONNECT [example.com]:443 HTTP/1.1'), [400]);
+    check('line: IPv4 in brackets', line('CONNECT [127.0.0.1]:443 HTTP/1.1'), [400]);
+    check('line: a zone in brackets', line('CONNECT [fe80::1%eth0]:443 HTTP/1.1'), [400]);
+    check('line: an encoded zone', line('CONNECT [fe80::1%25eth0]:443 HTTP/1.1'), [400]);
+    check('line: unclosed bracket', line('CONNECT [::1:443 HTTP/1.1'), [400]);
+    check('line: bracket then junk', line('CONNECT [::1]x:443 HTTP/1.1'), [400]);
+
+    // Anything that is not CONNECT is refused as a method (D12), whatever
+    // it asks for; anything that is not a request at all is a bad request.
+    check('line: absolute-form GET', line('GET http://example.com/ HTTP/1.1'), [405]);
+    check('line: origin-form GET', line('GET / HTTP/1.1'), [405]);
+    check('line: POST', line('POST http://example.com/x HTTP/1.1'), [405]);
+    check('line: OPTIONS *', line('OPTIONS * HTTP/1.1'), [405]);
+    check('line: lowercase connect', line('connect example.com:443 HTTP/1.1'), [400]);
+    check('line: HTTP/2 preface', line('PRI * HTTP/2.0'), [400]);
+    check('line: HTTP/1.2', line('CONNECT example.com:443 HTTP/1.2'), [400]);
+    check('line: no version', line('CONNECT example.com:443'), [400]);
+    check('line: two spaces', line('CONNECT  example.com:443 HTTP/1.1'), [400]);
+    check('line: a tab', line('CONNECT\texample.com:443 HTTP/1.1'), [400]);
+    check('line: trailing space', line('CONNECT example.com:443 HTTP/1.1 '), [400]);
+    check('line: leading space', line(' CONNECT example.com:443 HTTP/1.1'), [400]);
+    check('line: empty', line(''), [400]);
+    check('line: binary', line('\x16\x03\x01\x02\x00'), [400]);
+    check('line: a URL as the target', line('CONNECT http://example.com:443 HTTP/1.1'), [400]);
+    check('line: userinfo', line('CONNECT user@example.com:443 HTTP/1.1'), [400]);
+    check('line: a path', line('CONNECT example.com:443/x HTTP/1.1'), [400]);
+    check('line: a NUL in the name', line('CONNECT exa\0mple.com:443 HTTP/1.1'), [400]);
+    check('line: a non-ASCII name', line('CONNECT ex\xe4mple.com:443 HTTP/1.1'), [400]);
+    check('line: a name of 254 characters', line('CONNECT ' + 'a'.repeat(63) + '.' + 'b'.repeat(63) + '.' + 'c'.repeat(63) + '.' + 'd'.repeat(62) + ':443 HTTP/1.1'), [400]);
+    check('line: a label of 64 characters', line('CONNECT ' + 'a'.repeat(64) + '.example:443 HTTP/1.1'), [400]);
+
+    // --- addresses ---
+    const v6 = (s) => { const a = proxy.parseIPv6(s); return a ? proxy.formatAddress(a) : null; };
+    check('v6: ::', v6('::'), '0:0:0:0:0:0:0:0');
+    check('v6: full', v6('2001:db8:0:0:0:0:0:1'), '2001:db8:0:0:0:0:0:1');
+    check('v6: compressed middle', v6('2001:db8::1'), '2001:db8:0:0:0:0:0:1');
+    check('v6: compressed end', v6('fe80::'), 'fe80:0:0:0:0:0:0:0');
+    check('v6: upper case', v6('FE80::ABCD'), 'fe80:0:0:0:0:0:0:abcd');
+    check('v6: mapped, dotted', v6('::ffff:10.1.2.3'), '10.1.2.3');
+    check('v6: mapped, hex', v6('::ffff:a01:203'), '10.1.2.3');
+    check('v6: dotted tail', v6('64:ff9b::192.0.2.1'), '64:ff9b:0:0:0:0:c000:201');
+    check('v6: too many groups', v6('1:2:3:4:5:6:7:8:9'), null);
+    check('v6: too few groups', v6('1:2:3:4:5:6:7'), null);
+    check('v6: two compressions', v6('1::2::3'), null);
+    check('v6: a group of five digits', v6('12345::1'), null);
+    check('v6: a triple colon', v6(':::1'), null);
+    check('v6: a lone leading colon', v6(':1:2:3:4:5:6:7'), null);
+    check('v6: a lone trailing colon', v6('1:2:3:4:5:6:7:'), null);
+    check('v6: eight groups and a compression', v6('1:2:3:4::5:6:7:8'), null);
+    check('v6: dotted tail in the middle', v6('::1.2.3.4:1'), null);
+    check('v6: dotted tail with an octal part', v6('::ffff:0177.0.0.1'), null);
+    check('v6: dotted tail out of range', v6('::ffff:256.0.0.1'), null);
+    check('v6: a zone', v6('fe80::1%eth0'), null);
+    check('v6: empty', v6(''), null);
+    check('v6: not hex', v6('g::1'), null);
+
+    const v4 = (s) => { const a = proxy.parseIPv4Strict(s); return a ? proxy.formatAddress(a) : null; };
+    check('v4 strict: plain', v4('192.168.1.10'), '192.168.1.10');
+    check('v4 strict: leading zero', v4('192.168.01.10'), null);
+    check('v4 strict: three parts', v4('192.168.1'), null);
+    check('v4 strict: out of range', v4('192.168.1.256'), null);
+    check('v4 strict: empty part', v4('192.168..1'), null);
+    check('v4 strict: hex', v4('0x7f.0.0.1'), null);
+}
+
+// ---------------------------------------------------------------------------
+// The destination policy
+// ---------------------------------------------------------------------------
+
+// The host this table pretends to run on. The policy takes the list as an
+// argument, so nothing below depends on the machine running the test.
+const HOST_INTERFACES = {
+    lo: [
+        { address: '127.0.0.1', family: 'IPv4', internal: true },
+        { address: '::1', family: 'IPv6', internal: true },
+    ],
+    eth0: [
+        { address: '10.20.30.40', family: 'IPv4', internal: false },
+        { address: '2001:db8:aa::40', family: 'IPv6', internal: false },
+        { address: 'fe80::1234:5678:9abc:def0', family: 'IPv6', internal: false, scopeid: 2 },
+    ],
+    docker0: [{ address: '172.17.0.1', family: 4, internal: false }],
+};
+
+function policyGroup() {
+    const own = proxy.ownAddresses(HOST_INTERFACES);
+    const rule = (addr, allowHost) => {
+        const a = proxy.parseAddress(addr);
+        if (!a) return 'UNPARSED';
+        return proxy.refusal(a, own, !!allowHost);
+    };
+    const refused = (name, addr, want) => {
+        check('policy: ' + name + ' (' + addr + ')', rule(addr, false), want);
+        // The setting opens the machine's own addresses and nothing else.
+        if (want !== 'own-address') check('policy: ' + name + ' (' + addr + '), host services allowed', rule(addr, true), want);
+    };
+    const allowed = (name, addr) => refused(name, addr, null);
+
+    // Loopback, by every spelling.
+    refused('loopback', '127.0.0.1', 'loopback');
+    refused('loopback, far end of the block', '127.255.255.254', 'loopback');
+    refused('loopback, another address in it', '127.8.9.10', 'loopback');
+    refused('loopback, IPv6', '::1', 'loopback');
+    refused('loopback, mapped', '::ffff:127.0.0.1', 'loopback');
+    refused('loopback, mapped in hex', '::ffff:7f00:1', 'loopback');
+    refused('loopback, IPv4-compatible', '::127.0.0.1', 'loopback');
+    refused('loopback, through NAT64', '64:ff9b::7f00:1', 'loopback');
+
+    // "This host" addresses, which reach localhost on Linux.
+    refused('unspecified', '0.0.0.0', 'unspecified');
+    refused('unspecified block', '0.1.2.3', 'unspecified');
+    refused('unspecified, IPv6', '::', 'unspecified');
+    refused('unspecified, mapped', '::ffff:0.0.0.0', 'unspecified');
+
+    // Link-local: the cloud metadata service lives here.
+    refused('metadata service', '169.254.169.254', 'link-local');
+    refused('link-local', '169.254.0.1', 'link-local');
+    refused('link-local, mapped', '::ffff:169.254.169.254', 'link-local');
+    refused('link-local, IPv6', 'fe80::1', 'link-local');
+    refused('link-local, IPv6, top of the block', 'febf:ffff::1', 'link-local');
+    allowed('just past IPv6 link-local', 'fec0::1');
+    allowed('just before IPv4 link-local', '169.253.255.255');
+    allowed('just past IPv4 link-local', '169.255.0.1');
+
+    refused('multicast', '224.0.0.1', 'multicast');
+    refused('multicast, top', '239.255.255.255', 'multicast');
+    refused('multicast, IPv6', 'ff02::1', 'multicast');
+    refused('reserved', '240.0.0.1', 'reserved');
+    refused('broadcast', '255.255.255.255', 'reserved');
+
+    // Private ranges are allowed, as Docker's bridge allows them: cluster
+    // git servers and package mirrors live there.
+    allowed('RFC 1918, 10/8', '10.0.0.5');
+    allowed('RFC 1918, 172.16/12', '172.16.5.5');
+    allowed('RFC 1918, 192.168/16', '192.168.1.1');
+    allowed('carrier-grade NAT', '100.64.0.1');
+    allowed('unique local IPv6', 'fd12:3456:789a::1');
+    allowed('public IPv4', '93.184.216.34');
+    allowed('public IPv6', '2606:4700:4700::1111');
+    allowed('just before loopback', '126.255.255.255');
+    allowed('just past loopback', '128.0.0.1');
+    allowed('just before multicast', '223.255.255.255');
+    allowed('just past "this host"', '1.0.0.0');
+
+    // The machine's own addresses (D13): refused unless the setting allows
+    // them, and loopback stays refused with it.
+    check('policy: own IPv4', rule('10.20.30.40', false), 'own-address');
+    check('policy: own IPv4, allowed by the setting', rule('10.20.30.40', true), null);
+    check('policy: own IPv4, mapped', rule('::ffff:10.20.30.40', false), 'own-address');
+    check('policy: own IPv4, mapped, allowed by the setting', rule('::ffff:10.20.30.40', true), null);
+    check('policy: own IPv6', rule('2001:db8:aa::40', false), 'own-address');
+    check('policy: own IPv6, written out', rule('2001:0db8:00aa:0000:0000:0000:0000:0040', false), 'own-address');
+    check('policy: own IPv6, allowed by the setting', rule('2001:db8:aa::40', true), null);
+    check('policy: the docker bridge is this machine too', rule('172.17.0.1', false), 'own-address');
+    check('policy: a neighbour on the same network is not', rule('10.20.30.41', false), null);
+    check('policy: own link-local stays link-local with the setting', rule('fe80::1234:5678:9abc:def0', true), 'link-local');
+    check('policy: own loopback stays loopback with the setting', rule('127.0.0.1', true), 'loopback');
+    check('policy: an empty interface list is no addresses', proxy.ownAddresses({}).size, 0);
+    check('policy: the list is read whatever shape the family has', proxy.ownAddresses(HOST_INTERFACES).has('172.17.0.1'), true);
+
+    // A name is judged by every address it resolves to.
+    const decide = (addrs, allowHost) => {
+        const d = proxy.decide(addrs, own, !!allowHost);
+        return d.ok ? d.addresses : ['REFUSED', d.rule, d.address];
+    };
+    check('decide: one public address', decide(['93.184.216.34']), ['93.184.216.34']);
+    check('decide: several, in order', decide(['2606:4700::1111', '93.184.216.34']), ['2606:4700:0:0:0:0:0:1111', '93.184.216.34']);
+    check('decide: public and loopback', decide(['93.184.216.34', '127.0.0.1']), ['REFUSED', 'loopback', '127.0.0.1']);
+    check('decide: loopback and public', decide(['::1', '93.184.216.34']), ['REFUSED', 'loopback', '0:0:0:0:0:0:0:1']);
+    check('decide: public and the metadata service', decide(['93.184.216.34', '169.254.169.254']), ['REFUSED', 'link-local', '169.254.169.254']);
+    check('decide: a name for this machine', decide(['10.20.30.40']), ['REFUSED', 'own-address', '10.20.30.40']);
+    check('decide: a name for this machine, allowed', decide(['10.20.30.40'], true), ['10.20.30.40']);
+    check('decide: this machine and its loopback, allowed', decide(['10.20.30.40', '127.0.0.1'], true), ['REFUSED', 'loopback', '127.0.0.1']);
+    check('decide: nothing resolved', decide([]), ['REFUSED', 'unresolved', '']);
+    check('decide: an answer that is not an address', decide(['93.184.216.34', 'not-an-address']), ['REFUSED', 'unparsed', '']);
+    check('decide: an address with a zone', decide(['fe80::1%eth0']), ['REFUSED', 'unparsed', '']);
+    check('decide: a mapped answer is connected to as IPv4', decide(['::ffff:93.184.216.34']), ['93.184.216.34']);
+
+    // The command line (the contract with the launcher, which is not in the
+    // image): an option the proxy does not know stops it. A newer launcher
+    // must not have a setting quietly ignored by an older image.
+    const args = (a) => { const r = proxy.parseArgs(a); return r.error ? 'ERROR' : [r.socket, r.lifeline, r.hostServices]; };
+    check('args: socket only', args(['--socket', '/egress/e.sock']), ['/egress/e.sock', null, false]);
+    check('args: all three', args(['--socket', '/egress/e.sock', '--lifeline', '/egress-life', '--host-services']), ['/egress/e.sock', '/egress-life', true]);
+    check('args: none', args([]), 'ERROR');
+    check('args: no socket', args(['--lifeline', '/x']), 'ERROR');
+    check('args: an unknown option', args(['--socket', '/s', '--allow-everything']), 'ERROR');
+    check('args: a positional argument', args(['/egress/e.sock']), 'ERROR');
+    check('args: an option without its value', args(['--socket']), 'ERROR');
+    check('args: an option given twice', args(['--socket', '/a', '--socket', '/b']), 'ERROR');
+}
+
+// ---------------------------------------------------------------------------
+// The server, over real sockets
+// ---------------------------------------------------------------------------
+
+function listen(server, where) {
+    return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(where, () => resolve(server));
+    });
+}
+
+// Send `chunks` to the proxy one after another, with a pause between them,
+// and collect what comes back until the proxy closes or `until` matches.
+function talk(port, chunks, until) {
+    return new Promise((resolve) => {
+        const c = net.connect(port, '127.0.0.1');
+        let got = Buffer.alloc(0);
+        let done = false;
+        const finish = () => { if (!done) { done = true; c.destroy(); resolve(got.toString('latin1')); } };
+        c.on('data', (d) => { got = Buffer.concat([got, d]); if (until && until.test(got.toString('latin1'))) finish(); });
+        c.on('close', finish);
+        c.on('error', finish);
+        c.on('connect', () => {
+            let i = 0;
+            const next = () => {
+                if (i >= chunks.length) return;
+                c.write(Buffer.from(chunks[i++], 'latin1'));
+                setTimeout(next, 30);
+            };
+            next();
+        });
+        setTimeout(finish, 5000);
+    });
+}
+
+async function liveGroup() {
+    // The "internet": one server, which says who it is and echoes.
+    const upstreamSeen = [];
+    const upstream = await listen(net.createServer((s) => {
+        s.write('UPSTREAM-HELLO\n');
+        s.on('data', (d) => { upstreamSeen.push(d.toString('latin1')); s.write('echo:' + d.toString('latin1')); });
+        s.on('error', () => {});
+    }), { port: 0, host: '127.0.0.1' });
+    const upstreamPort = upstream.address().port;
+
+    const names = {
+        'good.example': ['93.184.216.34'],
+        'slow.example': ['93.184.216.34'],
+        'two.example': ['203.0.113.9', '93.184.216.34'],
+        'mixed.example': ['93.184.216.34', '127.0.0.1'],
+        'rebind.example': ['127.0.0.1'],
+        'metadata.example': ['169.254.169.254'],
+        'thishost.example': ['10.20.30.40'],
+        'dead.example': ['198.51.100.7'],
+    };
+    const lookups = [];
+    const connects = [];
+    const logs = [];
+    const make = (allowHost) => proxy.createProxy({
+        allowHost,
+        interfaces: () => HOST_INTERFACES,
+        log: (...a) => logs.push(a.join(' ')),
+        lookup: (host, cb) => {
+            lookups.push(host);
+            if (!names[host]) { const e = new Error('nope'); e.code = 'ENOTFOUND'; return cb(e); }
+            const answer = () => cb(null, names[host].map((address) => ({ address, family: address.includes(':') ? 6 : 4 })));
+            // One name takes its time, as a real lookup does.
+            if (host === 'slow.example') setTimeout(answer, 200); else answer();
+        },
+        // Every destination is the one upstream. What is recorded is what
+        // the proxy asked for, which must be an address it has checked.
+        connect: (port, address) => {
+            connects.push(address + ':' + port);
+            if (address === '203.0.113.9' || address === '198.51.100.7') {
+                const s = new net.Socket();
+                process.nextTick(() => s.destroy(Object.assign(new Error('refused'), { code: 'ECONNREFUSED' })));
+                return s;
+            }
+            return net.connect(upstreamPort, '127.0.0.1');
+        },
+    });
+    const server = await listen(make(false), { port: 0, host: '127.0.0.1' });
+    const port = server.address().port;
+    const status = (s) => s.split('\r\n')[0];
+    const reset = () => { lookups.length = 0; connects.length = 0; logs.length = 0; upstreamSeen.length = 0; };
+
+    // A tunnel, end to end.
+    reset();
+    let got = await talk(port, ['CONNECT good.example:443 HTTP/1.1\r\nHost: good.example:443\r\n\r\n'], /UPSTREAM-HELLO/);
+    check('live: a tunnel opens', status(got), 'HTTP/1.1 200 Connection established');
+    check('live: and carries the upstream', /UPSTREAM-HELLO/.test(got), true);
+    check('live: the name was looked up once', lookups, ['good.example']);
+    check('live: the connection went to the checked address, not the name', connects, ['93.184.216.34:443']);
+
+    // The request line in pieces: the first read is not the request.
+    reset();
+    got = await talk(port, ['CONN', 'ECT good.exa', 'mple:443 HTT', 'P/1.1\r', '\nHost: x\r\n', '\r', '\n'], /UPSTREAM-HELLO/);
+    check('live: a request line split across reads', status(got), 'HTTP/1.1 200 Connection established');
+    check('live: split, still one connection out', connects, ['93.184.216.34:443']);
+
+    // Bytes sent with the request, before the answer, reach the upstream.
+    reset();
+    got = await talk(port, ['CONNECT good.example:443 HTTP/1.1\r\n\r\nEARLY-BYTES'], /echo:EARLY-BYTES/);
+    check('live: pipelined bytes reach the upstream', /echo:EARLY-BYTES/.test(got), true);
+    check('live: pipelined bytes arrive whole and once', upstreamSeen.join(''), 'EARLY-BYTES');
+
+    // And bytes that arrive while the proxy is still resolving and
+    // connecting are not lost either.
+    reset();
+    got = await talk(port, ['CONNECT slow.example:443 HTTP/1.1\r\n\r\n', 'LATE-', 'BYTES'], /echo:.*BYTES/);
+    check('live: bytes sent while the name is being looked up are kept, in order', upstreamSeen.join(''), 'LATE-BYTES');
+
+    // The headers are ignored and never come back.
+    reset();
+    got = await talk(port, ['CONNECT good.example:443 HTTP/1.1\r\nX-Secret: SENTINEL-HEADER\r\nHost: 127.0.0.1\r\n\r\n'], /UPSTREAM-HELLO/);
+    check('live: a Host header naming loopback changes nothing', status(got), 'HTTP/1.1 200 Connection established');
+    check('live: request headers are not echoed', /SENTINEL-HEADER/.test(got), false);
+    check('live: request headers are not sent upstream', /SENTINEL-HEADER/.test(upstreamSeen.join('')), false);
+
+    // An oversized header block closes the connection, and nothing is
+    // looked up or connected to.
+    reset();
+    got = await talk(port, ['CONNECT good.example:443 HTTP/1.1\r\nX: ' + 'a'.repeat(9000)]);
+    check('live: an oversized header block is refused', status(got), 'HTTP/1.1 431 Request Header Fields Too Large');
+    check('live: oversized, nothing looked up', lookups, []);
+    check('live: oversized, nothing connected', connects, []);
+
+    // Plain http (D12): refused with a reason, without the request.
+    reset();
+    got = await talk(port, ['GET http://sentinel-host.example/SENTINEL-PATH HTTP/1.1\r\nHost: sentinel-host.example\r\n\r\n']);
+    check('live: plain http is refused', status(got), 'HTTP/1.1 405 Method Not Allowed');
+    check('live: the refusal says to use https', /https/.test(got), true);
+    check('live: the refusal does not echo the request', /SENTINEL|sentinel/.test(got), false);
+    check('live: plain http, nothing looked up', lookups, []);
+    check('live: plain http is logged', logs.some((l) => /REFUSED/.test(l) && /not CONNECT/.test(l)), true);
+
+    // Refusals. None of them makes a connection.
+    const refusedCase = async (name, target, rule, wantLookup) => {
+        reset();
+        const g = await talk(port, ['CONNECT ' + target + ' HTTP/1.1\r\n\r\n']);
+        check('live: ' + name + ' is refused', status(g), 'HTTP/1.1 403 Forbidden');
+        check('live: ' + name + ', no connection made', connects, []);
+        check('live: ' + name + ', looked up or not', lookups.length, wantLookup ? 1 : 0);
+        check('live: ' + name + ', the log names the rule', logs.some((l) => l.indexOf('REFUSED') !== -1 && l.indexOf(rule) !== -1), true);
+        return g;
+    };
+    await refusedCase('literal loopback', '127.0.0.1:22', 'loopback', false);
+    await refusedCase('literal loopback, IPv6', '[::1]:22', 'loopback', false);
+    await refusedCase('decimal loopback', '2130706433:22', 'loopback', false);
+    await refusedCase('octal loopback', '0177.0.0.1:22', 'loopback', false);
+    await refusedCase('hex loopback', '0x7f.1:22', 'loopback', false);
+    await refusedCase('literal 0.0.0.0', '0.0.0.0:22', 'unspecified', false);
+    await refusedCase('the metadata service', '169.254.169.254:80', 'link-local', false);
+    await refusedCase('a name that resolves to loopback', 'rebind.example:443', 'loopback', true);
+    await refusedCase('a name with one public and one loopback address', 'mixed.example:443', 'loopback', true);
+    await refusedCase('a name that resolves to the metadata service', 'metadata.example:80', 'link-local', true);
+    got = await refusedCase('this machine, by address', '10.20.30.40:5432', 'own-address', false);
+    check('live: the refusal names the setting', /--sandbox-host-services/.test(got), true);
+    await refusedCase('this machine, by name', 'thishost.example:5432', 'own-address', true);
+    check('live: the log says how to allow it', logs.some((l) => /--sandbox-host-services/.test(l)), true);
+
+    // Bad requests.
+    for (const [name, target] of [['port 0', 'good.example:0'], ['port 65536', 'good.example:65536'], ['a name ending in a number', 'x.123:80']]) {
+        reset();
+        got = await talk(port, ['CONNECT ' + target + ' HTTP/1.1\r\n\r\n']);
+        check('live: ' + name + ' is a bad request', status(got), 'HTTP/1.1 400 Bad Request');
+        check('live: ' + name + ', nothing looked up', lookups, []);
+    }
+
+    // A name that does not resolve, and an upstream that does not answer.
+    reset();
+    got = await talk(port, ['CONNECT nowhere.example:443 HTTP/1.1\r\n\r\n']);
+    check('live: an unknown name', status(got), 'HTTP/1.1 502 Bad Gateway');
+    reset();
+    got = await talk(port, ['CONNECT dead.example:443 HTTP/1.1\r\n\r\n']);
+    check('live: an upstream that refuses', status(got), 'HTTP/1.1 502 Bad Gateway');
+    reset();
+    got = await talk(port, ['CONNECT two.example:443 HTTP/1.1\r\n\r\n'], /UPSTREAM-HELLO/);
+    check('live: the second address is tried when the first fails', status(got), 'HTTP/1.1 200 Connection established');
+    check('live: both were addresses the proxy had checked', connects, ['203.0.113.9:443', '93.184.216.34:443']);
+
+    // With the setting, the machine's own addresses are reachable, and
+    // loopback is still not.
+    const open = await listen(make(true), { port: 0, host: '127.0.0.1' });
+    const openPort = open.address().port;
+    reset();
+    got = await talk(openPort, ['CONNECT 10.20.30.40:5432 HTTP/1.1\r\n\r\n'], /UPSTREAM-HELLO/);
+    check('live: with host services, this machine by address', status(got), 'HTTP/1.1 200 Connection established');
+    reset();
+    got = await talk(openPort, ['CONNECT thishost.example:5432 HTTP/1.1\r\n\r\n'], /UPSTREAM-HELLO/);
+    check('live: with host services, this machine by name', status(got), 'HTTP/1.1 200 Connection established');
+    reset();
+    got = await talk(openPort, ['CONNECT 127.0.0.1:5432 HTTP/1.1\r\n\r\n']);
+    check('live: with host services, loopback is still refused', status(got), 'HTTP/1.1 403 Forbidden');
+    reset();
+    got = await talk(openPort, ['CONNECT rebind.example:5432 HTTP/1.1\r\n\r\n']);
+    check('live: with host services, a name for loopback is still refused', status(got), 'HTTP/1.1 403 Forbidden');
+
+    // An interface list that cannot be read is not "no addresses": nothing
+    // can be told apart from this machine, so nothing is let through.
+    const blind = await listen(proxy.createProxy({
+        allowHost: false, log: (...a) => logs.push(a.join(' ')),
+        interfaces: () => { throw new Error('uv_interface_addresses'); },
+        lookup: (host, cb) => cb(null, [{ address: '93.184.216.34', family: 4 }]),
+        connect: (p, address) => { connects.push(address + ':' + p); return net.connect(upstreamPort, '127.0.0.1'); },
+    }), { port: 0, host: '127.0.0.1' });
+    reset();
+    got = await talk(blind.address().port, ['CONNECT good.example:443 HTTP/1.1\r\n\r\n']);
+    check('live: with no interface list, a public address is refused too', status(got), 'HTTP/1.1 403 Forbidden');
+    check('live: with no interface list, no connection made', connects, []);
+
+    server.close(); open.close(); blind.close(); upstream.close();
+}
+
+// ---------------------------------------------------------------------------
+// The socket, the ready marker and the lifeline: the program itself
+// ---------------------------------------------------------------------------
+
+async function socketGroup() {
+    const { spawn, execFileSync } = require('child_process');
+    // A unix socket's path is limited to about a hundred bytes, and a test
+    // directory under macOS's TMPDIR is longer than that.
+    const dir = fs.mkdtempSync(path.join(fs.existsSync('/tmp') ? '/tmp' : os.tmpdir(), 'sbxp.'));
+    const script = path.join(__dirname, '..', '..', 'src', 'assets', 'egress-proxy.js');
+    const sock = path.join(dir, 'e.sock');
+    const life = path.join(dir, 'life');
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const until = async (f) => { for (let i = 0; i < 100 && !f(); i++) await wait(50); return f(); };
+    try {
+        execFileSync('mkfifo', [life]);
+        // Held open for reading and writing, as the launcher holds it.
+        const holder = fs.openSync(life, fs.constants.O_RDWR);
+        let err = '';
+        const child = spawn(process.execPath, [script, '--socket', sock, '--lifeline', life], { stdio: ['ignore', 'ignore', 'pipe'] });
+        child.stderr.on('data', (d) => { err += d; });
+        let exit = null;
+        child.on('exit', (code, signal) => { exit = signal || code; });
+
+        check('socket: the ready marker appears', await until(() => fs.existsSync(path.join(dir, 'ready'))), true);
+        check('socket: it is a socket', fs.existsSync(sock) && fs.statSync(sock).isSocket(), true);
+        check('socket: only its owner may connect', fs.statSync(sock).mode & 0o777, 0o600);
+        const answer = await new Promise((resolve) => {
+            const c = net.connect(sock);
+            let got = '';
+            c.on('connect', () => c.write('GET / HTTP/1.1\r\n\r\n'));
+            c.on('data', (d) => { got += d; });
+            c.on('close', () => resolve(got.split('\r\n')[0]));
+            c.on('error', (e) => resolve('ERR ' + e.code));
+        });
+        check('socket: it answers there', answer, 'HTTP/1.1 405 Method Not Allowed');
+        check('socket: it is still running while the lifeline is held', exit, null);
+
+        fs.closeSync(holder);
+        check('socket: it exits when the lifeline closes', await until(() => exit !== null), true);
+        check('socket: with status 0', exit, 0);
+        check('socket: and says why', /lifeline/.test(err), true);
+
+        // An option it does not know stops it before it listens.
+        const bad = spawn(process.execPath, [script, '--socket', path.join(dir, 'b.sock'), '--no-such-option'], { stdio: ['ignore', 'ignore', 'pipe'] });
+        let badErr = '';
+        bad.stderr.on('data', (d) => { badErr += d; });
+        const badExit = await new Promise((resolve) => bad.on('exit', resolve));
+        check('socket: an unknown option is exit 64', badExit, 64);
+        check('socket: and names the option', /--no-such-option/.test(badErr), true);
+        check('socket: and nothing listens', fs.existsSync(path.join(dir, 'b.sock')), false);
+
+        // The relay: TCP on loopback to the socket.
+        fs.rmSync(path.join(dir, 'ready'), { force: true });
+        const holder2 = fs.openSync(life, fs.constants.O_RDWR);
+        const child2 = spawn(process.execPath, [script, '--socket', sock, '--lifeline', life], { stdio: 'ignore' });
+        await until(() => fs.existsSync(path.join(dir, 'ready')));
+        const relayScript = path.join(__dirname, '..', '..', 'src', 'assets', 'egress-relay.js');
+        const free = await listen(net.createServer(), { port: 0, host: '127.0.0.1' });
+        const relayPort = free.address().port;
+        await new Promise((r) => free.close(r));
+        const relay = spawn(process.execPath, [relayScript, sock, String(relayPort)], { stdio: 'ignore' });
+        const viaRelay = async () => new Promise((resolve) => {
+            const c = net.connect(relayPort, '127.0.0.1');
+            let got = '';
+            c.on('connect', () => c.write('GET / HTTP/1.1\r\n\r\n'));
+            c.on('data', (d) => { got += d; });
+            c.on('close', () => resolve(got.split('\r\n')[0]));
+            c.on('error', () => resolve(''));
+        });
+        let relayed = '';
+        await until(() => { viaRelay().then((a) => { relayed = relayed || a; }); return relayed !== ''; });
+        check('socket: the relay carries a connection to the proxy', relayed, 'HTTP/1.1 405 Method Not Allowed');
+        relay.kill(); fs.closeSync(holder2);
+        await new Promise((r) => child2.on('exit', r));
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+(async () => {
+    const group = process.argv[2];
+    if (group === 'parser') parserGroup();
+    else if (group === 'policy') policyGroup();
+    else if (group === 'live') await liveGroup();
+    else if (group === 'socket') await socketGroup();
+    else { console.log('usage: egress-proxy-table.js parser|policy|live|socket'); process.exit(64); }
+    console.log(ran + ' checks, ' + failed + ' failed');
+    process.exit(failed ? 1 : 0);
+})().catch((e) => { console.log('FAIL the table itself threw: ' + (e && e.stack || e)); process.exit(1); });

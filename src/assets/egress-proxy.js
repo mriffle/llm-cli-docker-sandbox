@@ -1,0 +1,504 @@
+// egress-proxy.js: the one way out of a session under the Apptainer runtime.
+//
+// A session there has no network of its own (--net --network=none). This
+// runs outside it, on the host's network, and listens on a unix socket that
+// the session reaches through the relay beside this file. It speaks HTTP
+// CONNECT and nothing else: a client asks for host:port, and gets a tunnel
+// or a refusal.
+//
+//   node egress-proxy.js --socket PATH [--lifeline FIFO] [--host-services]
+//
+// It is a trust boundary. The agent in the session writes every byte this
+// parses, and what it must not be talked into is the thing the session was
+// denied: this machine's own loopback and its own services. So:
+//   - a destination is judged by address, never by name: the name is
+//     resolved here, every address it resolves to is checked, and the
+//     connection is made to an address that was checked
+//   - the request line is the only part of a request that is read, and
+//     nothing from a request is ever sent back
+//   - an option it does not know stops it. The launcher that starts it is
+//     installed separately and may be newer than the image this is in, and
+//     a setting it asked for must not be quietly ignored
+//
+// It writes a file named `ready` beside the socket once it is listening, and
+// exits when the lifeline, a fifo the launcher holds open, reaches its end:
+// a proxy must not outlive the session it serves.
+//
+// No dependencies beyond node itself. Kept to what node 18 has, because the
+// tests run it with whatever node the machine running them has.
+'use strict';
+
+const net = require('net');
+const dns = require('dns');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const MAX_HEAD = 8192;            // a request's header block, in bytes
+const HEAD_TIMEOUT_MS = 30000;    // how long a client has to send one
+const CONNECT_TIMEOUT_MS = 20000; // per address tried
+const DRAIN_MS = 2000;            // how long a refused client is still read
+
+// ---------------------------------------------------------------------------
+// Addresses. One form inside: { family: 4 | 6, bytes: [...] }. An IPv4
+// address written as IPv6 (::ffff:a.b.c.d) is the IPv4 address.
+// ---------------------------------------------------------------------------
+
+function parseIPv4Strict(s) {
+    if (typeof s !== 'string') return null;
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+    if (!m) return null;
+    const bytes = [];
+    for (let i = 1; i <= 4; i++) {
+        if (m[i].length > 1 && m[i][0] === '0') return null;
+        const n = Number(m[i]);
+        if (n > 255) return null;
+        bytes.push(n);
+    }
+    return { family: 4, bytes };
+}
+
+// The forms inet_aton takes, which is what a resolver does with a "name"
+// made of numbers: one to four parts, each decimal, octal (leading 0) or hex
+// (leading 0x), the last one filling whatever bytes are left. 2130706433,
+// 0x7f.1 and 0177.0.0.1 are all 127.0.0.1.
+function parseIPv4Loose(s) {
+    if (typeof s !== 'string' || s.length === 0 || s.length > 64) return null;
+    const parts = s.split('.');
+    if (parts.length > 4) return null;
+    const nums = [];
+    for (const p of parts) {
+        let n;
+        if (/^0[xX][0-9a-fA-F]{1,8}$/.test(p)) n = parseInt(p.slice(2), 16);
+        else if (/^0[0-7]{0,11}$/.test(p)) n = parseInt(p, 8);
+        else if (/^[1-9][0-9]{0,9}$/.test(p)) n = parseInt(p, 10);
+        else return null;
+        nums.push(n);
+    }
+    const last = nums.pop();
+    for (const n of nums) if (n > 255) return null;
+    if (last >= Math.pow(256, 4 - nums.length)) return null;
+    const bytes = nums.slice();
+    for (let i = 3 - nums.length; i >= 0; i--) bytes.push(Math.floor(last / Math.pow(256, i)) % 256);
+    return { family: 4, bytes };
+}
+
+function parseIPv6(s) {
+    if (typeof s !== 'string' || s.length < 2 || s.length > 45) return null;
+    if (!/^[0-9A-Fa-f:.]+$/.test(s)) return null;
+    let text = s;
+    if (text.indexOf('.') !== -1) {
+        // A dotted IPv4 address may stand for the last two groups.
+        const i = text.lastIndexOf(':');
+        if (i === -1) return null;
+        const v4 = parseIPv4Strict(text.slice(i + 1));
+        if (!v4) return null;
+        text = text.slice(0, i + 1) +
+            ((v4.bytes[0] << 8) | v4.bytes[1]).toString(16) + ':' +
+            ((v4.bytes[2] << 8) | v4.bytes[3]).toString(16);
+    }
+    let groups;
+    const halves = text.split('::');
+    if (halves.length > 2) return null;
+    if (halves.length === 2) {
+        const left = halves[0] === '' ? [] : halves[0].split(':');
+        const right = halves[1] === '' ? [] : halves[1].split(':');
+        if (left.length + right.length > 7) return null;
+        groups = left.slice();
+        for (let i = left.length + right.length; i < 8; i++) groups.push('0');
+        groups = groups.concat(right);
+    } else {
+        groups = text.split(':');
+        if (groups.length !== 8) return null;
+    }
+    const bytes = [];
+    for (const g of groups) {
+        if (!/^[0-9A-Fa-f]{1,4}$/.test(g)) return null;
+        const n = parseInt(g, 16);
+        bytes.push(n >> 8, n & 255);
+    }
+    let mapped = bytes[10] === 255 && bytes[11] === 255;
+    for (let i = 0; i < 10 && mapped; i++) if (bytes[i] !== 0) mapped = false;
+    if (mapped) return { family: 4, bytes: bytes.slice(12) };
+    return { family: 6, bytes };
+}
+
+// An address as a resolver or the interface list gives it. A zone
+// (fe80::1%eth0) does not parse, which callers treat as a refusal.
+function parseAddress(s) {
+    return parseIPv4Strict(s) || parseIPv6(s);
+}
+
+// One spelling per address, so that two can be compared as strings and what
+// is handed to connect() is what was checked.
+function formatAddress(a) {
+    if (a.family === 4) return a.bytes.join('.');
+    const groups = [];
+    for (let i = 0; i < 16; i += 2) groups.push(((a.bytes[i] << 8) | a.bytes[i + 1]).toString(16));
+    return groups.join(':');
+}
+
+// ---------------------------------------------------------------------------
+// The destination policy. Docker's bridge, in effect: anything but this
+// machine. Private ranges are allowed (a cluster's git server and package
+// mirror live there). Refused, always: loopback, the "this host" addresses
+// that reach it, link-local (where cloud metadata services are), multicast.
+// Refused unless the session was started with --sandbox-host-services: any
+// address that belongs to one of this machine's own interfaces.
+// ---------------------------------------------------------------------------
+
+function refusalV4(b) {
+    if (b[0] === 0) return 'unspecified';
+    if (b[0] === 127) return 'loopback';
+    if (b[0] === 169 && b[1] === 254) return 'link-local';
+    if (b[0] >= 224 && b[0] <= 239) return 'multicast';
+    if (b[0] >= 240) return 'reserved';
+    return null;
+}
+
+// null when the address may be connected to, otherwise the rule that
+// refuses it. `own` is ownAddresses() of the machine's interface list.
+function refusal(a, own, allowHost) {
+    let fixed = null;
+    if (a.family === 4) {
+        fixed = refusalV4(a.bytes);
+    } else {
+        const b = a.bytes;
+        let zeros = 0;
+        while (zeros < 16 && b[zeros] === 0) zeros++;
+        if (zeros === 16) return 'unspecified';
+        if (zeros === 15 && b[15] === 1) return 'loopback';
+        if (b[0] === 0xfe && (b[1] & 0xc0) === 0x80) return 'link-local';
+        if (b[0] === 0xff) return 'multicast';
+        // An IPv4 address carried in an IPv6 one, the deprecated ::a.b.c.d
+        // and NAT64's 64:ff9b::/96, is judged as the IPv4 address as well.
+        const nat64 = b[0] === 0 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b &&
+            b.slice(4, 12).every((x) => x === 0);
+        if (zeros >= 12 || nat64) fixed = refusalV4(b.slice(12));
+    }
+    if (fixed) return fixed;
+    if (!allowHost && own.has(formatAddress(a))) return 'own-address';
+    return null;
+}
+
+// The set of this machine's own addresses, from os.networkInterfaces().
+function ownAddresses(interfaces) {
+    const own = new Set();
+    for (const name of Object.keys(interfaces || {})) {
+        for (const entry of interfaces[name] || []) {
+            const a = parseAddress(String(entry && entry.address).split('%')[0]);
+            if (a) own.add(formatAddress(a));
+        }
+    }
+    return own;
+}
+
+// Judge everything a name resolved to. One refused address refuses the name:
+// a name that answers with a public address and a loopback one is an attack,
+// not a choice of routes.
+function decide(addresses, own, allowHost) {
+    if (!addresses || addresses.length === 0) return { ok: false, rule: 'unresolved', address: '' };
+    const checked = [];
+    for (const text of addresses) {
+        const a = parseAddress(text);
+        if (!a) return { ok: false, rule: 'unparsed', address: '' };
+        const rule = refusal(a, own, allowHost);
+        if (rule) return { ok: false, rule, address: formatAddress(a) };
+        checked.push(formatAddress(a));
+    }
+    return { ok: true, addresses: checked };
+}
+
+// ---------------------------------------------------------------------------
+// The parser
+// ---------------------------------------------------------------------------
+
+// The header block ends at the first empty line, and has to do so within
+// MAX_HEAD bytes. Returns the request line and whatever followed the block,
+// which belongs to the tunnel.
+function splitHead(buf) {
+    const end = buf.indexOf('\r\n\r\n');
+    if (end === -1 || end + 4 > MAX_HEAD) {
+        return { state: buf.length > MAX_HEAD || end !== -1 ? 'toolarge' : 'more' };
+    }
+    const head = buf.toString('latin1', 0, end);
+    const eol = head.indexOf('\r\n');
+    return { state: 'done', line: eol === -1 ? head : head.slice(0, eol), rest: buf.slice(end + 4) };
+}
+
+const LABEL = /^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$/;
+
+// "CONNECT host:port HTTP/1.x", exactly. The host is a name, an IPv4 address
+// in any numeric form, or an IPv6 address in brackets. Anything else that is
+// a well-formed HTTP/1 request is 405 (plain http is not carried); anything
+// that is not is 400.
+function parseRequestLine(line) {
+    const bad = { ok: false, status: 400 };
+    const m = /^([A-Z]+) (\S+) HTTP\/1\.[01]$/.exec(line);
+    if (!m) return bad;
+    if (m[1] !== 'CONNECT') return { ok: false, status: 405 };
+    const target = m[2];
+    if (!/^[\x21-\x7e]+$/.test(target) || target.length > 300) return bad;
+
+    let hostText, portText;
+    if (target[0] === '[') {
+        const b = /^\[([0-9A-Fa-f:.]+)\]:(\d+)$/.exec(target);
+        if (!b) return bad;
+        hostText = b[1]; portText = b[2];
+    } else {
+        const i = target.lastIndexOf(':');
+        if (i <= 0) return bad;
+        hostText = target.slice(0, i); portText = target.slice(i + 1);
+    }
+    if (!/^[1-9][0-9]{0,4}$/.test(portText)) return bad;
+    const port = Number(portText);
+    if (port > 65535) return bad;
+
+    if (target[0] === '[') {
+        const a = parseIPv6(hostText);
+        if (!a) return bad;
+        return { ok: true, kind: a.family === 4 ? 'v4' : 'v6', host: formatAddress(a), port };
+    }
+
+    const host = hostText.toLowerCase();
+    const bare = host.endsWith('.') ? host.slice(0, -1) : host;
+    if (bare.length === 0 || bare.length > 253) return bad;
+    const labels = bare.split('.');
+    const last = labels[labels.length - 1];
+    // A host whose last label is a number is an address, or it is nothing.
+    // Left to a resolver, "2130706433" and "0x7f.1" are both 127.0.0.1.
+    if (/^[0-9]+$/.test(last) || /^0x[0-9a-f]*$/.test(last)) {
+        const a = parseIPv4Loose(bare);
+        if (!a) return bad;
+        return { ok: true, kind: 'v4', host: formatAddress(a), port };
+    }
+    for (const label of labels) if (!LABEL.test(label)) return bad;
+    return { ok: true, kind: 'name', host, port };
+}
+
+function parseArgs(argv) {
+    const out = { socket: null, lifeline: null, hostServices: false };
+    const seen = {};
+    for (let i = 0; i < argv.length; i++) {
+        const a = argv[i];
+        if (seen[a]) return { error: 'option given twice: ' + a };
+        seen[a] = true;
+        if (a === '--host-services') { out.hostServices = true; continue; }
+        if (a === '--socket' || a === '--lifeline') {
+            const v = argv[++i];
+            if (typeof v !== 'string' || v === '' || v.slice(0, 2) === '--') return { error: a + ' needs a path' };
+            out[a.slice(2)] = v;
+            continue;
+        }
+        return { error: 'unknown option: ' + a };
+    }
+    if (!out.socket) return { error: '--socket is required' };
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// The server
+// ---------------------------------------------------------------------------
+
+const REASONS = {
+    'loopback': "That is this machine's own loopback address, which a sandbox session does not reach.",
+    'unspecified': 'That address means "this machine", which a sandbox session does not reach.',
+    'link-local': 'That is a link-local address (where cloud metadata services live), which a sandbox session does not reach.',
+    'multicast': 'That is a multicast address, which a sandbox session does not reach.',
+    'reserved': 'That is a reserved address, which a sandbox session does not reach.',
+    'own-address': 'That address belongs to the machine this session runs on. A sandbox session does not reach ' +
+        'services on its own machine unless it is started with --sandbox-host-services (or SANDBOX_HOST_SERVICES=1).',
+    'interfaces-unreadable': "This machine's own addresses could not be listed, so no destination can be told apart from " +
+        'them. Starting the session with --sandbox-host-services (or SANDBOX_HOST_SERVICES=1) allows them.',
+};
+const PLAIN_HTTP = 'This sandbox session reaches the network through a proxy that carries https only. ' +
+    'Plain http:// is not available here; use an https:// address.';
+
+// Built from constants only: nothing a client sent goes into a response.
+function response(status, reason, body, extra) {
+    const text = body + '\n';
+    return 'HTTP/1.1 ' + status + ' ' + reason + '\r\n' + (extra || '') +
+        'Content-Type: text/plain; charset=utf-8\r\nContent-Length: ' + Buffer.byteLength(text) +
+        '\r\nConnection: close\r\n\r\n' + text;
+}
+
+// opts: allowHost, and for the tests lookup(host, cb), connect(port, address),
+// interfaces() and log(...).
+function createProxy(opts) {
+    const allowHost = !!opts.allowHost;
+    const log = opts.log || (() => {});
+    const interfaces = opts.interfaces || os.networkInterfaces;
+    const lookup = opts.lookup || ((host, cb) => dns.lookup(host, { all: true, verbatim: true }, cb));
+    const connect = opts.connect || ((port, host) => net.connect({ port, host, allowHalfOpen: true }));
+
+    // Read at every request, not once: interfaces come and go in a session's
+    // life (a VPN, a docker bridge). null when the list cannot be had, which
+    // refuses everything unless the setting makes the list unnecessary.
+    function own() {
+        if (allowHost) return new Set();
+        try { return ownAddresses(interfaces()); } catch (e) { return null; }
+    }
+
+    return net.createServer({ allowHalfOpen: true }, (client) => {
+        let buf = Buffer.alloc(0);
+        let upstream = null;
+        let gone = false;
+        const headTimer = setTimeout(() => client.destroy(), HEAD_TIMEOUT_MS);
+        client.on('error', () => {});
+        client.on('close', () => { gone = true; clearTimeout(headTimer); if (upstream) upstream.destroy(); });
+
+        // Answer and hang up. What the client is still sending is read and
+        // dropped for a moment first: closing with bytes unread resets the
+        // connection, and the answer can be lost with it.
+        function refuse(text) {
+            if (gone) return;
+            client.removeAllListeners('data');
+            client.on('data', () => {});
+            client.resume();
+            client.end(text);
+            setTimeout(() => client.destroy(), DRAIN_MS).unref();
+        }
+
+        function onData(chunk) {
+            buf = Buffer.concat([buf, chunk]);
+            const head = splitHead(buf);
+            if (head.state === 'more') return;
+            clearTimeout(headTimer);
+            client.removeListener('data', onData);
+            // Whatever comes next belongs to the tunnel. It waits in the
+            // socket until there is an upstream to give it to.
+            client.pause();
+            buf = null;
+            if (head.state === 'toolarge') {
+                log('REFUSED', 'a header block over', MAX_HEAD, 'bytes');
+                return refuse(response(431, 'Request Header Fields Too Large', 'The request headers are too large.'));
+            }
+            const req = parseRequestLine(head.line);
+            if (!req.ok && req.status === 405) {
+                log('REFUSED', 'not CONNECT (plain http is not carried)');
+                return refuse(response(405, 'Method Not Allowed', PLAIN_HTTP, 'Allow: CONNECT\r\n'));
+            }
+            if (!req.ok) {
+                log('REFUSED', 'a request that is not "CONNECT host:port HTTP/1.x"');
+                return refuse(response(400, 'Bad Request', 'Expected "CONNECT host:port HTTP/1.1".'));
+            }
+            const target = (req.kind === 'v6' ? '[' + req.host + ']' : req.host) + ':' + req.port;
+            if (req.kind === 'name') {
+                lookup(req.host, (err, found) => {
+                    if (gone) return;
+                    if (err) {
+                        log('DNSFAIL', target, String(err.code || err.message));
+                        return refuse(response(502, 'Bad Gateway', 'The name could not be resolved.'));
+                    }
+                    judge(target, req.port, (found || []).map((f) => f && f.address), head.rest);
+                });
+            } else {
+                judge(target, req.port, [req.host], head.rest);
+            }
+        }
+
+        function judge(target, port, addresses, rest) {
+            const mine = own();
+            if (mine === null) {
+                log('REFUSED', target, "(this machine's own addresses could not be listed)");
+                return refuse(response(403, 'Forbidden', REASONS['interfaces-unreadable']));
+            }
+            const d = decide(addresses, mine, allowHost);
+            if (!d.ok && (d.rule === 'unresolved' || d.rule === 'unparsed')) {
+                log('DNSFAIL', target, d.rule);
+                return refuse(response(502, 'Bad Gateway', 'The name did not resolve to an address.'));
+            }
+            if (!d.ok) {
+                log('REFUSED', target, d.address, 'rule=' + d.rule +
+                    (d.rule === 'own-address' ? " (this machine's own address; --sandbox-host-services allows it)" : ''));
+                return refuse(response(403, 'Forbidden', REASONS[d.rule]));
+            }
+            dial(target, port, d.addresses, 0, rest);
+        }
+
+        function dial(target, port, addresses, i, rest) {
+            if (gone) return;
+            if (i >= addresses.length) {
+                return refuse(response(502, 'Bad Gateway', 'The destination could not be connected to.'));
+            }
+            const address = addresses[i];
+            const sock = connect(port, address);
+            upstream = sock;
+            let settled = false;
+            const fail = (code) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                sock.destroy();
+                upstream = null;
+                log('UPERR', target, address, code);
+                dial(target, port, addresses, i + 1, rest);
+            };
+            const timer = setTimeout(() => fail('ETIMEDOUT'), CONNECT_TIMEOUT_MS);
+            sock.once('error', (e) => fail(String((e && e.code) || 'error')));
+            sock.once('connect', () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (gone) return sock.destroy();
+                log('CONNECT', target, '->', address);
+                sock.on('error', () => client.destroy());
+                sock.on('close', () => { if (!client.writableEnded) client.destroy(); });
+                client.removeAllListeners('error');
+                client.on('error', () => sock.destroy());
+                client.write('HTTP/1.1 200 Connection established\r\n\r\n');
+                if (rest && rest.length) sock.write(rest);
+                client.pipe(sock);
+                sock.pipe(client);
+            });
+        }
+
+        client.on('data', onData);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// The program
+// ---------------------------------------------------------------------------
+
+function main() {
+    const log = (...a) => console.error(new Date().toISOString().slice(11, 23), ...a);
+    const args = parseArgs(process.argv.slice(2));
+    if (args.error) {
+        console.error('egress-proxy: ' + args.error);
+        console.error('usage: egress-proxy.js --socket PATH [--lifeline FIFO] [--host-services]');
+        process.exit(64);
+    }
+    // Anything unforeseen ends the proxy, and with it the session's way out.
+    process.on('uncaughtException', (e) => { log('FATAL', (e && e.stack) || e); process.exit(70); });
+
+    // A socket left by an earlier run would make listen() fail. Remove only
+    // that: never some other kind of file that happens to be at the path.
+    try {
+        if (fs.lstatSync(args.socket).isSocket()) fs.unlinkSync(args.socket);
+    } catch (e) { /* nothing there */ }
+
+    const server = createProxy({ allowHost: args.hostServices, log });
+    server.on('error', (e) => { log('FATAL', 'cannot listen on', args.socket, String(e.code || e.message)); process.exit(1); });
+    // The socket is its owner's alone from the moment it exists.
+    process.umask(0o177);
+    server.listen(args.socket, () => {
+        fs.chmodSync(args.socket, 0o600);
+        fs.writeFileSync(path.join(path.dirname(args.socket), 'ready'), '');
+        log('listening on', args.socket, args.hostServices ? "(this machine's own addresses allowed)" : '');
+    });
+
+    if (args.lifeline) {
+        fs.createReadStream(args.lifeline)
+            .on('data', () => {})
+            .on('end', () => { log('lifeline closed, exiting'); process.exit(0); })
+            .on('error', (e) => { log('FATAL', 'lifeline', String(e.code || e.message)); process.exit(1); });
+    }
+}
+
+module.exports = {
+    MAX_HEAD, parseIPv4Strict, parseIPv4Loose, parseIPv6, parseAddress, formatAddress,
+    refusal, ownAddresses, decide, splitHead, parseRequestLine, parseArgs, createProxy,
+};
+
+if (require.main === module) main();
