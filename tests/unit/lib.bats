@@ -279,3 +279,174 @@ SH
     USER=realuser
     [ "$(sandbox_user)" = realuser ]
 }
+
+# --- the Apptainer runtime -------------------------------------------------
+
+# A stand-in `apptainer` that prints one line and exits as told, ahead of the
+# fake on PATH.
+apptainer_says() {
+    mkdir -p "$TESTDIR/bin"
+    printf '#!/bin/sh\nprintf "%%s\\n" "%s"\nexit %s\n' "$1" "${2:-0}" > "$TESTDIR/bin/apptainer"
+    chmod +x "$TESTDIR/bin/apptainer"
+    PATH="$TESTDIR/bin:$PATH"
+}
+
+@test "no runtime named is Docker, and only Docker" {
+    unset RUNTIME
+    wants_docker; ! wants_apptainer
+    RUNTIME=docker;    wants_docker;   ! wants_apptainer
+    RUNTIME=apptainer; ! wants_docker; wants_apptainer
+    RUNTIME=all;       wants_docker;   wants_apptainer
+}
+
+@test "apptainer_version reads the number however the package writes it" {
+    apptainer_says 'apptainer version 1.4.5'
+    [ "$(apptainer_version)" = 1.4.5 ]
+    apptainer_says 'apptainer version 1.6.1-1.el9'
+    [ "$(apptainer_version)" = 1.6.1 ]
+    apptainer_says 'apptainer version 1.3.0-rc.2'
+    [ "$(apptainer_version)" = 1.3.0 ]
+    apptainer_says '1.2.5'
+    [ "$(apptainer_version)" = 1.2.5 ]
+}
+
+@test "apptainer_version fails for a command that does not run, or says nothing with a number in it" {
+    # The fake on PATH is a file, and is not an Apptainer: having the name
+    # on PATH proves nothing.
+    command -v apptainer >/dev/null
+    ! apptainer_version
+    apptainer_says 'apptainer version 1.4.5' 1
+    ! apptainer_version
+    apptainer_says 'command not found'
+    ! apptainer_version
+}
+
+@test "the oldest usable Apptainer is 1.2" {
+    ! version_gt "$APPTAINER_MIN" 1.2
+    ! version_gt "$APPTAINER_MIN" 1.2.0
+    ! version_gt "$APPTAINER_MIN" 1.10.0
+    version_gt "$APPTAINER_MIN" 1.1.9
+    version_gt "$APPTAINER_MIN" 1.0.3
+}
+
+@test "apptainer_arch knows the two architectures a profile exists for" {
+    [ "$(SANDBOX_FAKE_UNAME_M=x86_64 apptainer_arch)" = amd64 ]
+    [ "$(SANDBOX_FAKE_UNAME_M=aarch64 apptainer_arch)" = arm64 ]
+    [ "$(SANDBOX_FAKE_UNAME_M=arm64 apptainer_arch)" = arm64 ]
+    [ -z "$(SANDBOX_FAKE_UNAME_M=riscv64 apptainer_arch)" ]
+    [ -z "$(SANDBOX_FAKE_UNAME_M=i686 apptainer_arch)" ]
+}
+
+@test "a manifest with no runtimes line is a Docker install; no manifest is no install" {
+    [ -z "$(manifest_runtimes)" ]
+    ! manifest_has_runtime docker
+    mkdir -p "$(manifest_dir)"
+    printf 'schema=1\nagent=claude\n' > "$(manifest_path)"
+    [ "$(manifest_runtimes)" = docker ]
+    manifest_has_runtime docker
+    ! manifest_has_runtime apptainer
+    printf 'schema=1\nruntimes=docker apptainer\n' > "$(manifest_path)"
+    manifest_has_runtime docker
+    manifest_has_runtime apptainer
+    printf 'schema=1\nruntimes=apptainer\n' > "$(manifest_path)"
+    ! manifest_has_runtime docker
+}
+
+@test "the definition file is the shipped one, with one line different when Apptainer goes in" {
+    ASSET_DEF=$(cat "$REPO_ROOT/install/claude.def")
+    SIF_NESTED=''
+    [ "$(def_content)" = "$ASSET_DEF" ]
+    SIF_NESTED=1
+    def_content > "$TESTDIR/nested.def"; printf '\n' >> "$TESTDIR/nested.def"
+    [ "$(diff "$REPO_ROOT/install/claude.def" "$TESTDIR/nested.def" | grep -c '^[<>]')" -eq 2 ]
+    grep -q -x '    export WITH_APPTAINER="1"' "$TESTDIR/nested.def"
+    [ "$(def_base_image)" = 'node:24-slim' ]
+    # A definition with no such line is a broken installer, said as one, and
+    # never an image quietly built without what was asked for.
+    ASSET_DEF='Bootstrap: docker'
+    run def_content
+    assert_failure
+    assert_output_contains 'no WITH_APPTAINER line'
+}
+
+@test "others_can_write reads the group's and everyone's write bits, and nothing else" {
+    : > "$TESTDIR/f"
+    local mode
+    for mode in 600 644 755 700 444 4755; do
+        chmod "$mode" "$TESTDIR/f"
+        ! others_can_write "$TESTDIR/f" || fail_with "mode $mode was called writable by others"
+    done
+    for mode in 664 646 666 777 620 602; do
+        chmod "$mode" "$TESTDIR/f"
+        others_can_write "$TESTDIR/f" || fail_with "mode $mode was not called writable by others"
+    done
+}
+
+@test "private_dir makes a directory nobody else can read, and closes one that was opened" {
+    run private_dir "$TESTDIR/state/claude-config"
+    assert_success
+    assert_file_mode 700 "$TESTDIR/state/claude-config"
+    chmod 755 "$TESTDIR/state/claude-config"
+    run private_dir "$TESTDIR/state/claude-config"
+    assert_success
+    assert_output_contains 'was open to other users (mode 755)'
+    assert_file_mode 700 "$TESTDIR/state/claude-config"
+    run private_dir "$TESTDIR/state/claude-config"
+    [ -z "$output" ]
+}
+
+@test "profile_dirs lists this agent's login profiles, by the launcher's naming rule" {
+    local state
+    state=$(apptainer_state_dir)
+    mkdir -p "$state/claude-profile-work" "$state/claude-profile-a_1" "$state/claude-profile-bad-name" \
+        "$state/claude-profile-_x" "$state/claude-profile-Caps" "$state/codex-profile-work" \
+        "$state/claude-config" "$state/claude-profile-$(printf 'x%.0s' 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3)"
+    : > "$state/claude-profile-file"
+    [ "$(profile_dirs | sort | tr '\n' ' ')" = 'claude-profile-a_1 claude-profile-work ' ] \
+        || fail_with "listed: $(profile_dirs | tr '\n' ' ')"
+    AGENT=codex
+    [ "$(profile_dirs)" = 'codex-profile-work' ]
+}
+
+@test "the sidecar beside an image is read as plain key=value, and a missing one is empty" {
+    [ -z "$(sidecar_get def_sha)" ]
+    ! sif_is_current abc
+    mkdir -p "$(apptainer_state_dir)"
+    printf 'def_sha=abc\ninstaller_version=9.9.9\napptainer=1\n' > "$(sif_path).labels"
+    [ "$(sidecar_get def_sha)" = abc ]
+    [ "$(sidecar_get apptainer)" = 1 ]
+    [ -z "$(sidecar_get nothing)" ]
+    # The record alone is not an image.
+    ! sif_is_current abc
+    : > "$(sif_path)"
+    sif_is_current abc
+    ! sif_is_current abd
+}
+
+@test "the manifest carries a runtime's lines over when a run was for the other one" {
+    mkdir -p "$SRC_DIR" "$BIN_DIR"
+    printf 'FROM scratch\n' > "$SRC_DIR/Dockerfile"
+    printf 'Bootstrap: docker\n' > "$SRC_DIR/claude.def"
+    printf '#!/bin/sh\n' > "$BIN_DIR/claude-sandbox"
+    WITH_APPTAINER=1 RUNTIME='' manifest_write
+    [ "$(manifest_get runtimes)" = docker ]
+    [ "$(manifest_get apptainer)" = 1 ]
+    local df_sha
+    df_sha=$(manifest_get dockerfile_sha)
+    # A run for Apptainer: Docker's lines are as they were.
+    printf 'FROM changed\n' > "$SRC_DIR/Dockerfile"
+    WITH_APPTAINER='' SIF_NESTED='' RUNTIME=apptainer manifest_write
+    [ "$(manifest_get runtimes)" = 'docker apptainer' ]
+    [ "$(manifest_get dockerfile_sha)" = "$df_sha" ]
+    [ "$(manifest_get apptainer)" = 1 ]
+    [ "$(manifest_get def)" = "$SRC_DIR/claude.def" ]
+    local def_sha
+    def_sha=$(manifest_get def_sha)
+    # And a plain run afterwards: Apptainer's are.
+    printf 'Bootstrap: changed\n' > "$SRC_DIR/claude.def"
+    WITH_APPTAINER='' RUNTIME='' manifest_write
+    [ "$(manifest_get runtimes)" = 'docker apptainer' ]
+    [ "$(manifest_get def_sha)" = "$def_sha" ]
+    [ "$(manifest_get apptainer)" = '' ]
+    [ "$(manifest_get dockerfile_sha)" != "$df_sha" ]
+}

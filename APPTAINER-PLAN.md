@@ -92,6 +92,34 @@
 >   v1.8.1; a Docker image built on arm64 (Apple silicon); the legacy
 >   (non-BuildKit) builder; and the cluster script on any machine but the
 >   spike's.
+>
+> **M1 is built (2026-12-22, same branch).** The owner said to start it. The
+> Apptainer image and the installer of §7 exist: `--runtime apptainer` builds
+> an image and sets up its state, and nothing can start a session from it
+> yet, because the launcher is M2. No Dockerfile changed. In short:
+> - `tools/gen-def.sh` translates each Dockerfile into `install/<agent>.def`
+>   (§5.2), and `tools/gen-seccomp.sh` writes the four Apptainer profiles,
+>   which match the cluster check's: 50 and 49 rules.
+> - The proxy and relay are written, table test first (§5.7), and are in the
+>   image. **Their contract is fixed as §5.7 now states it.**
+> - The installer takes `--runtime docker|apptainer|all` (§5.3). With no
+>   flag it is, for a Docker user, v1.8.1: the failure messages are compared
+>   whole against the released installer.
+> - A fifth test tier and a CI job, `apptainer`, run all of that against a
+>   real Apptainer (§9). This was listed under M2; the installer's half of it
+>   could not wait, see below.
+> - **What building it changed in this plan** is marked "As built" in §5.2,
+>   §5.3 and §5.7, and the details settled alone are in §2.3. Two things a
+>   real build found that no fake could: the Codex image had no
+>   `/opt/agent-sandbox` to write the proxy into, and the proxy said it was
+>   ready before it held its lifeline (§5.7, §10).
+> - **Waiting on the owner**, none of it blocking M2 (§7 has each in full):
+>   the wording of what a machine like stock Ubuntu 26.04 is told; what
+>   `--uninstall` means when no runtime is named; and the upstream report
+>   (D23), for which **an open issue by someone else already exists**
+>   (apptainer/apptainer#3971), so what is drafted is a comment on it
+>   (Appendix E). Nothing has been posted.
+> - **What was run** is at the end of §7's M1 entry, with what was not.
 
 ---
 
@@ -244,6 +272,85 @@ Settled while building M0 (2026-12-22), on the same footing:
   (`$skip` was expanded before it was assigned), so a second call in one
   test found the first one's tool. Fixed. §9's "accept several tools" is
   still to do, in M1.
+
+Settled while building M1 (2026-12-22), on the same footing. Where one of
+these departs from what a section said, that section now says "As built":
+
+- **`ARG` becomes an `export`, not a plain assignment** (§5.2). Docker gives
+  a `RUN` its build arguments as environment, so a step that starts a
+  program which reads one would have behaved differently under a bare
+  assignment. The line the installer rewrites is therefore
+  `    export WITH_APPTAINER=""`.
+- **The comments directly above a `# @docker-only` marker go with the
+  block.** §5.2 had them stay behind as harmless. In a file a customising
+  user has to edit by hand (D14), a paragraph about Docker volumes above no
+  step is not harmless.
+- **A step's closing parenthesis is on a line of its own**: `( body`, `)`,
+  `[ $? -eq 0 ] || exit 1`. On the body's last line, a trailing comment
+  would swallow it.
+- **The translator refuses what Docker and a shell read differently**, on
+  top of what §5.2 listed: a line continuation inside a quoted string, a
+  comment line or a blank line inside a continued `RUN`, a here-document, a
+  `RUN` flag, a value in `ENV` or `ARG` that needs quoting or names another
+  variable, an `ARG` with no default, a second `FROM`.
+- **The proxy and relay are written into the image from here-documents in
+  `%post`, not copied with `%files`.** The definition is then one file: the
+  installer writes one thing, `def_sha` covers the proxy, and a hand build
+  needs nothing beside it. The generator refuses a line that would open a
+  section, and `{{`, which is Apptainer's template syntax from 1.2.
+- **The two stubs share three fragments** (`src/assets/def-*.in`), pulled in
+  by a fourth stub line, `# @file PATH`. What must not drift between the two
+  images (the proxy, the relay's start) is written once.
+- **`%post` begins with `umask 022`.** An image built by an account whose
+  umask is 077, which is common on a cluster, was otherwise unreadable to
+  the session. Built that way here, for real.
+- **The image has the launcher's mount points**: `/egress`, `/egress-life`,
+  `/home/agent`, and in the Codex image `/opt/agent-sandbox/codex`. A bind
+  onto a path the image lacks depends on more of the host than one onto a
+  path it has.
+- **The proxy takes options, not positional arguments, and stops at one it
+  does not know** (§5.7). That is how "an old image must not meet a launcher
+  that asks in a way it does not understand" is kept: a setting a newer
+  launcher passes is refused loudly, never ignored. An environment variable
+  would have been ignored.
+- **The runscript starts the relay only when `/egress/e.sock` is a socket**,
+  and a relay that does not come up stops the session (exit 1) instead of
+  starting one without a network.
+- **The seccomp profiles are four files**, `seccomp-apptainer-<arch>.json`
+  and `seccomp-apptainer-nested-<arch>.json`, pretty-printed like the Docker
+  one so that a moby bump is a readable diff. The installer writes the two
+  for the machine's architecture, as `seccomp-<arch>.json` and
+  `seccomp-nested-<arch>.json`.
+- **The build directory is also the lock** (§5.3): one `mkdir` of
+  `/tmp/agent-sandbox-build-<uid>-<agent>`, which holds the build's
+  temporary files, the trial image and the process ID of its owner. §5.3 had
+  a lock and a temporary directory as two things.
+- **The installer's own containers get a scrubbed environment** already
+  (`apptainer_clean`), as §5.6 step 3 asks of the launcher: every
+  `APPTAINER*` and `SINGULARITY*` variable of the caller is unset.
+- **Exit codes where §5.3 did not say:** Apptainer asked for on macOS is 10
+  (it is not installed and cannot be); an `apptainer` on `PATH` whose
+  `--version` fails is 11.
+- **`--check` reports every runtime the manifest names**, and the one named
+  by `--runtime` if it is not set up. It starts no container.
+- **The manifest also records `def=`**, the definition file's path, beside
+  the four lines §5.3 lists; and each runtime's lines are carried over
+  unchanged by a run that is for the other runtime.
+- **`--with-apptainer` is remembered per runtime**: `apptainer=` for the
+  Docker image, as before, and `apptainer_nested=` for the Apptainer one.
+- **The installer's tests are in `tests/integration/apptainer-install.bats`**,
+  not spread over the two existing files as §7 had it. Those two are
+  unedited.
+- **The installer's half of the real-Apptainer tier is in M1**, as
+  `tests/e2e-apptainer/install.bats` and `tools/test.sh e2e-apptainer`. §7
+  listed the tier and the CI job under M2 and the job under M1 as well; a
+  job needs something to run, and the image is M1's to prove. M2 adds
+  `real-apptainer.bats`, the sessions, to the same directory.
+- **The PowerShell installer's `-Runtime` (D19) is left for M2**, with the
+  PowerShell launcher's refusal, where §5.5 has both.
+- **Nothing installs Codex under Apptainer yet.** The image is built without
+  it (§5.8) and checked with `node --version`; the launcher's state-directory
+  install is M2's, and so is `codex-bin/`.
 
 ## 3. What was measured (evidence)
 
@@ -407,7 +514,10 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
      `/opt/agent-sandbox/entrypoint`. It names the seed by its full path.
      Its messages are v1.8.1's, "claude-local volume" included; under
      Apptainer that is a directory, and M1 decides whether the wording
-     should follow.
+     should follow. **M1 left it:** the step is shared, so the image under
+     Apptainer says "volume" too. Changing it there alone would take a
+     line in the stub that rewrites the entrypoint. It is one line a user
+     sees once, so it is the owner's if he wants it different.
 
   Do not `chmod -R` or `chown -R` `/opt/agent-sandbox` in a Dockerfile
   step: over the seed it copies 300 MB into that layer. The spike's `.def`
@@ -613,6 +723,28 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
   the two-line form both kinds of body stop the build (measured, same two
   shells).
 - **Codex is not baked into `codex.sif`** (see §5.8).
+- **As built** (2026-12-22; §2.3 has the reason for each difference):
+  - The step wrapper is three lines, the closing parenthesis alone on the
+    second: `( body`, `)`, `[ $? -eq 0 ] || exit 1`.
+  - `ARG` and `ENV` both become `export NAME="value"` in `%post`.
+  - The stub has four lines the translator fills in: `# @from`, `# @steps`,
+    `# @environment`, and `# @file PATH` for the fragments and for the proxy
+    and relay, which go in from here-documents. There is no `%files`.
+  - What the stub adds: `umask 022`; the apt override; `userdel node`, when
+    there is such a user; `mkdir -p /opt/agent-sandbox`; the proxy and the
+    relay; the mount points; `chmod -R a+rX /opt/agent-sandbox`; and the
+    `%runscript`.
+  - Apptainer prints each command of `%post` as it runs it, so a build's
+    log shows where it stopped. The steps do not rely on whatever else the
+    shell that runs `%post` was started with: each tests its own status.
+  - **Measured on this machine** (Apptainer 1.4.5): the Claude definition
+    builds in 38 s into a 572 MiB image, the Codex one in about 30 s into
+    415 MiB. The trial build of §5.3 takes 4 s once the base image is in
+    the cache. A definition whose first step fails does not build, for an
+    `&&` chain and for a `set -e` body alike.
+  - **Run under gawk, mawk and the one true awk** (20220912, in a
+    container), with the same two files out of each. The last is the awk
+    macOS has.
 - **Tests** (`tests/unit/images.bats`). There is no parity test; these take
   its place:
   - the translator, on small fixture Dockerfiles: an unknown instruction, an
@@ -870,6 +1002,91 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
 - The installer, the launcher and the tests all refuse Apptainer on Darwin,
   however it was asked for: `--runtime apptainer`, `--sandbox-runtime=apptainer`
   or `SANDBOX_RUNTIME=apptainer` (the same rule as Windows, D30).
+
+**As built** (2026-12-22). `src/lib/common.sh`, from "runtimes" to "the
+image, and where logins are kept"; the tests are
+`tests/integration/apptainer-install.bats`.
+
+- **The order of a `--runtime apptainer` run.** Nothing is written until
+  step 4.
+  1. *Cheap checks* (`apptainer_check`): Linux; an `apptainer` command, or
+     the SingularityCE refusal; `apptainer --version` at 1.2 or later; an
+     architecture there is a profile for (x86_64, arm64). Exit 10 or 11.
+  2. *Can it build?* (`trial_build`): `Bootstrap: docker`, the real
+     definition's `From:` line, and a `%post` of `true`, built with
+     `--fakeroot --ignore-fakeroot-command`. Skipped when the installed
+     image is current and `--force` was not given: there is then nothing to
+     build, and step 3 uses the installed image.
+  3. *Are the protections on?* (`protections_check`): a container from that
+     image under `--containall --no-eval --no-privs --no-mount bind-paths
+     --net --network=none --security seccomp:<profile>`, which prints
+     `Seccomp`, `NoNewPrivs` and `CapEff` from `/proc/self/status`, its
+     interfaces, and whether a connection to 1.1.1.1:443 opens. Exit 11
+     unless they are 2, 1, all zeros, `lo` alone, and no. **This runs on
+     every `--runtime apptainer` run**, not only the first: a site that
+     changes its Apptainer is found at the next upgrade.
+  4. The definition file, the launcher, the state directories (0700), the
+     two profiles, the image, its record, and for Codex `config.toml`
+     copied into `codex-config/`.
+- **When no container starts at all**, the options are tried one at a time
+  (`explain_no_container`): the base options, then `--net --network=none`,
+  then `--security seccomp:`. The first that fails is named, with why a
+  session is never started without it. Up to three more container starts,
+  and only on a failure.
+- **What is read to explain a failure** (`explain_userns`), after one, never
+  before: `user.max_user_namespaces` and `kernel.unprivileged_userns_clone`
+  at 0, and `kernel.apparmor_restrict_unprivileged_userns` at 1 with no file
+  named for Apptainer in `/etc/apparmor.d`. The last is stock Ubuntu 23.10
+  and later with Ubuntu's own package (§8.1). When none of them explains
+  it, Apptainer's own last lines are shown. Subordinate ID ranges are not
+  read at all: an account without one was measured to build (§8.1, §8.2),
+  so their absence explains nothing.
+- **The build** (`apptainer_build_image`): into `<agent>.sif.new.<pid>` in
+  the state directory, then `claude --version` (or `node --version`, for
+  Codex) and, with `--with-apptainer`, `apptainer --version` from the new
+  file, and only then `mv` over the old one. A failed build or a failed run
+  leaves the installed image untouched and removes the new one.
+- **Where it builds** (`build_begin`): `/tmp/agent-sandbox-build-<uid>-<agent>`,
+  or under `SANDBOX_APPTAINER_TMPDIR` in place of `/tmp`. Created with one
+  `mkdir`, mode 0700, so it is the lock as well; a directory of that name
+  that is a link, or not the user's, is refused. A second install finds the
+  first one's process ID in it and stops; one left by a killed build is
+  cleared. `APPTAINER_TMPDIR` is its `tmp/`; `APPTAINER_CACHEDIR` is
+  `$XDG_CACHE_HOME/agent-sandbox/apptainer`, kept between runs and removed
+  by `--purge`. A warning below 4 GB free.
+  - **A killed build, tried for real:** on this machine (which has a
+    subordinate ID range) what it left was the user's own and was cleared
+    by the next run. Files under subordinate IDs were staged by hand to see
+    the other case: the installer stops, names the directory and prints two
+    commands, which were run as printed and removed it.
+- **The record beside the image** (`<agent>.sif.labels`): `def_sha`,
+  `installer_version`, `apptainer` (1 when it is in the image) and
+  `built_at`. `codex_version` is M2's to add.
+- **`--check`** adds, for an install the manifest says has Apptainer: the
+  definition file (current, stale, locally modified, missing), the
+  Apptainer version, the image (current, needs rebuild, missing, or
+  writable by other users), whether Apptainer is in it, both profiles, and
+  each directory's mode. It gives the command that names the runtime when
+  it is the Apptainer half that is behind. For a Docker-only manifest its
+  output is unchanged, and it does not run `apptainer` at all.
+- **`--uninstall`** removes what the manifest records, for every runtime:
+  the image, its record, the definition file, and the profiles when no
+  other agent's image is left. **`--purge`** also lists and deletes the
+  login directories, profiles included, and the build cache. The login
+  directories survive a plain `--uninstall`, as volumes do.
+  **That `--uninstall` with no runtime named covers Apptainer too is the
+  implementer's choice, and a question for the owner** (§7): "no runtime
+  named means Docker" (D15, D17) could be read to reach it.
+- **The hooks:** Codex's `agent_pre_build` did two things, and the half that
+  writes `config.toml` into the source directory is now
+  `agent_install_files`, which runs for either runtime. Under Docker the
+  order of what is said and done is unchanged (tested against v1.8.1's
+  output). `agent_apptainer_post_build` is the new hook after an Apptainer
+  image.
+- **Not built, and M2's:** `--sandbox-upgrade` handing its runtime on; the
+  update notice; the launcher's reading of `installer_version`; the tmux
+  session name; `--sandbox-list-profiles`. The installer only recognises
+  profile directories (`--check`, `--purge`); the launcher makes them.
 
 ### 5.4 Neutral data model (M0, prerequisite)
 
@@ -1258,6 +1475,67 @@ daemon does not start in the session.
 starts it, **polls until it is listening**, then runs `exec "$@"`. The relay
 must be up before the Claude entrypoint's `claude install`, because a new
 `claude-local` dir always downloads through the proxy.
+
+**As built, and now the contract** (2026-12-22; `src/assets/egress-proxy.js`,
+`egress-relay.js`, `def-runscript.in`). A change to any of this is a new
+image for every user, and the launcher's "oldest image it will drive" goes
+up with it.
+
+- **How the launcher starts the proxy:**
+  `node /opt/agent-sandbox/egress-proxy.js --socket /egress/e.sock --lifeline /egress-life [--host-services]`
+  - `--socket PATH` is required. `--lifeline FIFO` is what ends it.
+    `--host-services` is D13's setting, and how the launcher asks.
+  - **Any other argument is exit 64, before it listens.** A newer launcher's
+    setting is refused by an older image, never ignored.
+  - Exit 0 when the lifeline closes, 1 when it cannot listen or the
+    lifeline is not a fifo, 70 on anything unforeseen.
+- **Readiness:** the file `ready` in the socket's directory, written after
+  the socket is listening **and after the lifeline is held**. The socket is
+  created mode 0600 (the umask is set before `listen`).
+- **The lifeline is opened first, without blocking, and a fifo nobody holds
+  ends the proxy at once.** The first version opened it after writing
+  `ready`. A launcher gone in between left the proxy in `open()`, waiting
+  for a writer for ever, on the host's network. Found by the real-Apptainer
+  tier, whose test closed the fifo the moment the proxy was ready.
+- **Answers:** 200 and the tunnel; 400 for a request line that is not
+  `CONNECT host:port HTTP/1.x`; 403 for a refused destination; 405, with
+  `Allow: CONNECT` and a line saying to use https, for any other method
+  (D12); 431 for a header block over 8 KiB; 502 when a name does not
+  resolve or no address connects. Bodies are built from constants: nothing
+  a client sent is in a response.
+- **The log,** on stderr, one line a request: `CONNECT host:port -> address`,
+  `REFUSED host:port address rule=<rule>`, `DNSFAIL`, `UPERR`. The rules are
+  `loopback`, `unspecified`, `link-local`, `multicast`, `reserved` and
+  `own-address`; the last adds that `--sandbox-host-services` allows it.
+- **A host is a name, an IPv4 address in any numeric form, or an IPv6
+  address in brackets.** One whose last label is a number is an address or
+  is refused (the rule browsers use), so `2130706433`, `0x7f.1` and
+  `0177.0.0.1` are 127.0.0.1 to the policy and never reach a resolver.
+- **One refused address refuses the name**, and each address tried is one
+  that was checked, in the order resolved. IPv4 written as IPv6
+  (`::ffff:a.b.c.d`) is the IPv4 address; the deprecated `::a.b.c.d` and
+  NAT64's `64:ff9b::/96` are judged by the address they carry as well.
+- **An interface list that cannot be read refuses everything**, unless
+  `--host-services` makes the list unnecessary.
+- **The relay:** `node /opt/agent-sandbox/egress-relay.js [SOCKET [PORT]]`,
+  `/egress/e.sock` and 3128 by default. The runscript starts it only when
+  `/egress/e.sock` is a socket, detached so that PID 1 reaps it, with its
+  errors in `/tmp/egress-relay.log`; tries the port a hundred times, a
+  tenth of a second apart; and exits 1, saying so, if it does not come up. With no socket bound there is
+  no relay and the command simply runs, which is what a container started
+  by hand gets.
+- **The runscript's arguments are the command**, `claude ...` or
+  `codex ...`; with none it runs the agent. The Claude image's goes through
+  `/opt/agent-sandbox/entrypoint`.
+- **Tested** by a table (`tests/unit/egress-proxy-table.js`, over 300
+  checks: the parser, the policy with the interface list as an argument,
+  the server over real sockets with the lookup and the connection
+  replaced, and the program with a real socket and fifo), and for real in
+  `tests/e2e-apptainer/install.bats`: the four API and tool hosts through
+  it, its refusals, the host's own address with and without the setting,
+  the lifeline, and `claude install` into an empty home.
+- **Not done:** a connection limit, and any timeout on an idle tunnel.
+  Only the session's own user can reach the socket.
 
 ### 5.8 Codex under Apptainer (M2, not later)
 
@@ -1652,7 +1930,66 @@ to be the longest milestone by a wide margin.
     his account only when he then says so.** It is an ordinary public
     issue, not a security report: a profile that uses the feature is
     refused outright, not silently weakened.
+  - **Built, 2026-12-22.** Everything above exists except that the tests
+    went into `tests/integration/apptainer-install.bats` and a new
+    `tests/e2e-apptainer/`, and the profiles are four files (§2.3).
+  - **Waiting on the owner.** None of it holds up M2:
+    1. *The wording for a machine whose Apptainer cannot create a user
+       namespace because of AppArmor* (stock Ubuntu 26.04, §8.1). What is
+       in the installer now is a draft (`explain_userns`): it names the
+       sysctl and the missing profile, says that Ubuntu's own package comes
+       without it, and gives two remedies, the Apptainer project's packages
+       "where they are available for your release" and an administrator
+       loading a profile. His to approve or reword.
+    2. *What `--uninstall` means with no runtime named.* As built it
+       removes the sandbox under every runtime the manifest records, and
+       `--purge` deletes Docker's volumes and Apptainer's directories
+       together, after listing both. The stricter reading of "no runtime
+       named means Docker" would leave an Apptainer-only user's
+       `--uninstall` doing nothing.
+    3. *The upstream report (D23).* Apptainer's `main` was re-read
+       (d26b60a, 2026-12-22): the loader is unchanged. **An open issue
+       already reports it**, apptainer/apptainer#3971, opened 2026-12-01 by
+       someone else, with no reply yet. A second issue would be a
+       duplicate, so what is drafted is a comment on that one (Appendix E).
+       Whether to post it, and from which account, is his. Not posted.
+    4. *Two smaller things he may want a say in:* the name of the one new
+       setting, `SANDBOX_APPTAINER_TMPDIR`; and the entrypoint still saying
+       "claude-local volume" under Apptainer (§5.1).
+  - **What was run** (2026-12-22, WSL2, Docker Desktop 29.1.3, Apptainer
+    1.4.5 with a subordinate ID range):
+    - `tools/test.sh` whole: build, lint, the unit and integration tiers,
+      the Docker end-to-end tier, and the new Apptainer one. The numbers
+      are in the commit that records this.
+    - the Darwin sweep of the unit and integration tiers
+    - the translator under three awks (§5.2)
+    - both real installs by hand, the Codex one under umask 077; a build
+      killed part-way and the run after it; leftovers under subordinate IDs
+      staged by hand, and the two commands the installer prints for them
+    - the `errnoRet` behaviour again on 1.4.5, for Appendix E
+  - **Not run, or not reachable from here:**
+    - **macOS.** The Darwin sweep sets one variable; the real bash 3.2 and
+      BSD userland are the CI job.
+    - **A machine where the installer refuses for real.** Every refusal is
+      staged through the fake `apptainer` and says what such a machine is
+      understood to do. No machine without user namespaces, with AppArmor
+      and no profile, or whose Apptainer will not take `--network=none` or
+      a seccomp profile was at hand. Ubuntu 26.04's result (§8.1) says the
+      AppArmor one is right about the symptom.
+    - **arm64, a setuid install, an account with no subordinate ID range,
+      and any Apptainer but 1.4.5** with the real installer. The cluster
+      script ran on all of those (§8.1, §8.2); the installer has run only
+      here, and in CI on 1.6.1.
+    - **A session.** Nothing starts one. The proxy has carried `claude
+      install` and requests to four hosts, not a logged-in agent.
 - **M2: the Apptainer launcher, end to end** (§5.5–5.9):
+  - **What M1 leaves for it**, beyond the list below: start the proxy with
+    the options of §5.7, never positionally; install Codex into
+    `codex-bin/` and record `codex_version` beside the image; add the
+    Apptainer-only reserved paths (§5.1); the PowerShell installer's
+    `-Runtime` (D19); `tests/e2e-apptainer/real-apptainer.bats`, in the
+    tier that already exists; and the README, which does not mention
+    `--runtime` yet although `--help` does.
   - the run path, the proxy lifecycle, Codex state-dir installs, doctor,
     PowerShell refusal
   - GPU passthrough, login profiles with shared per-project state, profile
@@ -1901,6 +2238,17 @@ is public and the report was given to work from, not to publish.
     `--version`.
   - **It lands in the same commit as runtime detection.** Otherwise a developer
     box with real Apptainer runs real fakeroot builds inside the intg tier.
+  - **As built:** both fakes are there, and `common_setup` unsets every
+    `FAKE_APPTAINER*` knob, `SANDBOX_RUNTIME` and the `APPTAINER_*` variables
+    a module system exports. The image a fake build writes is a small text
+    file. A fake build fails unless it was given both build flags and an
+    `APPTAINER_TMPDIR`, and a fake container fails without `--containall`,
+    so those are tested by everything that builds or runs. The knobs are
+    listed at the top of the file. `exec` of the proxy is not faked yet:
+    M2's, with the launcher that starts it.
+  - **Because the fake is a file on `PATH` that answers 127, the product
+    must never take `command -v apptainer` for "Apptainer is here."** The
+    test is that `apptainer --version` answers.
 - **Wire the fake in:**
   - Add it to the explicit shellcheck list in `tools/test.sh` (~:89).
   - Make `path_without` (`tests/helper.bash` ~:89) accept several tools, so
@@ -1962,8 +2310,9 @@ is public and the report was given to work from, not to publish.
     protection and builds nothing. One knob on the fake for each. With all
     three in order it goes on to build. Doctor reports the same three.
   - Apptainer that can run but not build gets the specific "cannot build"
-    explanation, with no `apptainer build` attempted. The fake `apptainer` needs
-    a knob for this.
+    explanation, with no build of the real image attempted: the trial build
+    of D26 is the one build that is made. The fake `apptainer` has a knob
+    for this (`FAKE_APPTAINER_NO_BUILD`).
   - An upgrade on a Docker+Apptainer host must not build a SIF unless asked.
   - At launch:
     - A missing image prints the install command with `--runtime <that runtime>`
@@ -2113,6 +2462,15 @@ is public and the report was given to work from, not to publish.
 - `--nv` on WSL2 binds neither `/dev/dxg` nor `/usr/lib/wsl`.
 - A tmux pane gets the tmux server's environment. Every new setting goes on
   `TMUX_FORWARD` or it is lost in a pane, or inherited from an old one.
+- "Ready" written before the lifeline is held: a launcher that dies in
+  between leaves the proxy waiting in `open()` for ever. Open the fifo
+  first, and without blocking.
+- A fifo that never had a writer reports no hang-up to `poll`. Waiting to
+  be told it is closed is waiting for ever; `read()` returns 0 at once.
+- A step in a stub must not assume a directory a Docker-only step made.
+  The Codex image had no `/opt/agent-sandbox`.
+- `pkill -f` with a pattern that is also in the command line of the shell
+  running it kills that shell. In a test, kill by process ID.
 - An exit status of 0 from a version unpacked out of a `.deb` proves less
   than it looks: 1.1 and 1.2 need the host's libfuse2 to mount a SIF, 1.6
   needs libtalloc to pack one.
@@ -2495,3 +2853,71 @@ int main(void) {
     return 0;
 }
 ```
+
+## Appendix E: the upstream report about `errnoRet` (D23), drafted, not posted
+
+**Status, 2026-12-22.** Apptainer's loader was re-read on `main` at d26b60a
+(`internal/pkg/security/seccomp/seccomp_supported.go`): `LoadSeccompConfig`
+still sets the caller's one errno on every `SCMP_ACT_ERRNO` action, the
+default included, and `internal/pkg/security/security.go` still passes 1.
+
+**An open issue already reports this:** apptainer/apptainer#3971, "seccomp:
+profile errno values are ignored; all ActErrno rules return EPERM", opened
+2026-12-01 by another user, no reply yet. It describes the replaced errno.
+It does not say that a rule with its own `errnoRet` cannot be loaded at
+all, which is the form this project met, nor what that does to `clone3`.
+So what follows is drafted as a comment on that issue, not as a new one.
+**The owner reads it; it is posted by him, or from his account only when he
+then says so** (D23). It names no machine, account or path.
+
+The three results in it were measured again for this draft, on Apptainer
+1.4.5, with the profile of Appendix B changed one rule at a time.
+
+> Adding a concrete case, measured on 1.4.5 (Ubuntu 24.04, unprivileged)
+> and read against `main` at d26b60a.
+>
+> Besides the errno being replaced, a rule that carries its own `errnoRet`
+> cannot be loaded at all when the profile's default action is also
+> `SCMP_ACT_ERRNO`, which is the usual shape of an allowlist:
+>
+> ```json
+> { "defaultAction": "SCMP_ACT_ERRNO",
+>   "syscalls": [ { "names": ["clone3"], "action": "SCMP_ACT_ERRNO", "errnoRet": 38 } ] }
+> ```
+>
+> ```
+> FATAL:   failed to apply security configuration: failed adding seccomp rule for syscall clone3: requested action matches default action of filter
+> ```
+>
+> `LoadSeccompConfig` gives the rule's action and the default action the
+> same return code (`SetReturnCode(errNo)` on both), so the two are equal
+> and libseccomp rejects the rule. It is the same for any system call and
+> any `errnoRet`: `sethostname` with `errnoRet: 22` fails identically.
+>
+> Why it matters: that `clone3` rule is how Docker's default profile (moby,
+> `profiles/seccomp/default.json`) treats a container without
+> `CAP_SYS_ADMIN`. `clone3` takes its flags in a struct seccomp cannot
+> inspect, so the profile answers ENOSYS, glibc falls back to `clone`, and
+> the profile filters `clone`'s namespace flags. Under Apptainer the
+> choices are:
+>
+> - keep the rule: the profile does not load;
+> - leave `clone3` to the default, which is EPERM whatever
+>   `defaultErrnoRet` says: glibc 2.34 and later does not fall back on
+>   EPERM, so `pthread_create` fails, and the first thing to fail is
+>   Apptainer's own starter, which aborts before the container starts;
+> - allow `clone3`: threads work, and the profile no longer stops
+>   `clone3` with `CLONE_NEWUSER`.
+>
+> What I ended up with is `{"names": ["clone3"], "action": "SCMP_ACT_TRACE"}`.
+> With no tracer attached the kernel answers ENOSYS. But a process inside
+> the container can attach one with `PTRACE_O_TRACESECCOMP` and let the call
+> through, so the profile also has to allow `ptrace` by request and refuse
+> `PTRACE_SETOPTIONS` and `PTRACE_SEIZE` when that option is set. That
+> works on 1.1.9, 1.2.5, 1.3.6, 1.4.5 and 1.6.1, at the cost of nine extra
+> rules and of `strace --seccomp-bpf`.
+>
+> Using a rule's `errnoRet` when it has one (and `defaultErrnoRet` for the
+> default action), and the current value otherwise, would let such a
+> profile be used as written. I can test a patch.
+
