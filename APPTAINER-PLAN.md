@@ -119,7 +119,15 @@
 >   (D23), for which **an open issue by someone else already exists**
 >   (apptainer/apptainer#3971), so what is drafted is a comment on it
 >   (Appendix E). Nothing has been posted.
-> - **What was run** is at the end of §7's M1 entry, with what was not.
+> - **What was run** is at the end of §7's M1 entry, with what was not. In
+>   short: the whole suite here, against real Docker and a real Apptainer
+>   1.4.5, and CI started by hand, where all six jobs pass, the new
+>   `apptainer` job on Ubuntu 24.04 with Apptainer 1.6.1 and macOS on bash
+>   3.2 among them. CI found two things the machine here could not: the
+>   proxy did not see its lifeline close on macOS, and bash 3.2 needed 38 s
+>   for one substitution.
+>
+> **M2 has not been started, and does not start until the owner says so.**
 
 ---
 
@@ -1967,18 +1975,39 @@ to be the longest milestone by a wide margin.
        "claude-local volume" under Apptainer (§5.1).
   - **What was run** (2026-12-22, WSL2, Docker Desktop 29.1.3, Apptainer
     1.4.5 with a subordinate ID range):
-    - `tools/test.sh` whole: build, lint, the unit and integration tiers,
-      the Docker end-to-end tier, and the new Apptainer one. The numbers
-      are in the commit that records this.
+    - `tools/test.sh` whole, at the last commit that changed code
+      (`ed70118`): build, lint, 136 unit tests, 508 integration tests, 76
+      end-to-end tests against real Docker, the upgrade from v1.8.1 among
+      them, and 20 against real Apptainer. All pass.
     - the Darwin sweep of the unit and integration tiers
+    - **CI, started by hand on the branch, three times.** All six jobs pass
+      at `ed70118`: `generated-files-are-fresh`, `lint-and-test`, `macos`
+      (bash 3.2.57, BSD userland, 13 minutes), `e2e` (real Docker),
+      `apptainer` and `windows-smoke`.
+      - The `apptainer` job is the installer's first run anywhere but
+        here: Ubuntu 24.04, kernel 7.0, Apptainer 1.6.1 from the PPA, with
+        AppArmor restricting user namespaces and the PPA's profile
+        allowing Apptainer. All 20 tests, in five minutes, each of the
+        three times.
+      - **The first run hung on macOS**, in the proxy's table test, until
+        the job's 25-minute limit: the proxy never saw its lifeline close
+        there (§5.7). Every other job passed.
+      - **The second passed everywhere, with macOS at 22 of its 25
+        minutes.** Two tests took nine of them: the installer turned the
+        optional Apptainer step on with a bash pattern substitution over
+        the whole definition file, which bash 3.2 needs 38 s for and
+        bash 4.2 and later no time. It uses `sed` now.
     - the translator under three awks (§5.2)
     - both real installs by hand, the Codex one under umask 077; a build
       killed part-way and the run after it; leftovers under subordinate IDs
       staged by hand, and the two commands the installer prints for them
     - the `errnoRet` behaviour again on 1.4.5, for Appendix E
   - **Not run, or not reachable from here:**
-    - **macOS.** The Darwin sweep sets one variable; the real bash 3.2 and
-      BSD userland are the CI job.
+    - **macOS, except in CI.** The Darwin sweep here sets one variable;
+      the real bash 3.2 and BSD userland are the CI job, which passes. It
+      runs the translator (under BSD awk), the proxy's table and the
+      installer against the fake `apptainer`. Nothing of Apptainer itself
+      runs on macOS, by design.
     - **A machine where the installer refuses for real.** Every refusal is
       staged through the fake `apptainer` and says what such a machine is
       understood to do. No machine without user namespaces, with AppArmor
