@@ -379,11 +379,23 @@ for f in /proc/sys/user/max_user_namespaces /proc/sys/kernel/unprivileged_userns
          /proc/sys/kernel/apparmor_restrict_unprivileged_userns /proc/sys/kernel/yama/ptrace_scope; do
     if [ -r "$f" ]; then info "$f = $(cat "$f")"; else info "$f: not present"; fi
 done
-if [ -d /sys/kernel/security/apparmor ]; then info "AppArmor: present"; else info "AppArmor: not present"; fi
+if [ -d /sys/kernel/security/apparmor ]; then
+    aa=''
+    for f in /etc/apparmor.d/*[Aa]pptainer* /etc/apparmor.d/*[Ss]ingularity*; do
+        [ ! -e "$f" ] || aa="$aa ${f##*/}"
+    done
+    info "AppArmor: present; profiles named for Apptainer in /etc/apparmor.d:${aa:- none}"
+else
+    info "AppArmor: not present"
+fi
 if have getenforce; then info "SELinux: $(getenforce 2>&1)"; fi
 if have unshare; then
-    if e=$(limit 20 unshare -Ur true 2>&1); then ok "this account can create a user namespace"
-    else bad "this account cannot create a user namespace: $e"; fi
+    # Told, not judged. Where AppArmor restricts user namespaces (Ubuntu
+    # 23.10 and later) a plain unshare is refused and Apptainer still works,
+    # when its package brings a profile that allows it; the build and the
+    # session below are what answer for Apptainer.
+    if e=$(limit 20 unshare -Ur true 2>&1); then info "a plain 'unshare -Ur' works: this account can create a user namespace"
+    else info "a plain 'unshare -Ur' is refused ($e); Apptainer may still be allowed to, by a profile of its own"; fi
 fi
 for f in /etc/subuid /etc/subgid; do
     if [ -r "$f" ]; then

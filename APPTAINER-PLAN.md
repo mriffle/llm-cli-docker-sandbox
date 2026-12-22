@@ -60,12 +60,19 @@
 >   Claude Code or Codex fetched again.
 > - The details settled along the way are in §2.3, and one of them is a
 >   question for the owner (`SANDBOX_WORKDIR=/opt`).
-> - The cluster script is `tools/apptainer-cluster-check.sh` (§7), and the
->   temporary workflow is drafted. **Three things wait on the owner, each
->   by itself:** his run of the script on a cluster node; his reading of
->   the workflow before it is pushed (D22); and the `SANDBOX_WORKDIR=/opt`
->   question in §2.3. **M1 does not start until the cluster result is in
->   (D21).**
+> - The cluster script is `tools/apptainer-cluster-check.sh` (§7).
+>   **Two things wait on the owner, each by itself:** his run of the script
+>   on a cluster node, and the `SANDBOX_WORKDIR=/opt` question in §2.3.
+>   **M1 does not start until the cluster result is in (D21).**
+> - **The GitHub runner check has been run (D22, 2026-12-22)**, with the
+>   owner's go-ahead, and its branch deleted. §8.1 has the results. In
+>   short: on **Ubuntu 24.04**, x86 and arm64, with Apptainer 1.6.1 from the
+>   project's PPA, everything the design needs works, for an account with
+>   and without a subordinate ID range, and with the setuid starter
+>   installed. On **Ubuntu 26.04**, which is what `ubuntu-latest` is, the
+>   PPA has no packages, Ubuntu's own `apptainer` 1.4.5 comes with no
+>   AppArmor profile, and it can neither build nor start a container. M1's
+>   CI job therefore runs on `ubuntu-24.04` (§9).
 > - **What was run:** `tools/test.sh` whole, on this machine (WSL2, Docker
 >   Desktop 29.1.3): build, lint, 88 unit tests, 435 integration tests, and
 >   76 end-to-end tests against real Docker, among them the upgrade from
@@ -1590,7 +1597,9 @@ to be the longest milestone by a wide margin.
     first use of those profiles outside the spike, and M1's
     `tools/gen-seccomp.sh` output must come out the same: 50 and 49 rules.
   - **Checked on the spike's machine** (WSL2, Apptainer 1.4.5): 67 checks,
-    none failing, 27 s, and every result agrees with §3.1. With a stand-in
+    none failing, 27 s, and every result agrees with §3.1. (66 since the
+    runner check: whether a plain `unshare -Ur` works is now reported as
+    information, because on Ubuntu it is refused where Apptainer works.) With a stand-in
     `apptainer` that fails every build from a `.def`, it takes the
     conversion path and the session checks still run. Nothing else has run
     it; that is what it is for.
@@ -1627,6 +1636,10 @@ to be the longest milestone by a wide margin.
     project's GitHub release where the PPA does not serve the runner's
     Ubuntu yet. The owner may cut the matrix down; nine short jobs is what
     one push can answer.
+  - **Run on 2026-12-22**, after the owner read the file and said to push.
+    Results in §8.1; the branch is deleted, on origin and locally. The run
+    itself stays on GitHub (workflow `apptainer-runner-check`, run
+    51101173095) for as long as GitHub keeps it, its reports for 7 days.
 - **M1: Apptainer image and installer** (§5.2, §5.3, §5.7 contract):
   - `tools/gen-def.sh`, called from `tools/build.sh`; the stubs
     `src/assets/{claude,codex}.def.in`; and the generated, committed
@@ -1685,13 +1698,17 @@ Items 1 to 9 are the original list, with what the spike found. Each answer is
    unmeasured. They use the same hosts and the same HTTP stack, so the risk
    is low, but it is the first thing to do with the M2 launcher.
 6. *Minimum version.* **1.2** for the launch flags (measured 1.2.5; 1.1.9
-   fails two checks, 1.0.3 lacks `--no-eval`). **Still open:** setuid
-   installs. SingularityCE is no longer a question: it is refused (D11).
-7. *Can the GitHub `ubuntu-latest` runner do unprivileged Apptainer?* **Open.**
-   The existing `e2e` job loads an AppArmor profile for Apptainer *inside*
-   Docker; a host install from the PPA brings its own profile. Find out with
-   a throwaway workflow during M0 (D22, §7); the owner has agreed to it,
-   and sees the file before it is pushed.
+   fails two checks, 1.0.3 lacks `--no-eval`). **Setuid installs:
+   measured once (§8.1)**, Apptainer 1.6.1 with `apptainer-suid` on Ubuntu
+   24.04: every check passes with the setuid starter and again with
+   `--userns`, with no difference between the two. An older setuid
+   install, as on an EL8 cluster, is still unmeasured. SingularityCE is no
+   longer a question: it is refused (D11).
+7. *Can the GitHub `ubuntu-latest` runner do unprivileged Apptainer?*
+   **Answered (§8.1): `ubuntu-24.04` yes, `ubuntu-latest` no.** The 24.04
+   runner with the PPA's package does everything. `ubuntu-latest` is
+   Ubuntu 26.04, which the PPA does not serve, and what installs there
+   cannot start a container.
 8. *`/dev/shm`.* **Usable.**
 9. *The native Claude Code binary under the profile.* **Runs**, as does
    Codex. **Still open:** what `--security seccomp:` does on an Apptainer
@@ -1721,8 +1738,84 @@ longer a condition.
 13. **A real 1.5 or 1.6 install.** The unpacked 1.6.1 could not pack a SIF, so
     its build is measured only as far as `%post`. 1.6 also changed how
     `/etc/resolv.conf` reaches a container, and may have changed more.
-14. **arm64.** The profile resolves for it (49 rules) and has never been
-    loaded on it.
+14. **arm64.** The profile resolves for it (49 rules). **Loaded and
+    measured (§8.1)** on GitHub's arm64 runner: the filter, the `clone3`
+    and `ptrace` rules and the nested profile all behave as on amd64.
+
+### 8.1 The GitHub runner check (2026-12-22)
+
+`tools/apptainer-cluster-check.sh`, run by the temporary workflow of §7 on
+GitHub's hosted runners. Nine jobs: three runners, each with the package as
+installed, with the account's subordinate ID ranges deleted from
+`/etc/subuid` and `/etc/subgid`, and with `apptainer-suid` installed too.
+
+| Runner | Apptainer | As installed | No subordinate IDs | Setuid starter |
+|---|---|---|---|---|
+| `ubuntu-24.04`, x86_64 (Ubuntu 24.04.5, kernel 7.0 azure/aws) | 1.6.1, PPA | all pass | all pass | all pass, in both modes |
+| `ubuntu-24.04-arm`, aarch64 (same) | 1.6.1, PPA | all pass | all pass | all pass, in both modes |
+| `ubuntu-latest` (Ubuntu 26.04.1, kernel 7.0 azure) | 1.4.5, Ubuntu's own | **nothing runs** | **nothing runs** | could not be installed |
+
+All three have AppArmor with
+`kernel.apparmor_restrict_unprivileged_userns = 1`, and on all three a plain
+`unshare -Ur` is refused.
+
+**Where it works (24.04, both architectures), it all works**, which answers
+or narrows items 6, 7, 10, 13 and 14 above:
+- The PPA's package installs `/etc/apparmor.d/apptainer`. With it, the
+  AppArmor restriction that stops a plain `unshare` does not stop
+  Apptainer. This is the first measurement on an AppArmor host (item 10).
+- The image builds with the installer's command, `--fakeroot
+  --ignore-fakeroot-command`, in 19 to 29 s, **with a subordinate ID range
+  and without one.** The second is the real thing, not the spike's
+  `--ignore-subuid` (item 11's "no subuid entry").
+- A real 1.6.1 install packs the SIF and runs it (item 13; the spike's
+  unpacked 1.6.1 could not pack one). The proxy's own DNS works with the
+  resolver binds of §5.6.
+- Every session check passes: `--net --network=none` and `--security
+  seccomp:` are accepted, a missing profile stops the launch, `Seccomp: 2`,
+  no privileges, no capabilities, the binds with a comma and a colon, the
+  read-only parent given last, no route and no DNS inside, the four API
+  hosts through the proxy, the proxy's refusals, `clone3` ENOSYS traced
+  and untraced, the two `ptrace` requests refused, a plain attach allowed.
+- The nested profile lets a session make user, mount and PID namespaces
+  with a `/proc` of its own (D7's probe), on an AppArmor host.
+- A fifo, an excluding `flock`, a unix socket and SQLite in WAL mode work
+  on the runtime directory (tmpfs), `/tmp`, the home and `/dev/shm`. All
+  local filesystems; the cluster is where that question lives.
+- **With the setuid starter installed** the session suite passes as
+  installed and again with `--userns`, check for check the same.
+
+**Where it does not (26.04):**
+- `add-apt-repository ppa:apptainer/ppa` succeeds and serves nothing for
+  this release. `apt-get install apptainer` then takes **Ubuntu's own
+  package, 1.4.5-1**, which brings no AppArmor profile. (The workflow's
+  log line "installed from ppa" is wrong for these jobs; the version is
+  the tell.)
+- With that package every build fails ("Failed to create mount namespace:
+  mount namespace requires privileges, check Apptainer installation"), and
+  an image that was only converted cannot be started ("Failed to create
+  container process: Operation not permitted").
+- There is no `apptainer-suid` in Ubuntu's archive, and the project's
+  release `.deb` (1.6.0) does not install on 26.04 (`libfuse3-3` and
+  `libsubid4` are not installable there), so the setuid case and a newer
+  version could not be tried.
+- Not tried: writing an AppArmor profile for it by hand. The PPA's package
+  shows that a profile is the difference, and loading one needs root, as
+  §5.6's `sandbox-userns` profile does for Docker.
+
+**What follows for the work:**
+- **M1's `apptainer` CI job runs on `ubuntu-24.04`**, pinned, with the PPA
+  (§9), not on `ubuntu-latest`. When the PPA serves 26.04 the pin can move.
+- **A stock Ubuntu 26.04 user who installs `apptainer` from Ubuntu gets one
+  that cannot run.** The installer's probe-by-doing (§5.3) already turns
+  that into a refusal; its explanation should know this case, since it
+  will be common: AppArmor is restricting user namespaces
+  (`kernel.apparmor_restrict_unprivileged_userns` is 1) and no profile
+  under `/etc/apparmor.d` names Apptainer. What to tell the user to do
+  about it (the PPA, once it serves their release, or a profile) is a
+  message a user sees, so its wording goes to the owner in M1.
+- The cluster script now reports a refused plain `unshare` as information,
+  and lists the AppArmor profiles named for Apptainer.
 
 ## 9. Testing
 
@@ -1898,9 +1991,12 @@ longer a condition.
     chain, and one inside a `set -e; a; b` body.
   - Run the real launcher end to end (e.g. `claude-sandbox --sandbox-runtime=apptainer --version`).
     Apptainer needs no `-it`, so this is possible.
-- **CI:** a new `apptainer` job on `ubuntu-latest`, installing from
-  `ppa:apptainer/ppa`, with the userns/AppArmor fix and a subuid entry, and a
-  timeout of 45 minutes or more.
+- **CI:** a new `apptainer` job on **`ubuntu-24.04`** (not `ubuntu-latest`,
+  which is 26.04 and cannot run it yet, §8.1), installing from
+  `ppa:apptainer/ppa`, and a timeout of 45 minutes or more. Measured there:
+  the PPA's package brings its own AppArmor profile, so the job needs no
+  userns fix of its own, and it works with the runner's subordinate ID
+  range and without one.
 
 ## 10. Pitfalls already found
 
