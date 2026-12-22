@@ -58,12 +58,11 @@
 >   left byte for byte as they were, so an upgrading user's cache still holds
 >   them: 28 s for the Claude image and 16 s for Codex's, measured, with only
 >   Claude Code or Codex fetched again.
-> - The details settled along the way are in §2.3, and one of them is a
->   question for the owner (`SANDBOX_WORKDIR=/opt`).
+> - The details settled along the way are in §2.3. One was a question for
+>   the owner, and he answered it: `SANDBOX_WORKDIR=/opt` is refused (D33).
 > - The cluster script is `tools/apptainer-cluster-check.sh` (§7).
->   **Two things wait on the owner, each by itself:** his run of the script
->   on a cluster node, and the `SANDBOX_WORKDIR=/opt` question in §2.3.
->   **M1 does not start until the cluster result is in (D21).**
+>   **One thing waits on the owner:** his run of the script on a cluster
+>   node. **M1 does not start until that result is in (D21).**
 > - **The GitHub runner check has been run (D22, 2026-12-22)**, with the
 >   owner's go-ahead, and its branch deleted. §8.1 has the results. In
 >   short: on **Ubuntu 24.04**, x86 and arm64, with Apptainer 1.6.1 from the
@@ -170,6 +169,7 @@ decision owed: GPU passthrough (§5.6) and login profiles (§5.3).
 | D30 | **On native Windows, `SANDBOX_RUNTIME=apptainer` in the environment is an error**, as the typed `--sandbox-runtime=apptainer` already was (§5.5). | Owner's choice, over this plan's original "ignore it with a note and start Docker". It was the last place where the tool would run a runtime other than the one indicated, and it makes Windows behave as macOS does. |
 | D31 | **That importing an image is not supported is said in the README, not in the "cannot build" error** (§5.3). | Owner's choice, over saying nothing anywhere and over a line in the error. The error stays about the remedy; the README answers the "can I do it another way" question honestly, without advertising a workaround nobody tests. |
 | D32 | **Under Apptainer, `--sandbox-no-gpu` is an error on an installation that gives every container the GPU** (a site's `always use nv`). Found by a test container, and only when the setting is given (§5.6). | Owner's choice, over a warning and over leaving it to `--sandbox-doctor`. The user indicated one thing and would silently have got another, which is the pattern D15, D29 and D30 rule out. |
+| D33 | **`SANDBOX_WORKDIR=/opt` is refused**, with the same message as a value inside `/opt/agent-sandbox`, under both runtimes and in the PowerShell launcher (§5.1). Decided 2026-12-22, after M0 was built that way. | Owner's choice, over leaving it accepted as this plan literally said. `/opt` is the parent of the directory the image keeps the sandbox's own files in, so a project mounted there hides the entrypoint and the session cannot start. Measured: docker's answer is a long runc error ending in `exec: "/opt/agent-sandbox/entrypoint": stat /opt/agent-sandbox/entrypoint: no such file or directory`, and the Codex image fails inside node. In v1.8.1 the value worked; nothing makes it work now, so the choice was between a refusal that says why and a failure that does not. Every other value is still used as given (§5.10 rule 3). |
 
 ### 2.3 Settled by the implementer, not by the owner
 
@@ -240,19 +240,6 @@ Settled while building M0 (2026-12-22), on the same footing:
   (`$skip` was expanded before it was assigned), so a second call in one
   test found the first one's tool. Fixed. §9's "accept several tools" is
   still to do, in M1.
-
-**One M0 detail is not settled, because a user could meet it.** It is
-built the way recommended here and waits for the owner's word:
-
-- **`SANDBOX_WORKDIR=/opt` is refused, as well as anything inside
-  `/opt/agent-sandbox`.** §5.1 names the second. The first hides the
-  sandbox's directory just the same, being its parent, and the session
-  cannot start. Measured: docker answers `exec:
-  "/opt/agent-sandbox/entrypoint": stat /opt/agent-sandbox/entrypoint: no
-  such file or directory` at the end of a long runc error, and the Codex
-  image fails inside node. In v1.8.1 that value worked. So the choice is
-  between a refusal that says why and a failure that does not; nothing
-  makes it work. Put to the owner 2026-12-22.
 
 ## 3. What was measured (evidence)
 
@@ -501,7 +488,7 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
   PowerShell launcher): refused before any container or tmux session, with
   the reason; `--sandbox-doctor` reports it and carries on; `--sandbox-help`,
   `--sandbox-version` and `--sandbox-upgrade` are not held up by it. `/opt`
-  itself is refused too, pending the owner (§2.3). M2 adds the
+  itself is refused too (D33). M2 adds the
   Apptainer-only paths to the same function.
 - Sync `MANUAL.md`, whose Claude Dockerfile is checked line by line by
   `tests/unit/docs.bats` (~:108).
@@ -1339,8 +1326,8 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
   - `/opt/agent-sandbox` cannot be mounted over. A project that lives at
     that path on the host falls back to `/workspace`, saying so;
     `--sandbox-ro` and `--sandbox-rw` refuse a path there; and
-    `SANDBOX_WORKDIR` set to it, or to something inside it, is an error.
-    Nobody is expected to have any of these.
+    `SANDBOX_WORKDIR` set to it, to something inside it, or to `/opt`
+    itself (D33), is an error. Nobody is expected to have any of these.
   - In a session, `npm config get prefix` gives the same answer as before,
     but from the environment (`NPM_CONFIG_PREFIX`) and not from `~/.npmrc`,
     which is gone. A project whose own `.npmrc` sets `prefix` used to
