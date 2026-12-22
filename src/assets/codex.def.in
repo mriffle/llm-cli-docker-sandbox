@@ -1,0 +1,41 @@
+# Apptainer image for the Codex CLI sandbox: what the Dockerfile beside this
+# file builds for Docker, for a machine where Docker is not allowed.
+#
+# Managed by the agent-sandbox installer (v@@VERSION@@). Re-running the
+# installer rewrites this file; local edits are backed up first.
+#
+# The steps under "from the Dockerfile" are that file's own, each made to
+# stop the build if it fails. The Dockerfile's steps marked `@docker-only`
+# have no counterpart here. Nothing on your machine translates the one file
+# into the other: change a step in the Dockerfile, and to have it under
+# Apptainer you change it here as well.
+#
+# Codex itself is not in this image. An image cannot be rebuilt a layer at a
+# time, and Codex ships several times a week, so the launcher keeps it in a
+# directory of the host and binds it at /opt/agent-sandbox/codex.
+#
+# The installer builds it with
+#   apptainer build --fakeroot --ignore-fakeroot-command codex.sif codex.def
+
+# @from
+
+%post
+# @file assets/def-before-steps.in
+
+    # ---- from the Dockerfile ----------------------------------------------
+
+# @steps
+
+    # ---- for Apptainer alone ----------------------------------------------
+
+# @file assets/def-after-steps.in
+    mkdir -p /opt/agent-sandbox/codex || exit 1
+    chmod -R a+rX /opt/agent-sandbox || exit 1
+
+%environment
+# @environment
+
+%runscript
+# @file assets/def-runscript.in
+    [ $# -gt 0 ] || set -- codex
+    exec "$@"

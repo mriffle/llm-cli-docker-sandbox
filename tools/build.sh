@@ -11,6 +11,11 @@
 #
 # @@VERSION@@ / @@RAW_BASE@@ / @@REPO_URL@@ are substituted everywhere.
 #
+# The Apptainer definition files are generated here as well, and first: each
+# is its agent's Dockerfile translated by tools/gen-def.sh, and the installers
+# embed the result. A path that starts with install/ in a directive names a
+# file this build has just made, not one under src/.
+#
 #   tools/build.sh          rebuild install/
 #   tools/build.sh --check  fail if install/ is stale (what CI runs)
 set -euo pipefail
@@ -24,6 +29,8 @@ RAW_BASE=${RAW_BASE:-https://raw.githubusercontent.com/mriffle/llm-cli-docker-sa
 
 BASH_EOF_TAG='__SANDBOX_ASSET_EOF__'
 LANG_KIND="sh"
+# Where this run writes: install/, or a scratch directory under --check.
+DEST=$OUT
 
 die() { printf 'build: %s\n' "$*" >&2; exit 1; }
 
@@ -55,6 +62,14 @@ emit_embed_ps() {
     printf "'@\n"
 }
 
+# The file a directive names: under src/, unless it is one of this build's own.
+source_of() {
+    case "$1" in
+        install/*) printf '%s/%s' "$DEST" "${1#install/}" ;;
+        *)         printf '%s/%s' "$SRC" "$1" ;;
+    esac
+}
+
 # Recursively expand directives in $1.
 expand() {
     local file=$1 line path name body
@@ -63,13 +78,13 @@ expand() {
         case "$line" in
             '# @include '*)
                 path=${line#\# @include }
-                expand "$SRC/${path% }"
+                expand "$(source_of "${path% }")"
                 ;;
             '# @embed '*)
                 path=${line#\# @embed }
                 name=${path##* AS }
                 path=${path%% AS *}
-                body=$(expand "$SRC/$path")
+                body=$(expand "$(source_of "$path")")
                 if [ "$LANG_KIND" = ps ]; then emit_embed_ps "$name" "$body"
                 else emit_embed_sh "$name" "$body"; fi
                 ;;
@@ -116,9 +131,25 @@ build_one() {
     printf '  %-24s %5s lines\n' "${out#"$ROOT"/}" "$(wc -l < "$out" | tr -d ' ')"
 }
 
+# install/<agent>.def: the Dockerfile's steps as an Apptainer definition file.
+build_def() {
+    local agent=$1 out=$2 tmp
+    tmp=$(mktemp)
+    "$ROOT/tools/gen-def.sh" "$SRC/assets/$agent.Dockerfile" "$SRC/assets/$agent.def.in" > "$tmp" \
+        || { rm -f "$tmp"; die "could not translate $agent.Dockerfile"; }
+    mkdir -p "$(dirname "$out")"
+    substitute < "$tmp" > "$out"
+    chmod 644 "$out"
+    rm -f "$tmp"
+    printf '  %-24s %5s lines\n' "${out#"$ROOT"/}" "$(wc -l < "$out" | tr -d ' ')"
+}
+
 build_all() {
     printf 'building v%s -> %s\n' "$VERSION" "${1:-$OUT}"
     local dest=${1:-$OUT}
+    DEST=$dest
+    build_def claude "$dest/claude.def"
+    build_def codex  "$dest/codex.def"
     build_one "$SRC/claude.sh" "$dest/claude.sh"
     build_one "$SRC/codex.sh"  "$dest/codex.sh"
     if [ -f "$SRC/ps/claude.ps1" ]; then

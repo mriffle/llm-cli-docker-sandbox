@@ -1,0 +1,36 @@
+# Apptainer image for the Claude Code sandbox: what the Dockerfile beside
+# this file builds for Docker, for a machine where Docker is not allowed.
+#
+# Managed by the agent-sandbox installer (v@@VERSION@@). Re-running the
+# installer rewrites this file; local edits are backed up first.
+#
+# The steps under "from the Dockerfile" are that file's own, each made to
+# stop the build if it fails. The Dockerfile's steps marked `@docker-only`
+# have no counterpart here. Nothing on your machine translates the one file
+# into the other: change a step in the Dockerfile, and to have it under
+# Apptainer you change it here as well.
+#
+# The installer builds it with
+#   apptainer build --fakeroot --ignore-fakeroot-command claude.sif claude.def
+
+# @from
+
+%post
+# @file assets/def-before-steps.in
+
+    # ---- from the Dockerfile ----------------------------------------------
+
+# @steps
+
+    # ---- for Apptainer alone ----------------------------------------------
+
+# @file assets/def-after-steps.in
+    chmod -R a+rX /opt/agent-sandbox || exit 1
+
+%environment
+# @environment
+
+%runscript
+# @file assets/def-runscript.in
+    [ $# -gt 0 ] || set -- claude
+    exec /opt/agent-sandbox/entrypoint "$@"

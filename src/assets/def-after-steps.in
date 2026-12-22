@@ -1,0 +1,15 @@
+    # The session's way out. It has no network of its own: the proxy runs
+    # outside it, on the host's network, and the relay inside it, between
+    # 127.0.0.1:3128 and the proxy's socket at /egress/e.sock. The launcher
+    # starts the first and %runscript the second.
+    cat > /opt/agent-sandbox/egress-proxy.js <<'SANDBOX_FILE_END' || exit 1
+# @file assets/egress-proxy.js
+SANDBOX_FILE_END
+    cat > /opt/agent-sandbox/egress-relay.js <<'SANDBOX_FILE_END' || exit 1
+# @file assets/egress-relay.js
+SANDBOX_FILE_END
+
+    # Where the launcher binds things. A bind onto a path the image lacks
+    # needs more of the host than one onto a path it has.
+    mkdir -p /home/agent /egress || exit 1
+    : > /egress-life || exit 1
