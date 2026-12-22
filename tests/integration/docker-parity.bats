@@ -173,7 +173,10 @@ stage() { FAKE_DOCKER_STATE="$WORLD" FAKE_DOCKER_LOG=/dev/null FAKE_DOCKER_ARGV=
     same claude --sandbox-ro "$TESTDIR/data one" --sandbox-rw="$TESTDIR/data two" \
         --sandbox-ro=fixtures --sandbox-ro "$TESTDIR/data one/file.csv" --sandbox-ro "$TESTDIR/data one"
     assert_session
-    grep -qxF -- "$TESTDIR/data one:$TESTDIR/data one:ro" "$FAKE_DOCKER_ARGV" || fail_with "the scenario mounted nothing"
+    # The physical path, which is what gets mounted: on macOS the temp tree
+    # is /private/var/folders, reached as /var/folders.
+    local one; one=$(cd "$TESTDIR/data one" && pwd -P)
+    grep -qxF -- "$one:$one:ro" "$FAKE_DOCKER_ARGV" || fail_with "the scenario mounted nothing"
     # A directory that contains the project, either way.
     same claude --sandbox-ro ..
     same claude --sandbox-rw ..
@@ -181,8 +184,11 @@ stage() { FAKE_DOCKER_STATE="$WORLD" FAKE_DOCKER_LOG=/dev/null FAKE_DOCKER_ARGV=
 
 @test "parity: the mounts that are refused" {
     mkdir -p "$TESTDIR/both"
-    same claude --sandbox-ro /etc
+    # /usr and not /etc: on macOS /etc is a link to /private/etc, which no
+    # rule reserves, so there it is mounted and not refused.
+    same claude --sandbox-ro /usr
     [ "$RAN_DOCKER" -eq 0 ] || fail_with "a refused mount still ran docker"
+    case "$output" in *"is a system path inside the container"*) ;; *) fail_with "the scenario was not refused as a system path" ;; esac
     same claude --sandbox-ro "$HOME"
     same claude --sandbox-rw "$TESTDIR"
     same claude --sandbox-ro .
@@ -297,7 +303,7 @@ stage() { FAKE_DOCKER_STATE="$WORLD" FAKE_DOCKER_LOG=/dev/null FAKE_DOCKER_ARGV=
     export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
     stage docker volume create claude-profile-work-testuser >/dev/null
     FAKE_DOCKER_GPUS='NVIDIA A' FAKE_DOCKER_APPARMOR=1 FAKE_DOCKER_LEGACY_PROJECTS=1 \
-        same claude --sandbox-profile work --sandbox-ro "$TESTDIR/data one" --sandbox-rw /etc --sandbox-doctor
+        same claude --sandbox-profile work --sandbox-ro "$TESTDIR/data one" --sandbox-rw /usr --sandbox-doctor
     FAKE_DOCKER_API_VERSION=1.44 same claude --sandbox-doctor
     FAKE_DOCKER_INFO_RC=1 same claude --sandbox-doctor
     unset SANDBOX_NO_UPDATE_CHECK
