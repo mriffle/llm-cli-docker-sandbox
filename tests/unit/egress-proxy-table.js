@@ -20,6 +20,20 @@ const proxy = require(path.join(__dirname, '..', '..', 'src', 'assets', 'egress-
 
 let failed = 0;
 let ran = 0;
+
+// Nothing here may outlive the test or hold it up. Every program it starts
+// is ended with it, and a table that has not finished in a minute is a
+// failure that says so: a test that waits for ever takes the whole CI job
+// with it, and tells nobody which check it was.
+const started = [];
+function track(child) { started.push(child); return child; }
+function endAll() { for (const c of started) { try { c.kill('SIGKILL'); } catch (e) { /* gone */ } } }
+process.on('exit', endAll);
+const watchdog = setTimeout(() => {
+    console.log('FAIL the table did not finish in 60 seconds; the last check that ran was number ' + ran);
+    endAll();
+    process.exit(1);
+}, 60000);
 function check(name, got, want) {
     ran++;
     try {
@@ -529,7 +543,7 @@ async function socketGroup() {
         // Held open for reading and writing, as the launcher holds it.
         const holder = fs.openSync(life, fs.constants.O_RDWR);
         let err = '';
-        const child = spawn(process.execPath, [script, '--socket', sock, '--lifeline', life], { stdio: ['ignore', 'ignore', 'pipe'] });
+        const child = track(spawn(process.execPath, [script, '--socket', sock, '--lifeline', life], { stdio: ['ignore', 'ignore', 'pipe'] }));
         child.stderr.on('data', (d) => { err += d; });
         let exit = null;
         child.on('exit', (code, signal) => { exit = signal || code; });
@@ -560,7 +574,7 @@ async function socketGroup() {
         for (let round = 0; round < 15; round++) {
             fs.rmSync(path.join(dir, 'ready'), { force: true });
             const h = fs.openSync(life, fs.constants.O_RDWR);
-            const p = spawn(process.execPath, [script, '--socket', sock, '--lifeline', life], { stdio: 'ignore' });
+            const p = track(spawn(process.execPath, [script, '--socket', sock, '--lifeline', life], { stdio: 'ignore' }));
             let code = null;
             p.on('exit', (c, sig) => { code = sig || c; });
             // As tight as it can be made: watch for the file, close at once.
@@ -575,7 +589,7 @@ async function socketGroup() {
         // A lifeline nobody holds: the launcher is already gone. The proxy
         // ends at once, and does not wait for a writer that will never come.
         fs.rmSync(path.join(dir, 'ready'), { force: true });
-        const orphan = spawn(process.execPath, [script, '--socket', sock, '--lifeline', life], { stdio: 'ignore' });
+        const orphan = track(spawn(process.execPath, [script, '--socket', sock, '--lifeline', life], { stdio: 'ignore' }));
         let orphanExit = null;
         orphan.on('exit', (c, sig) => { orphanExit = sig || c; });
         const orphanEnded = await until(() => orphanExit !== null);
@@ -584,15 +598,20 @@ async function socketGroup() {
 
         // And a lifeline that is not a fifo is a mistake, said as one.
         fs.writeFileSync(path.join(dir, 'plain'), '');
-        const wrong = spawn(process.execPath, [script, '--socket', path.join(dir, 'w.sock'), '--lifeline', path.join(dir, 'plain')], { stdio: 'ignore' });
-        check('socket: a lifeline that is not a fifo is exit 1', await new Promise((resolve) => wrong.on('exit', resolve)), 1);
+        const wrong = track(spawn(process.execPath, [script, '--socket', path.join(dir, 'w.sock'), '--lifeline', path.join(dir, 'plain')], { stdio: 'ignore' }));
+        let wrongExit = null;
+        wrong.on('exit', (code, signal) => { wrongExit = signal || code; });
+        await until(() => wrongExit !== null);
+        check('socket: a lifeline that is not a fifo is exit 1', wrongExit, 1);
         check('socket: and nothing listens', fs.existsSync(path.join(dir, 'w.sock')), false);
 
         // An option it does not know stops it before it listens.
-        const bad = spawn(process.execPath, [script, '--socket', path.join(dir, 'b.sock'), '--no-such-option'], { stdio: ['ignore', 'ignore', 'pipe'] });
+        const bad = track(spawn(process.execPath, [script, '--socket', path.join(dir, 'b.sock'), '--no-such-option'], { stdio: ['ignore', 'ignore', 'pipe'] }));
         let badErr = '';
         bad.stderr.on('data', (d) => { badErr += d; });
-        const badExit = await new Promise((resolve) => bad.on('exit', resolve));
+        let badExit = null;
+        bad.on('exit', (code, signal) => { badExit = signal || code; });
+        await until(() => badExit !== null);
         check('socket: an unknown option is exit 64', badExit, 64);
         check('socket: and names the option', /--no-such-option/.test(badErr), true);
         check('socket: and nothing listens', fs.existsSync(path.join(dir, 'b.sock')), false);
@@ -600,13 +619,13 @@ async function socketGroup() {
         // The relay: TCP on loopback to the socket.
         fs.rmSync(path.join(dir, 'ready'), { force: true });
         const holder2 = fs.openSync(life, fs.constants.O_RDWR);
-        const child2 = spawn(process.execPath, [script, '--socket', sock, '--lifeline', life], { stdio: 'ignore' });
+        const child2 = track(spawn(process.execPath, [script, '--socket', sock, '--lifeline', life], { stdio: 'ignore' }));
         await until(() => fs.existsSync(path.join(dir, 'ready')));
         const relayScript = path.join(__dirname, '..', '..', 'src', 'assets', 'egress-relay.js');
         const free = await listen(net.createServer(), { port: 0, host: '127.0.0.1' });
         const relayPort = free.address().port;
         await new Promise((r) => free.close(r));
-        const relay = spawn(process.execPath, [relayScript, sock, String(relayPort)], { stdio: 'ignore' });
+        const relay = track(spawn(process.execPath, [relayScript, sock, String(relayPort)], { stdio: 'ignore' }));
         const viaRelay = async () => new Promise((resolve) => {
             const c = net.connect(relayPort, '127.0.0.1');
             let got = '';
@@ -619,7 +638,9 @@ async function socketGroup() {
         await until(() => { viaRelay().then((a) => { relayed = relayed || a; }); return relayed !== ''; });
         check('socket: the relay carries a connection to the proxy', relayed, 'HTTP/1.1 405 Method Not Allowed');
         relay.kill(); fs.closeSync(holder2);
-        await new Promise((r) => child2.on('exit', r));
+        let exit2 = null;
+        child2.on('exit', (code, signal) => { exit2 = signal || code; });
+        check('socket: that proxy ends with its lifeline too', [await until(() => exit2 !== null), exit2], [true, 0]);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -632,6 +653,7 @@ async function socketGroup() {
     else if (group === 'live') await liveGroup();
     else if (group === 'socket') await socketGroup();
     else { console.log('usage: egress-proxy-table.js parser|policy|live|socket'); process.exit(64); }
+    clearTimeout(watchdog);
     console.log(ran + ' checks, ' + failed + ' failed');
     process.exit(failed ? 1 : 0);
 })().catch((e) => { console.log('FAIL the table itself threw: ' + (e && e.stack || e)); process.exit(1); });

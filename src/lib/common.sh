@@ -1515,7 +1515,7 @@ apptainer_preflight() {
     seccomp_asset "$(apptainer_arch)" session > "$profile"
 
     sif=$(sif_path)
-    if [ -n "${FORCE:-}" ] || ! sif_is_current "$(asset_sha "$(def_content)")"; then
+    if [ -n "${FORCE:-}" ] || ! sif_is_current "$(asset_sha "$DEF_TEXT")"; then
         sif="$SANDBOX_BUILD_DIR/trial.sif"
         if ! trial_build "$sif"; then
             oops "Apptainer is installed, but this account cannot build an image with it."
@@ -1649,6 +1649,11 @@ print_apptainer_use() {
 # ---- modes ----------------------------------------------------------------
 
 do_install() {
+    # Worked out once, and in a statement of its own: a failure inside a
+    # command substitution that is an argument goes unnoticed, and what
+    # would be written is an empty definition file.
+    if wants_apptainer; then DEF_TEXT=$(def_content); fi
+
     preflight
 
     step "Installing the $AGENT_NAME sandbox (v$INSTALLER_VERSION)"
@@ -1670,7 +1675,7 @@ do_install() {
         install_asset "$SRC_DIR/Dockerfile" 644 "$ASSET_DOCKERFILE" dockerfile_sha
     fi
     if wants_apptainer; then
-        install_asset "$(def_path)" 644 "$(def_content)" def_sha
+        install_asset "$(def_path)" 644 "$DEF_TEXT" def_sha
     fi
 
     mkdir -p "$BIN_DIR" || die "cannot create $BIN_DIR"

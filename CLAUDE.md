@@ -430,9 +430,13 @@ runs under `pwsh` on the Linux runner.
   wrote its `ready` file when it was listening and opened its lifeline
   afterwards. A launcher that died in between left a proxy blocked for ever
   in `open()` on a fifo with no writer: on the host's network, and never
-  exiting. The lifeline is now opened first, without blocking, and a fifo
-  nobody holds reads as closed. The kernel reports no hang-up on a fifo that
-  never had a writer, so that case is a `read()`, not a wait.
+  exiting. The second version opened the fifo first, without blocking, and
+  waited for the kernel to say it had closed. Linux says nothing for a fifo
+  that never had a writer, and on macOS nothing arrived at all: the table
+  test waited on a proxy that never exited, and the job ran to its time
+  limit with no output. The proxy now reads the fifo four times a second,
+  and end of file is the answer. The table test ends whatever it started
+  and fails after a minute, naming the check it had reached.
 - **Read a machine to explain a failure, never to predict one.** v1.7.0's
   lesson, applied to the Apptainer installer: whether an account can build an
   image is a trial build, and whether a container is filtered, unprivileged

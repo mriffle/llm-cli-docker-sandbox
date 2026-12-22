@@ -2699,7 +2699,7 @@ apptainer_preflight() {
     seccomp_asset "$(apptainer_arch)" session > "$profile"
 
     sif=$(sif_path)
-    if [ -n "${FORCE:-}" ] || ! sif_is_current "$(asset_sha "$(def_content)")"; then
+    if [ -n "${FORCE:-}" ] || ! sif_is_current "$(asset_sha "$DEF_TEXT")"; then
         sif="$SANDBOX_BUILD_DIR/trial.sif"
         if ! trial_build "$sif"; then
             oops "Apptainer is installed, but this account cannot build an image with it."
@@ -2833,6 +2833,11 @@ print_apptainer_use() {
 # ---- modes ----------------------------------------------------------------
 
 do_install() {
+    # Worked out once, and in a statement of its own: a failure inside a
+    # command substitution that is an argument goes unnoticed, and what
+    # would be written is an empty definition file.
+    if wants_apptainer; then DEF_TEXT=$(def_content); fi
+
     preflight
 
     step "Installing the $AGENT_NAME sandbox (v$INSTALLER_VERSION)"
@@ -2854,7 +2859,7 @@ do_install() {
         install_asset "$SRC_DIR/Dockerfile" 644 "$ASSET_DOCKERFILE" dockerfile_sha
     fi
     if wants_apptainer; then
-        install_asset "$(def_path)" 644 "$(def_content)" def_sha
+        install_asset "$(def_path)" 644 "$DEF_TEXT" def_sha
     fi
 
     mkdir -p "$BIN_DIR" || die "cannot create $BIN_DIR"
@@ -5827,6 +5832,7 @@ const MAX_HEAD = 8192;            // a request's header block, in bytes
 const HEAD_TIMEOUT_MS = 30000;    // how long a client has to send one
 const CONNECT_TIMEOUT_MS = 20000; // per address tried
 const DRAIN_MS = 2000;            // how long a refused client is still read
+const LIFELINE_POLL_MS = 250;     // how often the lifeline is looked at
 
 // ---------------------------------------------------------------------------
 // Addresses. One form inside: { family: 4 | 6, bytes: [...] }. An IPv4
@@ -6270,9 +6276,14 @@ function main() {
     // The lifeline first, and held before anything says "ready": a launcher
     // that goes away a moment after starting this must still end it.
     //
-    // Opened without blocking. A plain open of a fifo waits for a writer, and
-    // if the launcher is already gone that wait never ends. This way the
-    // open returns at once, and a fifo nobody holds reads as closed.
+    // Opened without blocking, and then simply read, a few times a second.
+    // A fifo that no process has open for writing reads as end of file, and
+    // that is the whole test. Two other ways were tried and are not used:
+    //   - a plain open waits for a writer, and if the launcher is already
+    //     gone that wait never ends
+    //   - waiting to be told the fifo has closed depends on the kernel
+    //     saying so, which Linux does not do for a fifo that never had a
+    //     writer, and which did not arrive at all on macOS
     if (args.lifeline) {
         let fd;
         try {
@@ -6282,23 +6293,26 @@ function main() {
             log('FATAL', 'lifeline', args.lifeline, String(e.code || e.message));
             process.exit(1);
         }
-        // Nobody holding it reads as end of file, here and now. The kernel
-        // does not report a hang-up for a fifo that never had a writer, so
-        // waiting to be told would be waiting for ever.
-        let held = true;
-        try {
-            held = fs.readSync(fd, Buffer.alloc(64), 0, 64, null) > 0;
-        } catch (e) {
-            if (e.code !== 'EAGAIN' && e.code !== 'EWOULDBLOCK') {
-                log('FATAL', 'lifeline', String(e.code || e.message));
-                process.exit(1);
+        const scratch = Buffer.alloc(256);
+        const held = () => {
+            for (;;) {
+                let n;
+                try {
+                    n = fs.readSync(fd, scratch, 0, scratch.length, null);
+                } catch (e) {
+                    // Nothing to read, and somebody could still write: held.
+                    if (e.code === 'EAGAIN' || e.code === 'EWOULDBLOCK') return true;
+                    log('FATAL', 'lifeline', String(e.code || e.message));
+                    process.exit(1);
+                }
+                if (n === 0) return false;
+                // Whatever was written is of no interest; look again.
             }
-        }
-        if (!held) { log('lifeline is not held by anyone, exiting'); process.exit(0); }
-        const life = new net.Socket({ fd, readable: true, writable: false });
-        life.on('data', () => {});
-        life.on('end', () => { log('lifeline closed, exiting'); process.exit(0); });
-        life.on('error', (e) => { log('FATAL', 'lifeline', String(e.code || e.message)); process.exit(1); });
+        };
+        if (!held()) { log('lifeline is not held by anyone, exiting'); process.exit(0); }
+        setInterval(() => {
+            if (!held()) { log('lifeline closed, exiting'); process.exit(0); }
+        }, LIFELINE_POLL_MS);
     }
 
     const server = createProxy({ allowHost: args.hostServices, log });

@@ -1492,11 +1492,20 @@ up with it.
 - **Readiness:** the file `ready` in the socket's directory, written after
   the socket is listening **and after the lifeline is held**. The socket is
   created mode 0600 (the umask is set before `listen`).
-- **The lifeline is opened first, without blocking, and a fifo nobody holds
-  ends the proxy at once.** The first version opened it after writing
-  `ready`. A launcher gone in between left the proxy in `open()`, waiting
-  for a writer for ever, on the host's network. Found by the real-Apptainer
-  tier, whose test closed the fifo the moment the proxy was ready.
+- **The lifeline is opened first, without blocking, and then read four
+  times a second: a fifo no process has open for writing reads as end of
+  file, and that ends the proxy.** So it is gone within a quarter of a
+  second of the launcher, and at once if the launcher was already gone.
+  Two simpler ways were built first and both were wrong:
+  - *Open it like a file, after writing `ready`.* A launcher gone in
+    between left the proxy in `open()`, waiting for a writer for ever, on
+    the host's network. Found by the real-Apptainer tier, whose test closed
+    the fifo the moment the proxy was ready.
+  - *Open it without blocking and wait to be told it has closed.* Linux
+    reports no hang-up for a fifo that never had a writer, and on macOS,
+    where the table test also runs, no end ever arrived: the first CI run
+    hung there until its time limit. The proxy only ever runs on Linux, but
+    a mechanism that needs the kernel's cooperation was the wrong one.
 - **Answers:** 200 and the tunnel; 400 for a request line that is not
   `CONNECT host:port HTTP/1.x`; 403 for a refused destination; 405, with
   `Allow: CONNECT` and a line saying to use https, for any other method
@@ -2465,8 +2474,14 @@ is public and the report was given to work from, not to publish.
 - "Ready" written before the lifeline is held: a launcher that dies in
   between leaves the proxy waiting in `open()` for ever. Open the fifo
   first, and without blocking.
-- A fifo that never had a writer reports no hang-up to `poll`. Waiting to
-  be told it is closed is waiting for ever; `read()` returns 0 at once.
+- A fifo that never had a writer reports no hang-up to `poll`, and on
+  macOS node was never told that a fifo had closed at all. Waiting to be
+  told is waiting for ever; `read()` returns 0 at once, everywhere. The
+  proxy reads on a timer.
+- A test that waits for a process to exit, with no limit, turns a bug into
+  a CI job that runs to its time limit and says nothing. The proxy's table
+  ends everything it started and gives up after a minute, saying which
+  check it had reached.
 - A step in a stub must not assume a directory a Docker-only step made.
   The Codex image had no `/opt/agent-sandbox`.
 - `pkill -f` with a pattern that is also in the command line of the shell
