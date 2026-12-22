@@ -1789,6 +1789,10 @@ or narrows items 6, 7, 10, 13 and 14 above:
 - Not tried: writing an AppArmor profile for it by hand. The PPA's package
   shows that a profile is the difference, and loading one needs root, as
   §5.6's `sandbox-userns` profile does for Docker.
+- **The owner was offered a second throwaway run to measure that, and
+  declined (2026-12-22): nothing is to change on account of this.** The
+  design stands as it is: such a machine is refused by the installer's
+  own test, with an explanation, and Docker there is unaffected.
 
 **What follows for the work:**
 - **M1's `apptainer` CI job runs on `ubuntu-24.04`**, pinned, with the PPA
