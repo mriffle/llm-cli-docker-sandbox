@@ -1533,6 +1533,53 @@ to be the longest milestone by a wide margin.
     it on.
   - A result that breaks part of the design is dealt with here, before the
     Apptainer code exists; that is the reason for the order.
+  - **The script is `tools/apptainer-cluster-check.sh`** (prepared in M0).
+    One file, nothing else needed: copy it to the node and run
+    `bash apptainer-cluster-check.sh`, with any scratch or project
+    directories as arguments to have their filesystems tested too. It
+    writes `apptainer-check-report-<time>.txt` beside itself and removes
+    everything else it made. What it does, in order:
+    1. *The machine and its Apptainer:* kernel, distribution, user
+       namespaces, AppArmor and SELinux, the account's subordinate ID
+       ranges, whether the install has a setuid starter, the site
+       configuration's relevant lines, any `APPTAINER*` variables a module
+       has exported, and whether the shell has proxy variables set.
+    2. *The build:* `node:24-slim` plus an `apt-get install` and a compile
+       in `%post`, with the installer's command (`--fakeroot
+       --ignore-fakeroot-command`). If that fails it tries `--fakeroot`
+       alone and no flag at all, to say more about why; and if nothing
+       builds it converts the base image, which needs no `%post`, so that
+       "can run, cannot build" still gets the rest of the report.
+    3. *Each filesystem* (the data directory in the home, the cache, `/tmp`,
+       `TMPDIR`, the runtime directory, `/dev/shm`, any given): a fifo
+       opened read-write, a lock that must exclude a second holder, and,
+       from inside a container, a unix socket and SQLite in WAL mode. Then
+       a container started from the image copied into the data directory.
+    4. *A session under the §5.6 flags,* with the spike's proxy and relay:
+       each flag alone first, so that a refusal is named; then the §3.1
+       checks from inside (the filter, no privileges, no capabilities, the
+       PID namespace, the read-only image, `/tmp` capacity, the
+       environment, the binds including a path with a comma and a colon and
+       a read-only parent given last, no interface and no route, the four
+       API hosts through the proxy, the proxy's refusals, `clone3` and the
+       `ptrace` rules by the compiled helper); nesting under the second
+       profile; `--nv` where there is a native GPU; and the lifeline. On an
+       install with a setuid starter the whole session runs twice, as
+       installed and with `--userns`.
+  - It carries the Appendix B profiles for amd64 and arm64, generated for
+    it with that appendix's resolver from the pinned moby tag. They are the
+    first use of those profiles outside the spike, and M1's
+    `tools/gen-seccomp.sh` output must come out the same: 50 and 49 rules.
+  - **Checked on the spike's machine** (WSL2, Apptainer 1.4.5): 67 checks,
+    none failing, 27 s, and every result agrees with §3.1. With a stand-in
+    `apptainer` that fails every build from a `.def`, it takes the
+    conversion path and the session checks still run. Nothing else has run
+    it; that is what it is for.
+  - One thing it can show that the plan has not considered: a node that
+    reaches the internet only through a site's own HTTP proxy. The egress
+    proxy connects out directly, so there every API host would fail. The
+    script reports the proxy variables it finds set so that such a result
+    can be read for what it is.
 - **During M0: the GitHub runner check (D22).** Answers §8 item 7, and is
   the one AppArmor machine (item 10) reachable without the owner.
   - A small temporary workflow that installs Apptainer from its official
