@@ -61,8 +61,12 @@
 > - The details settled along the way are in §2.3. One was a question for
 >   the owner, and he answered it: `SANDBOX_WORKDIR=/opt` is refused (D33).
 > - The cluster script is `tools/apptainer-cluster-check.sh` (§7).
->   **One thing waits on the owner:** his run of the script on a cluster
->   node. **M1 does not start until that result is in (D21).**
+>   **The owner ran it on a cluster node on 2026-12-22 (D21), and the
+>   result is in §8.2: 70 checks, none failing.** The design holds there
+>   as it stands: an account with no subordinate ID range builds the
+>   image, the home is GPFS and takes everything asked of it, and every
+>   session check passes. Nothing in the design changes. **M1 may start
+>   when the owner says so**; he has not yet.
 > - **The GitHub runner check has been run (D22, 2026-12-22)**, with the
 >   owner's go-ahead, and its branch deleted. §8.1 has the results. In
 >   short: on **Ubuntu 24.04**, x86 and arm64, with Apptainer 1.6.1 from the
@@ -1721,6 +1725,9 @@ longer a condition.
     **The owner tests this himself between M0 and M1 (D21, §7).** One
     cluster is one data point: what that node does not have (a setuid
     install, say, or Lustre) stays unmeasured and falls under D20.
+    **Done, 2026-12-22 (§8.2):** no subuid entry and GPFS are measured,
+    and pass. An Enterprise Linux kernel, a setuid install on a cluster,
+    NFS and Lustre are still not.
 12. **A GPU on native Linux.** Only the WSL2 arrangement is measured (§5.6).
 13. **A real 1.5 or 1.6 install.** The unpacked 1.6.1 could not pack a SIF, so
     its build is measured only as far as `%post`. 1.6 also changed how
@@ -1807,6 +1814,73 @@ or narrows items 6, 7, 10, 13 and 14 above:
   message a user sees, so its wording goes to the owner in M1.
 - The cluster script now reports a refused plain `unshare` as information,
   and lists the AppArmor profiles named for Apptainer.
+
+### 8.2 The cluster check (2026-12-22)
+
+The owner ran `tools/apptainer-cluster-check.sh` himself on a node of a
+university cluster, in an interactive job under its grid scheduler, and
+passed the report on. **70 checks, none failing.** The host's name, the
+account and its paths are left out of this file on purpose: the repository
+is public and the report was given to work from, not to publish.
+
+**The machine:**
+- Ubuntu 22.04.5, kernel 5.15, x86_64. No AppArmor restriction on user
+  namespaces (the sysctl does not exist on 22.04), and a plain
+  `unshare -Ur` works.
+- Apptainer **1.6.1, unprivileged only**: no setuid starter, and the
+  site's configuration has `allow setuid = no`. Site binds are the stock
+  two (`/etc/localtime`, `/etc/hosts`); `always use nv = no`.
+- **No subordinate ID range for the account**, in `/etc/subuid` or
+  `/etc/subgid`. This is the case the spike could only simulate.
+- **The home directory is GPFS**; `/tmp` is a local ext filesystem.
+- The scheduler sets `TMPDIR` to a directory of the job's own under
+  `/tmp`. `XDG_RUNTIME_DIR` is not set.
+- No proxy variables: the node reaches the internet directly.
+- No GPU on the node, and no `APPTAINER*` variables in the shell.
+
+**What it answers (item 11):**
+- **The build works for that account**, with the installer's command
+  (`--fakeroot --ignore-fakeroot-command`), in a root-mapped namespace,
+  building under local `/tmp`: 61 s, a 141 MB image.
+- **GPFS takes everything the design puts on the home filesystem.** In
+  the data directory and the cache directory: a fifo, a lock that
+  excludes a second holder, a unix socket, SQLite in WAL mode; and a
+  container starts from an image kept there.
+- **`--net --network=none` and `--security seccomp:` are accepted**, and
+  a missing profile stops the launch.
+- **Every session check passes**, with the same results as §3.1 and
+  §8.1: the filter on (`Seccomp: 2`), no privileges, no capabilities,
+  `appinit` as PID 1, a read-only image, `/tmp` taking 100 MB, the
+  environment clean and an awkward value intact, nothing of the host's
+  home visible, the binds (a comma and a colon in a path; a read-only
+  parent given after the writable directory inside it), no interface, no
+  route and no DNS inside, the four API hosts through the proxy, the
+  proxy's four refusals, `clone3` ENOSYS traced and untraced, the two
+  `ptrace` requests refused and a plain attach allowed.
+- The nested profile lets a session nest containers (D7's probe).
+- The lifeline works: the proxy is gone 0.1 s after its fifo closes.
+
+**What it leaves unmeasured.** One cluster is one data point:
+- an Enterprise Linux 8 or 9 kernel, and a cluster's setuid install (the
+  only setuid measurement is §8.1's, on Ubuntu 24.04)
+- NFS and Lustre
+- a GPU on native Linux (item 12); this node has none
+- a node with no direct route to the internet, which is common for batch
+  nodes and would need the site's proxy (§7)
+- any filesystem but the home and `/tmp`: the run was given the
+  placeholder path from the instructions, which did not exist. Nothing
+  rests on that. A project is only bind-mounted, and what the design
+  keeps on disk is in the home and under `/tmp`, both tested.
+
+**Two things for M2 to take from it**, neither a change to a decision:
+- With no `XDG_RUNTIME_DIR`, the session directory fell to `/tmp`, as
+  §5.6 step 2 orders it, and that worked.
+- Under a scheduler `TMPDIR` is the job's own directory, removed when the
+  job ends. §5.6 puts the session's `work/` and `home/` in "local `/tmp`
+  by default". Using `TMPDIR` when it is set, and `/tmp` otherwise, would
+  put them where the site expects a job's scratch files and get them
+  cleaned up with the job. Where a session's files go is something a user
+  can see, so it is a question for the owner when M2 reaches it.
 
 ## 9. Testing
 
