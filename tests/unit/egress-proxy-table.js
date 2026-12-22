@@ -553,6 +553,41 @@ async function socketGroup() {
         check('socket: with status 0', exit, 0);
         check('socket: and says why', /lifeline/.test(err), true);
 
+        // The lifeline is held before the proxy says it is ready. A launcher
+        // that goes away the instant it sees `ready` must still end the
+        // proxy; one that opened the fifo only afterwards would wait for a
+        // writer for ever. Many times, because it was a race.
+        for (let round = 0; round < 15; round++) {
+            fs.rmSync(path.join(dir, 'ready'), { force: true });
+            const h = fs.openSync(life, fs.constants.O_RDWR);
+            const p = spawn(process.execPath, [script, '--socket', sock, '--lifeline', life], { stdio: 'ignore' });
+            let code = null;
+            p.on('exit', (c, sig) => { code = sig || c; });
+            // As tight as it can be made: watch for the file, close at once.
+            while (!fs.existsSync(path.join(dir, 'ready')) && code === null) await wait(1);
+            fs.closeSync(h);
+            const ended = await until(() => code !== null);
+            if (!ended) p.kill('SIGKILL');
+            check('socket: closing the lifeline the moment it is ready ends it (round ' + round + ')', [ended, code], [true, 0]);
+            if (!ended) break;
+        }
+
+        // A lifeline nobody holds: the launcher is already gone. The proxy
+        // ends at once, and does not wait for a writer that will never come.
+        fs.rmSync(path.join(dir, 'ready'), { force: true });
+        const orphan = spawn(process.execPath, [script, '--socket', sock, '--lifeline', life], { stdio: 'ignore' });
+        let orphanExit = null;
+        orphan.on('exit', (c, sig) => { orphanExit = sig || c; });
+        const orphanEnded = await until(() => orphanExit !== null);
+        if (!orphanEnded) orphan.kill('SIGKILL');
+        check('socket: with nobody holding the lifeline it ends at once', [orphanEnded, orphanExit], [true, 0]);
+
+        // And a lifeline that is not a fifo is a mistake, said as one.
+        fs.writeFileSync(path.join(dir, 'plain'), '');
+        const wrong = spawn(process.execPath, [script, '--socket', path.join(dir, 'w.sock'), '--lifeline', path.join(dir, 'plain')], { stdio: 'ignore' });
+        check('socket: a lifeline that is not a fifo is exit 1', await new Promise((resolve) => wrong.on('exit', resolve)), 1);
+        check('socket: and nothing listens', fs.existsSync(path.join(dir, 'w.sock')), false);
+
         // An option it does not know stops it before it listens.
         const bad = spawn(process.execPath, [script, '--socket', path.join(dir, 'b.sock'), '--no-such-option'], { stdio: ['ignore', 'ignore', 'pipe'] });
         let badErr = '';

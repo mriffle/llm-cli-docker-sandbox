@@ -7,6 +7,7 @@
 #   [unit]  src/lib/common.sh functions in isolation
 #   [intg]  the built installers and launchers against a scripted fake docker
 #   [e2e]   real docker: real images, real UIDs, real volumes
+#   [e2e-apptainer]  real apptainer: real images, real containers, the real proxy
 #
 # Tiers whose tools are missing are skipped loudly, never silently. Vendor the
 # tools first with tools/fetch-tools.sh (no root required).
@@ -23,14 +24,15 @@ cd "$ROOT" || exit 1
 
 FAILED=0
 SKIPPED=''
-RUN_TIERS='build lint unit intg e2e'
+ALL_TIERS='build lint unit intg e2e e2e-apptainer'
+RUN_TIERS=$ALL_TIERS
 NO_E2E=''
 
 for arg in "$@"; do
     case "$arg" in
         --no-e2e) NO_E2E=1 ;;
-        build|lint|unit|intg|e2e) [ "$RUN_TIERS" = 'build lint unit intg e2e' ] && RUN_TIERS=''; RUN_TIERS="$RUN_TIERS $arg" ;;
-        -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+        build|lint|unit|intg|e2e|e2e-apptainer) [ "$RUN_TIERS" = "$ALL_TIERS" ] && RUN_TIERS=''; RUN_TIERS="$RUN_TIERS $arg" ;;
+        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
         *) printf 'test: unknown argument: %s\n' "$arg" >&2; exit 64 ;;
     esac
 done
@@ -200,6 +202,26 @@ if wants e2e; then
         skip "e2e: no reachable docker daemon (on WSL, enable Docker Desktop's WSL integration)"
     else
         run_bats "e2e tests" "$ROOT/tests/e2e"
+    fi
+fi
+
+# Its own tier, and not more files in tests/e2e: the machines that have a
+# Docker daemon and the machines that have an Apptainer are mostly different
+# machines, and CI gives each a job of its own.
+if wants e2e-apptainer; then
+    head_of e2e-apptainer "real apptainer"
+    if [ -n "$NO_E2E" ]; then
+        skip "e2e-apptainer: --no-e2e given"
+    elif [ "$(uname -s)" != Linux ]; then
+        skip "e2e-apptainer: Apptainer runs on Linux only"
+    elif ! have apptainer || ! apptainer --version >/dev/null 2>&1; then
+        if [ -n "${SANDBOX_E2E_REQUIRE_APPTAINER_RUNTIME:-}" ]; then
+            bad "e2e-apptainer: apptainer is not installed, and SANDBOX_E2E_REQUIRE_APPTAINER_RUNTIME is set"
+        else
+            skip "e2e-apptainer: apptainer is not installed"
+        fi
+    else
+        run_bats "e2e tests against apptainer" "$ROOT/tests/e2e-apptainer"
     fi
 fi
 

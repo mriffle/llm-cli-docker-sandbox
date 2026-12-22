@@ -165,7 +165,8 @@ From: node:24-slim
 //
 // It writes a file named `ready` beside the socket once it is listening, and
 // exits when the lifeline, a fifo the launcher holds open, reaches its end:
-// a proxy must not outlive the session it serves.
+// a proxy must not outlive the session it serves. The lifeline is open
+// before `ready` is written, and one that nobody holds ends the proxy at once.
 //
 // No dependencies beyond node itself. Kept to what node 18 has, because the
 // tests run it with whatever node the machine running them has.
@@ -621,6 +622,40 @@ function main() {
         if (fs.lstatSync(args.socket).isSocket()) fs.unlinkSync(args.socket);
     } catch (e) { /* nothing there */ }
 
+    // The lifeline first, and held before anything says "ready": a launcher
+    // that goes away a moment after starting this must still end it.
+    //
+    // Opened without blocking. A plain open of a fifo waits for a writer, and
+    // if the launcher is already gone that wait never ends. This way the
+    // open returns at once, and a fifo nobody holds reads as closed.
+    if (args.lifeline) {
+        let fd;
+        try {
+            fd = fs.openSync(args.lifeline, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+            if (!fs.fstatSync(fd).isFIFO()) throw Object.assign(new Error('not a fifo'), { code: 'ENOTFIFO' });
+        } catch (e) {
+            log('FATAL', 'lifeline', args.lifeline, String(e.code || e.message));
+            process.exit(1);
+        }
+        // Nobody holding it reads as end of file, here and now. The kernel
+        // does not report a hang-up for a fifo that never had a writer, so
+        // waiting to be told would be waiting for ever.
+        let held = true;
+        try {
+            held = fs.readSync(fd, Buffer.alloc(64), 0, 64, null) > 0;
+        } catch (e) {
+            if (e.code !== 'EAGAIN' && e.code !== 'EWOULDBLOCK') {
+                log('FATAL', 'lifeline', String(e.code || e.message));
+                process.exit(1);
+            }
+        }
+        if (!held) { log('lifeline is not held by anyone, exiting'); process.exit(0); }
+        const life = new net.Socket({ fd, readable: true, writable: false });
+        life.on('data', () => {});
+        life.on('end', () => { log('lifeline closed, exiting'); process.exit(0); });
+        life.on('error', (e) => { log('FATAL', 'lifeline', String(e.code || e.message)); process.exit(1); });
+    }
+
     const server = createProxy({ allowHost: args.hostServices, log });
     server.on('error', (e) => { log('FATAL', 'cannot listen on', args.socket, String(e.code || e.message)); process.exit(1); });
     // The socket is its owner's alone from the moment it exists.
@@ -630,13 +665,6 @@ function main() {
         fs.writeFileSync(path.join(path.dirname(args.socket), 'ready'), '');
         log('listening on', args.socket, args.hostServices ? "(this machine's own addresses allowed)" : '');
     });
-
-    if (args.lifeline) {
-        fs.createReadStream(args.lifeline)
-            .on('data', () => {})
-            .on('end', () => { log('lifeline closed, exiting'); process.exit(0); })
-            .on('error', (e) => { log('FATAL', 'lifeline', String(e.code || e.message)); process.exit(1); });
-    }
 }
 
 module.exports = {

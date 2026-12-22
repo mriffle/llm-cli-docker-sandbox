@@ -31,6 +31,10 @@ jobs:
       - name: Vendor the test toolchain
         run: tools/fetch-tools.sh --with-pwsh
       - name: Lint, unit and integration tiers
+        env:
+          # The egress proxy's table test needs node. The runner has one, and
+          # a runner without it must fail here, not skip the trust boundary.
+          SANDBOX_REQUIRE_NODE: "1"
         run: tools/test.sh build lint unit intg
 
   # macOS matters for two reasons the Linux job cannot cover: BSD userland
@@ -50,6 +54,8 @@ jobs:
       - name: Vendor the test toolchain
         run: tools/fetch-tools.sh
       - name: Lint, unit and integration tiers
+        env:
+          SANDBOX_REQUIRE_NODE: "1"
         run: tools/test.sh build lint unit intg
 
   # Real images, real UIDs, real volumes. Only Linux runners have a Linux
@@ -82,6 +88,41 @@ jobs:
           # A daemon that cannot nest containers is a failure here, not a skip.
           SANDBOX_E2E_REQUIRE_APPTAINER: "1"
         run: tools/test.sh e2e
+
+  # The Apptainer runtime against a real Apptainer: the installers build both
+  # images from the generated definition files, containers are started under
+  # a session's own options, and the proxy and relay carry real connections.
+  #
+  # Pinned to ubuntu-24.04, with Apptainer from the Apptainer project's PPA.
+  # ubuntu-latest is 26.04, which the PPA does not serve, and Ubuntu's own
+  # apptainer package there comes without the AppArmor profile it needs to
+  # create a user namespace: it can neither build nor run (APPTAINER-PLAN.md,
+  # section 8.1). The PPA's package brings the profile, so this job loads
+  # nothing itself. Move the pin when the PPA serves the newer release.
+  apptainer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Apptainer from the Apptainer project's PPA
+        run: |
+          sudo add-apt-repository -y ppa:apptainer/ppa
+          sudo apt-get update
+          sudo apt-get install -y apptainer
+      - name: Show the Apptainer we are testing against
+        run: |
+          apptainer --version
+          uname -srm
+          cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true
+          ls /etc/apparmor.d | grep -i apptainer || true
+      - name: Vendor bats
+        run: tools/fetch-tools.sh
+      - name: End-to-end against real Apptainer
+        env:
+          # An Apptainer that is missing or cannot be used is a failure here,
+          # not a skip.
+          SANDBOX_E2E_REQUIRE_APPTAINER_RUNTIME: "1"
+        run: tools/test.sh e2e-apptainer
 
   # windows-latest can only run Windows containers, so the PowerShell suite's
   # behavioural tests live in the Linux job (under pwsh). What is verified

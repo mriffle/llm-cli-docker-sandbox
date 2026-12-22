@@ -4,6 +4,12 @@ Docker sandboxes for running Claude Code and Codex CLI in full-autonomy mode,
 delivered as four `curl | bash` / `irm | iex` installers. `README.md` is the
 user-facing guide; this file is for anyone changing the code.
 
+A second runtime, Apptainer, is being added on the branch `apptainer-runtime`
+for machines where Docker is not allowed. `APPTAINER-PLAN.md` is its design
+and its record: read the status block at its top before touching anything
+with "apptainer" in its name. As of M1 the installer can set it up
+(`--runtime apptainer`) and the launcher cannot yet start a session with it.
+
 ## The one rule
 
 **`install/` is generated. Never edit it directly.**
@@ -34,12 +40,25 @@ at a pinned moby tag. Re-run it when bumping the tag; never edit the JSON.
 
 The two Dockerfiles carry one more kind of comment, `# @docker-only: <reason>`.
 It is directly above a step that exists for Docker alone, and covers the
-instructions up to the next blank line. Nothing in the build reads it yet: the
-Apptainer work (`APPTAINER-PLAN.md`) will generate a second image definition
-from the same files and leave those steps out. Until then
-`tests/unit/images.bats` holds the Dockerfiles to the rules that makes
-possible, and `tests/e2e/image-layout.bats` builds each one without its marked
-steps. The markers ship in the installed Dockerfile on purpose.
+instructions up to the next blank line. The markers ship in the installed
+Dockerfile on purpose.
+
+**`install/claude.def` and `install/codex.def` are generated too**, and they
+are what reads those markers. `tools/gen-def.sh`, which `tools/build.sh` runs
+first, translates each Dockerfile into an Apptainer definition file: every
+unmarked `RUN` becomes a step of `%post`, `ENV` and `ARG` become exports, a
+marked block leaves nothing, and an instruction it does not know stops the
+build. What only Apptainer needs is hand-written, in
+`src/assets/<agent>.def.in` and the `def-*.in` fragments the two stubs share,
+whose `# @from`, `# @steps`, `# @environment` and `# @file PATH` lines the
+translator fills in. So a step is added to the Apptainer image by adding it to
+the Dockerfile, and a `.def` is never edited. The installers embed the
+generated file (`# @embed install/claude.def AS ASSET_DEF`: a path that starts
+with `install/` names a file the build has just made). The translator is not
+shipped. It runs here and in CI, on macOS too: bash 3.2 and BSD awk.
+
+The Apptainer seccomp profiles (`src/assets/seccomp-apptainer-*.json`) come
+out of `tools/gen-seccomp.sh` with the nested one. Never edit them either.
 
 ## Hard constraints
 
@@ -63,13 +82,14 @@ These are not style preferences. Each one has already broken the build.
 
 ## Tests
 
-Four tiers, `tools/test.sh [build|lint|unit|intg|e2e]`:
+Five tiers, `tools/test.sh [build|lint|unit|intg|e2e|e2e-apptainer]`:
 
 | Tier | What it drives |
 | --- | --- |
-| `unit` | `src/lib/common.sh` sourced directly |
-| `intg` | the built installers and launchers against a scripted fake `docker` |
+| `unit` | `src/lib/common.sh` sourced directly; the translator; the proxy's table |
+| `intg` | the built installers and launchers against a scripted fake `docker` and `apptainer` |
 | `e2e` | real Docker — real images, real UIDs, real volumes |
+| `e2e-apptainer` | real Apptainer — real builds, real containers, the proxy on the real network |
 
 Two files exist to hold a Docker user's experience still while the code
 around it changes, and both run v1.8.1 itself, from the released installers
@@ -85,6 +105,19 @@ kept in `tests/fixtures/v1.8.1` (never edit those):
   it, and starts sessions on the same volumes. It runs the launchers' own
   sessions, with `script(1)` standing in for the terminal `docker run -it`
   wants.
+
+The fake `apptainer` and `singularity` are **commands that are not there**
+(exit 127, nothing printed) unless a test sets `FAKE_APPTAINER=1` or
+`FAKE_SINGULARITY=1`. `tests/fixtures/fakebin` is first on `PATH` in every
+test, so without that rule every "Docker is missing" test would find an
+Apptainer and gain the pointer to it, and on a machine with a real Apptainer
+the fake is also what hides it. It follows that the product must never take
+`command -v apptainer` for "Apptainer is here": the test is that
+`apptainer --version` answers (`apptainer_version`).
+
+The egress proxy's tests (`tests/unit/proxy.bats`) need `node`, which the
+product never asks of a host. Without it they skip; CI sets
+`SANDBOX_REQUIRE_NODE=1`, which makes that a failure.
 
 The fake `docker`, `curl`, `tmux`, `wsl.exe`, `git` and `gh` live in
 `tests/fixtures/fakebin`. The last two are not optional niceties: the launcher
@@ -116,7 +149,12 @@ SANDBOX_FAKE_UNAME_S=Darwin bats tests/unit tests/integration
 
 `.github/workflows/test.yml` runs on push to `main` and on pull requests:
 `generated-files-are-fresh`, `lint-and-test`, `macos` (bash 3.2 + BSD),
-`e2e` (real Docker), `windows-smoke` (real PowerShell). Every job is
+`e2e` (real Docker), `apptainer` (real Apptainer), `windows-smoke` (real
+PowerShell). The `apptainer` job is pinned to `ubuntu-24.04` with the
+Apptainer project's PPA: on `ubuntu-latest` (26.04) Ubuntu's own package
+comes without the AppArmor profile it needs and can run nothing. The workflow
+does not start by itself on the work branch; run it by hand there with
+`gh workflow run test.yml --ref apptainer-runtime`. Every job is
 time-boxed, and `tools/test.sh` time-boxes each bats run, because a wedged
 test process otherwise hangs a job until the six-hour limit
 (`SANDBOX_TEST_TIMEOUT` overrides the default).
@@ -373,6 +411,34 @@ runs under `pwsh` on the Linux runner.
   now runs it, when `FAKE_TMUX_SERVER_ENV` is set, in the environment a real
   pane would have: the caller's settings removed, the server's applied. Assert
   on what the session was given, not on the text of the command.
+- **`( body ) || exit 1` does not stop a `set -e` body.** A subshell on the
+  left of `||` runs with `-e` ignored, whatever the body sets, so
+  `( set -e; false; echo reached ) || exit 1` prints `reached` and exits 0.
+  Bare, under the shell's own `set -e`, an `a && b` body does not stop
+  either. Both built an Apptainer image with nothing in it and reported
+  success. The translator closes each `RUN` body and tests `$?` on a line of
+  its own, and `tests/unit/images.bats` runs both kinds of failing body
+  through the generated script. The same trap is in bash itself: a function
+  called on the left of `||` or in an `if` runs without `-e`.
+- **An image step that both formats need must not rely on a Docker-only step
+  having run.** The proxy is written into `/opt/agent-sandbox`, and in the
+  Codex image the only step that made that directory was Docker's marked
+  install. The fake `apptainer` builds nothing, so only the real build found
+  it. Anything under `src/assets/*.def.in` gets built for real before it is
+  believed (`tools/test.sh e2e-apptainer`).
+- **Ready means everything is in place, the way out included.** The proxy
+  wrote its `ready` file when it was listening and opened its lifeline
+  afterwards. A launcher that died in between left a proxy blocked for ever
+  in `open()` on a fifo with no writer: on the host's network, and never
+  exiting. The lifeline is now opened first, without blocking, and a fifo
+  nobody holds reads as closed. The kernel reports no hang-up on a fifo that
+  never had a writer, so that case is a `read()`, not a wait.
+- **Read a machine to explain a failure, never to predict one.** v1.7.0's
+  lesson, applied to the Apptainer installer: whether an account can build an
+  image is a trial build, and whether a container is filtered, unprivileged
+  and off the network is a container asked from inside. `/proc/sys` and
+  `/etc/apparmor.d` are read only after one of those has failed, to say why,
+  and when they say nothing Apptainer's own error is shown.
 - **In pwsh, `"$_"` of a native stderr line is not its text.** An empty stderr
   line comes through `2>&1` as an ErrorRecord that stringifies to
   `System.Management.Automation.RemoteException`. Docker prints one just before

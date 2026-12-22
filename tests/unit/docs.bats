@@ -191,10 +191,65 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
 
 @test "CLAUDE.md's CI job names match the workflow" {
     local job
-    for job in generated-files-are-fresh lint-and-test macos e2e windows-smoke; do
+    for job in generated-files-are-fresh lint-and-test macos e2e apptainer windows-smoke; do
         assert_file_contains "$REPO_ROOT/CLAUDE.md" "$job"
         assert_file_contains "$REPO_ROOT/.github/workflows/test.yml" "$job"
     done
+}
+
+@test "CLAUDE.md says what else is generated, and how the Apptainer tests are kept off other machines" {
+    local f="$REPO_ROOT/CLAUDE.md" t
+    # The definition files are generated like the installers, and the
+    # translator is a tool that exists.
+    assert_file_contains "$f" 'install/claude.def'
+    assert_file_contains "$f" 'tools/gen-def.sh'
+    [ -x "$REPO_ROOT/tools/gen-def.sh" ]
+    assert_file_contains "$f" '# @docker-only'
+    for t in '# @from' '# @steps' '# @environment' '# @file'; do
+        assert_file_contains "$f" "$t"
+        grep -qF "            '$t" "$REPO_ROOT/tools/gen-def.sh" || fail_with "CLAUDE.md names the stub line $t but tools/gen-def.sh does not read it"
+    done
+    assert_file_contains "$REPO_ROOT/src/claude.sh" '# @embed install/claude.def AS ASSET_DEF'
+    # The tier and the seams it names are real.
+    assert_file_contains "$f" 'e2e-apptainer'
+    grep -q 'e2e-apptainer' "$REPO_ROOT/tools/test.sh"
+    [ -d "$REPO_ROOT/tests/e2e-apptainer" ]
+    for t in FAKE_APPTAINER=1 FAKE_SINGULARITY=1; do
+        assert_file_contains "$f" "$t"
+    done
+    grep -q 'FAKE_APPTAINER:-}" = 1 \] || exit 127' "$REPO_ROOT/tests/fixtures/fakebin/apptainer" \
+        || fail_with "the fake apptainer is no longer opt-in"
+    grep -q 'FAKE_SINGULARITY:-}" = 1 \] || exit 127' "$REPO_ROOT/tests/fixtures/fakebin/singularity" \
+        || fail_with "the fake singularity is no longer opt-in"
+    assert_file_contains "$f" 'SANDBOX_REQUIRE_NODE=1'
+    assert_file_contains "$REPO_ROOT/.github/workflows/test.yml" 'SANDBOX_REQUIRE_NODE: "1"'
+    assert_file_contains "$REPO_ROOT/.github/workflows/test.yml" 'SANDBOX_E2E_REQUIRE_APPTAINER_RUNTIME: "1"'
+    # The Apptainer job is on the release Apptainer's own packages serve.
+    grep -A3 '^  apptainer:$' "$REPO_ROOT/.github/workflows/test.yml" | grep -q 'runs-on: ubuntu-24.04' \
+        || fail_with "the apptainer CI job is not pinned to ubuntu-24.04"
+    assert_file_contains "$f" 'ubuntu-24.04'
+}
+
+@test "the installers carry the Apptainer seccomp profiles and definition file they were built with" {
+    local agent arch
+    for agent in claude codex; do
+        # The definition file, whole, inside the installer.
+        awk '/^__asset_ASSET_DEF\(\) \{$/ { on = 1; getline; next } on && /^__SANDBOX_ASSET_EOF__$/ { exit } on' \
+            "$REPO_ROOT/install/$agent.sh" > "$TESTDIR/$agent.def"
+        cmp -s "$TESTDIR/$agent.def" "$REPO_ROOT/install/$agent.def" \
+            || fail_with "install/$agent.sh does not embed install/$agent.def as it is"
+        for arch in AMD64 ARM64 NESTED_AMD64 NESTED_ARM64; do
+            grep -q "^__asset_ASSET_SECCOMP_$arch() {\$" "$REPO_ROOT/install/$agent.sh" \
+                || fail_with "install/$agent.sh does not carry the $arch profile"
+        done
+        awk '/^__asset_ASSET_SECCOMP_AMD64\(\) \{$/ { on = 1; getline; next } on && /^__SANDBOX_ASSET_EOF__$/ { exit } on' \
+            "$REPO_ROOT/install/$agent.sh" > "$TESTDIR/profile"
+        cmp -s "$TESTDIR/profile" "$REPO_ROOT/src/assets/seccomp-apptainer-amd64.json" \
+            || fail_with "install/$agent.sh carries another amd64 profile than src/assets has"
+    done
+    # The PowerShell installers set up Docker only, and carry neither.
+    refute_file_contains "$REPO_ROOT/install/claude.ps1" 'SCMP_ACT_TRACE'
+    refute_file_contains "$REPO_ROOT/install/claude.ps1" 'Bootstrap: docker'
 }
 
 @test "the README documents --sandbox-ro as both launchers implement it" {
