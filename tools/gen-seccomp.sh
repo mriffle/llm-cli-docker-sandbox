@@ -1,13 +1,30 @@
 #!/usr/bin/env bash
 #
-# gen-seccomp.sh — regenerate src/assets/seccomp-nested.json, the seccomp
-# profile --sandbox-apptainer applies in place of Docker's default.
+# gen-seccomp.sh — regenerate the seccomp profiles in src/assets, all of them
+# from Docker's own default profile at one pinned moby tag.
 #
-# It is Docker's own default profile with one change: the system calls that
-# create namespaces and mount filesystems, which the default allows only with
-# CAP_SYS_ADMIN, are allowed outright. Nothing else is opened — bpf,
-# perf_event_open, keyctl and the rest of what Docker blocks stay blocked,
-# which `--security-opt seccomp=unconfined` would not do.
+#   seccomp-nested.json
+#       What --sandbox-apptainer applies in place of Docker's default. It is
+#       the default with one change: the system calls that create namespaces
+#       and mount filesystems, which the default allows only with
+#       CAP_SYS_ADMIN, are allowed outright. Nothing else is opened — bpf,
+#       perf_event_open, keyctl and the rest of what Docker blocks stay
+#       blocked, which `--security-opt seccomp=unconfined` would not do.
+#
+#   seccomp-apptainer-<arch>.json
+#       Docker's default for a session under the Apptainer runtime, where
+#       there is no Docker to apply it. Apptainer reads a plain OCI document
+#       and cannot take the default as it is (APPTAINER-PLAN.md, Appendix B),
+#       so this is the default resolved the way Docker resolves it for a
+#       container that holds no capabilities, one file an architecture, with
+#       two rules rewritten: clone3 is answered with ENOSYS by a TRACE rule,
+#       because Apptainer ignores a rule's own errno, and ptrace may not ask
+#       for seccomp events, because a tracer that did could wave that clone3
+#       through.
+#
+#   seccomp-apptainer-nested-<arch>.json
+#       seccomp-nested.json resolved the same way, for --sandbox-apptainer
+#       under the Apptainer runtime.
 #
 # The default profile moves with Docker (new system calls get added to its
 # allowlist), so re-run this when bumping MOBY_REF and commit the result:
@@ -21,6 +38,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 OUT="$ROOT/src/assets/seccomp-nested.json"
+ASSETS="$ROOT/src/assets"
 MOBY_REF=${MOBY_REF:-docker-v29.10.2}
 URL="https://raw.githubusercontent.com/moby/moby/$MOBY_REF/vendor/github.com/moby/profiles/seccomp/default.json"
 
@@ -37,13 +55,15 @@ if [ -z "$src" ]; then
     src=$tmp
 fi
 
-python3 - "$src" "$OUT" <<'PY'
+python3 - "$src" "$OUT" "$ASSETS" <<'PY'
+import copy
 import json
 import sys
 import textwrap
 
-src, out = sys.argv[1], sys.argv[2]
+src, out, assets = sys.argv[1], sys.argv[2], sys.argv[3]
 profile = json.load(open(src))
+default = copy.deepcopy(profile)
 
 # What a nested, unprivileged container runtime needs: a user namespace, the
 # other namespaces inside it, and mounts inside those.
@@ -88,41 +108,129 @@ def wrapped(value, indent):
     return "[\n" + "\n".join(pad + line for line in lines) + "\n" + " " * (indent - 1) + "]"
 
 
-lines = ["{"]
-top = [k for k in profile if k != "syscalls"]
-for key in top:
-    value = profile[key]
-    if isinstance(value, list):
-        lines.append(' "%s": [' % key)
-        lines.extend("  %s%s" % (compact(v), "," if i < len(value) - 1 else "")
-                     for i, v in enumerate(value))
-        lines.append(" ],")
-    else:
-        lines.append(' "%s": %s,' % (key, compact(value)))
-lines.append(' "syscalls": [')
-for i, rule in enumerate(profile["syscalls"]):
-    parts = []
-    for key, value in rule.items():
-        if key == "names":
-            parts.append('"names": ' + wrapped(value, 4))
+def render(profile):
+    lines = ["{"]
+    top = [k for k in profile if k != "syscalls"]
+    for key in top:
+        value = profile[key]
+        if isinstance(value, list):
+            lines.append(' "%s": [' % key)
+            lines.extend("  %s%s" % (compact(v), "," if i < len(value) - 1 else "")
+                         for i, v in enumerate(value))
+            lines.append(" ],")
         else:
-            parts.append('"%s": %s' % (key, compact(value)))
-    lines.append("  {" + ",\n   ".join(parts) + "}" + ("," if i < len(profile["syscalls"]) - 1 else ""))
-lines.append(" ]")
-lines.append("}")
-text = "\n".join(lines) + "\n"
+            lines.append(' "%s": %s,' % (key, compact(value)))
+    lines.append(' "syscalls": [')
+    for i, rule in enumerate(profile["syscalls"]):
+        parts = []
+        for key, value in rule.items():
+            if key == "names":
+                parts.append('"names": ' + wrapped(value, 4))
+            else:
+                parts.append('"%s": %s' % (key, compact(value)))
+        lines.append("  {" + ",\n   ".join(parts) + "}" + ("," if i < len(profile["syscalls"]) - 1 else ""))
+    lines.append(" ]")
+    lines.append("}")
+    text = "\n".join(lines) + "\n"
 
-# It must still be the same document, and it is spliced into a shell
-# here-document and a double-quoted PowerShell here-string, so it must carry
-# nothing either would interpret.
-if json.loads(text) != profile:
-    sys.exit("gen-seccomp: the formatted profile does not round-trip")
-for bad in ("$", "`", "SECCOMP_JSON"):
-    if bad in text:
-        sys.exit("gen-seccomp: the profile contains %r, which the launchers cannot embed" % bad)
-if any(line.startswith(('"@', "'@")) for line in text.splitlines()):
-    sys.exit("gen-seccomp: a line would close a PowerShell here-string")
+    # It must still be the same document, and it is spliced into a shell
+    # here-document and a double-quoted PowerShell here-string, so it must
+    # carry nothing either would interpret.
+    if json.loads(text) != profile:
+        sys.exit("gen-seccomp: the formatted profile does not round-trip")
+    for bad in ("$", "`", "SECCOMP_JSON", "__SANDBOX_ASSET_EOF__"):
+        if bad in text:
+            sys.exit("gen-seccomp: the profile contains %r, which the installers cannot embed" % bad)
+    if any(line.startswith(('"@', "'@")) for line in text.splitlines()):
+        sys.exit("gen-seccomp: a line would close a PowerShell here-string")
+    return text
 
+
+text = render(profile)
 open(out, "w").write(text)
 print("gen-seccomp: wrote %s (%d rules, %d lines)" % (out, len(kept), text.count("\n")))
+
+# --- for Apptainer ----------------------------------------------------------
+# APPTAINER-PLAN.md, Appendix B. Apptainer takes an OCI runtime-spec
+# LinuxSeccomp document: no includes, excludes or archMap, which are Docker's
+# own, and no per-rule errno, which it reads and then overrides.
+
+SCMP = {"amd64": "SCMP_ARCH_X86_64", "arm64": "SCMP_ARCH_AARCH64"}
+
+
+def resolve(source, arch, session):
+    """The profile as Docker would apply it on `arch` to a container with no
+    capabilities. For a session, clone3 and ptrace are then rewritten."""
+    res = {"defaultAction": "SCMP_ACT_ERRNO", "architectures": [], "syscalls": []}
+    for m in source["archMap"]:
+        if m["architecture"] == SCMP[arch]:
+            res["architectures"] = [SCMP[arch]] + m.get("subArchitectures", [])
+    if not res["architectures"]:
+        sys.exit("gen-seccomp: the default profile has no archMap entry for %s" % arch)
+    for e in source["syscalls"]:
+        inc, exc = e.get("includes", {}), e.get("excludes", {})
+        # minKernel is taken as met: its one use is ptrace, from Linux 4.8,
+        # and nothing older is still supported by anyone.
+        if set(inc) - {"caps", "arches", "minKernel"} or set(exc) - {"caps", "arches"}:
+            sys.exit("gen-seccomp: a condition this script does not know: %r" % e)
+        if inc.get("minKernel", "4.8") != "4.8":
+            sys.exit("gen-seccomp: a kernel version condition to review: %r" % e)
+        # Granted only with a capability: a session holds none.
+        if inc.get("caps"):
+            continue
+        if inc.get("arches") and arch not in inc["arches"]:
+            continue
+        if exc.get("arches") and arch in exc["arches"]:
+            continue
+        if e["action"] == "SCMP_ACT_ERRNO":
+            # The one rule Apptainer cannot be given. Fail loudly if Docker
+            # ever adds a second.
+            if not session or e["names"] != ["clone3"] or e.get("errnoRet") != 38:
+                sys.exit("gen-seccomp: an errno rule other than clone3's ENOSYS: %r" % e)
+            continue
+        if e["action"] != "SCMP_ACT_ALLOW":
+            sys.exit("gen-seccomp: an action this script does not know: %r" % e)
+        r = {k: v for k, v in e.items() if k in ("names", "action", "args")}
+        if session and "ptrace" in r["names"]:
+            if "args" in r:
+                sys.exit("gen-seccomp: ptrace has gained a conditional rule; review")
+            r["names"] = [x for x in r["names"] if x != "ptrace"]
+        res["syscalls"].append(r)
+    if not session:
+        return res
+
+    names = [n for r in res["syscalls"] for n in r["names"]]
+    if "clone3" in names or "ptrace" in names:
+        sys.exit("gen-seccomp: clone3 or ptrace is still allowed outright")
+    # With no tracer attached the kernel answers a TRACE rule with ENOSYS,
+    # which is what Docker's errnoRet: 38 gives.
+    res["syscalls"].append({"names": ["clone3"], "action": "SCMP_ACT_TRACE"})
+
+    def ptrace(*args):
+        res["syscalls"].append({"names": ["ptrace"], "action": "SCMP_ACT_ALLOW", "args": list(args)})
+
+    # Every request but the two that can set PTRACE_O_TRACESECCOMP (0x80 in
+    # the fourth argument): PTRACE_SETOPTIONS, 0x4200, and PTRACE_SEIZE,
+    # 0x4206. libseccomp will not compare one argument twice in a rule, hence
+    # ranges and single values and no "not equal".
+    ptrace({"index": 0, "value": 0x4200, "op": "SCMP_CMP_LT"})
+    ptrace({"index": 0, "value": 0x4206, "op": "SCMP_CMP_GT"})
+    for req in range(0x4201, 0x4206):
+        ptrace({"index": 0, "value": req, "op": "SCMP_CMP_EQ"})
+    for req in (0x4200, 0x4206):
+        ptrace({"index": 0, "value": req, "op": "SCMP_CMP_EQ"},
+               {"index": 3, "value": 0x80, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"})
+    return res
+
+
+for arch in ("amd64", "arm64"):
+    for name, source, session in (("seccomp-apptainer-%s.json", default, True),
+                                  ("seccomp-apptainer-nested-%s.json", profile, False)):
+        res = resolve(source, arch, session)
+        path = "%s/%s" % (assets, name % arch)
+        text = render(res)
+        if "errnoRet" in text or "includes" in text or "excludes" in text:
+            sys.exit("gen-seccomp: %s still carries a field Apptainer does not take" % path)
+        open(path, "w").write(text)
+        print("gen-seccomp: wrote %s (%d rules, %d lines)" % (path, len(res["syscalls"]), text.count("\n")))
 PY
