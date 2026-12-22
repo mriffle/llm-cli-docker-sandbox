@@ -70,12 +70,18 @@
 >   Desktop 29.1.3): build, lint, 88 unit tests, 435 integration tests, and
 >   76 end-to-end tests against real Docker, among them the upgrade from
 >   v1.8.1; and the Darwin sweep of the unit and integration tiers.
->   **What was not:** CI. Its workflow runs for `main` and for pull
->   requests, and this branch is neither, by design (D24). So the macOS job
->   (bash 3.2 for real, BSD userland) and the Ubuntu job (AppArmor, the
->   e2e tier on a runner) have not seen M0. bash 3.2 was reached only as
->   far as parsing the installers and running the new list functions in the
->   `bash:3.2` image.
+>   **And CI, started by hand on the branch** (its workflow runs by itself
+>   only for `main` and pull requests, and this branch is neither, D24): all
+>   five jobs pass at `350b5dd`, among them macOS (bash 3.2.57, BSD
+>   userland) and the end-to-end tier on GitHub's Ubuntu runner, AppArmor
+>   and all, in 6 minutes of its 30. The first such run failed on macOS, in
+>   two of the parity file's own sanity checks, which had assumed Linux
+>   paths; the comparison had held. Each later milestone needs the same
+>   run by hand: nothing starts CI on this branch.
+> - **Not verified by anything:** an upgrade from a release older than
+>   v1.8.1; a Docker image built on arm64 (Apple silicon); the legacy
+>   (non-BuildKit) builder; and the cluster script on any machine but the
+>   spike's.
 
 ---
 
