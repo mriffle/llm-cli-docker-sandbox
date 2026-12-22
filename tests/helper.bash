@@ -102,7 +102,11 @@ path_excluding() {
 # (and on any developer box with Docker Engine) /usr/bin/docker exists, and the
 # test silently stops testing what it claims to. Build the PATH explicitly.
 path_without() {
-    local skip=$1 t dir="$TESTDIR/without-$skip"
+    # Two statements: in one, $skip is expanded before it is assigned, every
+    # call shares the directory "without-", and a second call in the same test
+    # finds the tool the first one left there.
+    local skip=$1 t dir
+    dir="$TESTDIR/without-$skip"
     mkdir -p "$dir"
     for t in docker curl tmux wsl.exe git gh; do
         [ "$t" = "$skip" ] && continue

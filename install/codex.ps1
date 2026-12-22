@@ -1096,7 +1096,7 @@ function Test-SandboxUpdate {
 }
 
 # --- git -------------------------------------------------------------------
-# The mirror of git_env_args in the shell launcher; same environment, same
+# The mirror of git_session_env in the shell launcher; same environment, same
 # host-scoped credential helper, no new mounts. See that file for why
 # GIT_CONFIG_* is used rather than GIT_AUTHOR_*.
 

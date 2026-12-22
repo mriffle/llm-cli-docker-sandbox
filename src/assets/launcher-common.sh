@@ -240,6 +240,51 @@ container_workdir() {
     printf '%s' "$p"
 }
 
+# --- what a session is given -------------------------------------------------
+# The environment a session gets and the extra host paths it sees are worked
+# out once, here, in a form that belongs to no container runtime. Whatever
+# starts the container turns them into its own arguments (docker_env_args and
+# docker_bind_args, for Docker), and nothing above that point knows which
+# arguments those are.
+#
+# The environment is one list, in the order the session is to receive it.
+# Three arrays, index for index, because bash 3.2 has nothing better: the
+# name, the value, and whether the value is a secret. A secret must never
+# reach a command line, and how to keep it off one is the runtime's business.
+SESSION_ENV_NAMES=()
+SESSION_ENV_VALUES=()
+SESSION_ENV_SECRET=()
+
+session_env_reset() { SESSION_ENV_NAMES=(); SESSION_ENV_VALUES=(); SESSION_ENV_SECRET=(); }
+session_env_add() {
+    SESSION_ENV_NAMES+=("$1"); SESSION_ENV_VALUES+=("$2"); SESSION_ENV_SECRET+=(0)
+}
+session_secret_add() {
+    SESSION_ENV_NAMES+=("$1"); SESSION_ENV_VALUES+=("$2"); SESSION_ENV_SECRET+=(1)
+}
+
+# Docker's form of the list above, into DOCKER_ENV_ARGS.
+#
+# A secret goes by name only: docker copies a bare `-e NAME` from its own
+# environment, so the value is exported here and the argument carries the
+# name. `-e NAME=value` would put a token in the docker CLI's argv, which
+# stays attached all session, and any user on the host can read argv with `ps`
+# (/proc/PID/cmdline is 0444; /proc/PID/environ is readable only by its owner).
+DOCKER_ENV_ARGS=()
+docker_env_args() {
+    local i=0
+    DOCKER_ENV_ARGS=()
+    while [ "$i" -lt "${#SESSION_ENV_NAMES[@]}" ]; do
+        if [ "${SESSION_ENV_SECRET[$i]}" = 1 ]; then
+            export "${SESSION_ENV_NAMES[$i]}=${SESSION_ENV_VALUES[$i]}"
+            DOCKER_ENV_ARGS+=(-e "${SESSION_ENV_NAMES[$i]}")
+        else
+            DOCKER_ENV_ARGS+=(-e "${SESSION_ENV_NAMES[$i]}=${SESSION_ENV_VALUES[$i]}")
+        fi
+        i=$((i + 1))
+    done
+}
+
 # --- git -------------------------------------------------------------------
 # Identity always, a credential only on request. Both travel as environment;
 # no new host path is ever mounted.
@@ -250,7 +295,6 @@ container_workdir() {
 #
 # Every probe here is best-effort. No git on the host, no identity configured,
 # a directory that is not a repository — each must leave the launch untouched.
-GIT_ENV_ARGS=()
 GIT_ENV_COUNT=0
 
 # The helper git runs in the container for one host. $1 is the suffix of the
@@ -266,8 +310,8 @@ git_cred_helper() {
 }
 
 git_env_add() {
-    GIT_ENV_ARGS+=(-e "GIT_CONFIG_KEY_$GIT_ENV_COUNT=$1" \
-                   -e "GIT_CONFIG_VALUE_$GIT_ENV_COUNT=$2")
+    session_env_add "GIT_CONFIG_KEY_$GIT_ENV_COUNT" "$1"
+    session_env_add "GIT_CONFIG_VALUE_$GIT_ENV_COUNT" "$2"
     GIT_ENV_COUNT=$((GIT_ENV_COUNT + 1))
 }
 
@@ -369,9 +413,9 @@ EOF
     [ -n "$GIT_CRED_TOKEN" ]
 }
 
-git_env_args() {
+# The git part of the session's environment, appended to the list above.
+git_session_env() {
     local name email host sfx n=0
-    GIT_ENV_ARGS=()
     GIT_ENV_COUNT=0
     [ -z "${SANDBOX_NO_GIT:-}" ] || return 0
     have git || return 0
@@ -401,13 +445,10 @@ git_env_args() {
                 n=$((n + 1))
                 sfx=''
                 [ "$n" -eq 1 ] || sfx="_$n"
-                # By name only: docker copies a bare `-e NAME` from its own
-                # environment. `-e NAME=value` would put the token in the docker
-                # CLI's argv, which stays attached all session, and any user on
-                # the host can read argv with `ps` (/proc/PID/cmdline is 0444;
-                # /proc/PID/environ is readable only by its owner).
-                export "SANDBOX_GIT_USER$sfx=$GIT_CRED_USER" "SANDBOX_GIT_TOKEN$sfx=$GIT_CRED_TOKEN"
-                GIT_ENV_ARGS+=(-e "SANDBOX_GIT_USER$sfx" -e "SANDBOX_GIT_TOKEN$sfx")
+                # As secrets: the value is the runtime's to deliver, and
+                # never on a command line (see docker_env_args).
+                session_secret_add "SANDBOX_GIT_USER$sfx" "$GIT_CRED_USER"
+                session_secret_add "SANDBOX_GIT_TOKEN$sfx" "$GIT_CRED_TOKEN"
                 git_env_add "credential.https://$host.helper" "$(git_cred_helper "$sfx")"
                 # Found rather than asked for, so said out loud: which hosts
                 # get a credential is no longer readable off one remote.
@@ -417,7 +458,7 @@ git_env_args() {
         fi
     fi
 
-    [ "$GIT_ENV_COUNT" -eq 0 ] || GIT_ENV_ARGS+=(-e "GIT_CONFIG_COUNT=$GIT_ENV_COUNT")
+    [ "$GIT_ENV_COUNT" -eq 0 ] || session_env_add GIT_CONFIG_COUNT "$GIT_ENV_COUNT"
 }
 
 # --- docker-out-of-docker --------------------------------------------------
@@ -837,7 +878,9 @@ nest_args() {
 RO_PATHS=()           # --sandbox-ro paths as given on the command line, in order
 RW_PATHS=()           # --sandbox-rw paths, likewise
 HOST_MOUNT_FLAGS=()   # --sandbox-ro=PATH / --sandbox-rw=PATH, resolved, re-emitted into a tmux session
-HOST_MOUNT_ARGS=()    # -v src:src[:ro] pairs; both built by host_mount_args
+HOST_BINDS=()         # the mounts themselves, three entries each: source,
+                      # destination, ro or rw. Both built by host_mount_args;
+                      # docker_bind_args turns this one into docker's -v.
 
 # The physical path, like host_workdir, so one directory reached two ways is
 # one mount. Files are allowed: a single CSV is a fair thing to share. Fails
@@ -954,31 +997,51 @@ add_host_mounts() {
                 lwarn "  everything under it, other projects included, is writable by the agent"
             fi
         fi
-        if [ "$mode" = ro ]; then
-            HOST_MOUNT_ARGS+=(-v "$src:$src:ro")
-        else
-            HOST_MOUNT_ARGS+=(-v "$src:$src")
-        fi
+        HOST_BINDS+=("$src" "$src" "$mode")
         HOST_MOUNT_FLAGS+=("--sandbox-$mode=$src")
     done
 }
 
 host_mount_args() {
-    HOST_MOUNT_ARGS=()
+    HOST_BINDS=()
     HOST_MOUNT_FLAGS=()
     HOST_MOUNT_SEEN=''
     add_host_mounts ro ${RO_PATHS[@]+"${RO_PATHS[@]}"}
     add_host_mounts rw ${RW_PATHS[@]+"${RW_PATHS[@]}"}
 }
 
+# Docker's form of HOST_BINDS, into DOCKER_BIND_ARGS: -v source:destination,
+# with :ro for a read-only one.
+DOCKER_BIND_ARGS=()
+docker_bind_args() {
+    local i=0 src dst mode
+    DOCKER_BIND_ARGS=()
+    while [ "$i" -lt "${#HOST_BINDS[@]}" ]; do
+        src=${HOST_BINDS[$i]}
+        dst=${HOST_BINDS[$((i + 1))]}
+        mode=${HOST_BINDS[$((i + 2))]}
+        if [ "$mode" = ro ]; then
+            DOCKER_BIND_ARGS+=(-v "$src:$dst:ro")
+        else
+            DOCKER_BIND_ARGS+=(-v "$src:$dst")
+        fi
+        i=$((i + 3))
+    done
+}
+
 run_container() {
     local src dst
     src=$(host_workdir)
     dst=$(container_workdir)
-    git_env_args
+    session_env_reset
+    git_session_env
     docker_sock_args
     gpu_args
     nest_args
+    # Last, and only here: the lists above are nobody's arguments until now,
+    # and this is also where a secret enters docker's own environment.
+    docker_env_args
+    docker_bind_args
     # The ${a[@]+"${a[@]}"} form, not a bare "${a[@]}": expanding an *empty*
     # array under `set -u` is fatal on bash 3.2, which is still macOS /bin/bash.
     #
@@ -992,8 +1055,8 @@ run_container() {
         -v "$src:$dst" \
         -w "$dst" \
         "${MOUNT_ARGS[@]}" \
-        ${HOST_MOUNT_ARGS[@]+"${HOST_MOUNT_ARGS[@]}"} \
-        ${GIT_ENV_ARGS[@]+"${GIT_ENV_ARGS[@]}"} \
+        ${DOCKER_BIND_ARGS[@]+"${DOCKER_BIND_ARGS[@]}"} \
+        ${DOCKER_ENV_ARGS[@]+"${DOCKER_ENV_ARGS[@]}"} \
         ${DOCKER_ARGS[@]+"${DOCKER_ARGS[@]}"} \
         ${GPU_ARGS[@]+"${GPU_ARGS[@]}"} \
         ${NEST_ARGS[@]+"${NEST_ARGS[@]}"} \

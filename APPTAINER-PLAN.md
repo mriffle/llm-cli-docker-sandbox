@@ -721,6 +721,26 @@ neutral lists, and let each runtime render its own syntax:
 Docker renders exactly today's argv; M0 proves that by changing nothing in the
 existing tests.
 
+**As built** (`launcher-common.sh`, "what a session is given"):
+- `SESSION_ENV_NAMES`, `SESSION_ENV_VALUES` and `SESSION_ENV_SECRET`: one
+  list in three arrays, index for index, in the order the session is to
+  receive it. `session_env_add NAME VALUE` and `session_secret_add NAME
+  VALUE` append; `session_env_reset` empties it. Collecting a secret does
+  not export it.
+- `HOST_BINDS`: three entries a bind, source, destination and `ro` or
+  `rw`. Filled by `host_mount_args` from `--sandbox-ro` and `--sandbox-rw`.
+  The project's own mount is not on it: the runtime gets that from
+  `host_workdir` and `container_workdir`, with the working directory.
+- Docker's rendering: `docker_env_args` into `DOCKER_ENV_ARGS` (a secret is
+  exported there and passed as a bare `-e NAME`), and `docker_bind_args`
+  into `DOCKER_BIND_ARGS`. `run_container` calls both last. M2's Apptainer
+  path reads the same lists and writes `APPTAINERENV_*` and `--mount`.
+- What stays Docker's and is not on a neutral list: the state volumes
+  (`MOUNT_ARGS`, set by each launcher), the socket (`DOCKER_ARGS`), the GPU
+  and the nesting options. Each is a dispatcher's business in M2 (§5.5).
+- The proof is stronger than "no existing test changed", though none did:
+  `tests/integration/docker-parity.bats` (§5.10).
+
 ### 5.5 Launcher: selection and dispatch (M2)
 
 - Parse `--sandbox-runtime[=]X` in the **prefix loop** (`launcher_main`
