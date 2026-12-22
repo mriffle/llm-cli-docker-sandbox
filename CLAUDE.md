@@ -69,7 +69,11 @@ These are not style preferences. Each one has already broken the build.
   here-document nested inside `$( )`** — which is why assets are emitted as
   `__asset_NAME() { cat <<EOF ... EOF }` and the substitution applied to the
   function call. `tools/check-portability.sh` parses `install/*.sh` with the
-  real `bash:3.2` image whenever a docker daemon is reachable.
+  real `bash:3.2` image whenever a docker daemon is reachable. bash 3.2 is
+  also very slow where later versions are not: `${text/old/new}` over a 28 KB
+  embedded asset took 38 s there and no time at all from 4.2 on, and two
+  tests that did it took nine minutes of the macOS job. Change a large text
+  with `sed`.
 - **BSD userland.** Feature-detect `sha256sum` vs `shasum`, `stat -c` vs
   `stat -f`; no `sed -i`, no `readlink -f`. This applies to the tests too — the
   macOS CI job runs them.

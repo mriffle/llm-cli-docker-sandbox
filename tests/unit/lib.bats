@@ -361,6 +361,11 @@ apptainer_says() {
     [ "$(diff "$REPO_ROOT/install/claude.def" "$TESTDIR/nested.def" | grep -c '^[<>]')" -eq 2 ]
     grep -q -x '    export WITH_APPTAINER="1"' "$TESTDIR/nested.def"
     [ "$(def_base_image)" = 'node:24-slim' ]
+    # Not by a pattern substitution on the whole text: bash 3.2 needs most of
+    # a minute for one in a text this size, which is what macOS's CI job ran.
+    ! grep -v -h '^[[:space:]]*#' "$REPO_ROOT/src/lib/common.sh" "$REPO_ROOT/src/claude.sh" "$REPO_ROOT/src/codex.sh" \
+        | grep -n -E '\$\{ASSET_[A-Z_]+/' \
+        || fail_with "a pattern substitution over a whole embedded asset"
     # A definition with no such line is a broken installer, said as one, and
     # never an image quietly built without what was asked for.
     ASSET_DEF='Bootstrap: docker'

@@ -1168,12 +1168,15 @@ resolve_nested() {
 # no build argument, so the optional Apptainer step is turned on by rewriting
 # the one line that says it is off.
 def_content() {
-    local off='    export WITH_APPTAINER=""' on='    export WITH_APPTAINER="1"' text
+    local text
     if [ -z "${SIF_NESTED:-}" ]; then
         printf '%s' "$ASSET_DEF"
         return 0
     fi
-    text=${ASSET_DEF/"$off"/$on}
+    # With sed, and not ${ASSET_DEF/old/new}: bash 3.2 takes most of a minute
+    # over a pattern substitution in a text this size. No Linux host has that
+    # bash, but the suite runs on macOS, where two tests took nine minutes.
+    text=$(printf '%s\n' "$ASSET_DEF" | sed 's/^    export WITH_APPTAINER=""$/    export WITH_APPTAINER="1"/')
     [ "$text" != "$ASSET_DEF" ] || die "the definition file has no WITH_APPTAINER line to turn on (this installer is broken)"
     printf '%s' "$text"
 }
