@@ -23,6 +23,8 @@ LAUNCHER_NAME=claude-sandbox
 IMAGE_BASENAME=claude-sandbox
 SRC_DIR_DEFAULT="$HOME/claude-sandbox"
 VOLUME_BASENAMES="claude-config claude-local"
+# What is run from a new Apptainer image before it replaces the old one.
+SIF_SELFTEST="claude --version"
 
 # ---------------------------------------------------------------------------
 # common.sh — shared helpers for the sandbox installers.
@@ -32,8 +34,10 @@ VOLUME_BASENAMES="claude-config claude-local"
 # (sha256sum, stat, sed -i, readlink -f) is feature-detected, never assumed.
 #
 # Test seams: SANDBOX_OS_RELEASE, SANDBOX_PROC_VERSION, SANDBOX_FAKE_UNAME_S,
-# SANDBOX_FAKE_UID, SANDBOX_FAKE_GID let the suite drive platform detection
-# without pretending to be another machine.
+# SANDBOX_FAKE_UNAME_M, SANDBOX_FAKE_UID, SANDBOX_FAKE_GID let the suite drive
+# platform detection without pretending to be another machine;
+# SANDBOX_FAKE_PROC_SYS and SANDBOX_FAKE_APPARMOR_D stand in for /proc/sys and
+# /etc/apparmor.d where a machine that cannot build an image is explained.
 # ---------------------------------------------------------------------------
 
 # ---- output ---------------------------------------------------------------
@@ -435,26 +439,78 @@ manifest_get_or() { manifest_get "$1" 2>/dev/null || printf '%s' "$2"; }
 
 is_installed() { [ -r "$(manifest_path)" ]; }
 
+# The runtimes this agent has been set up for here, by request: "docker",
+# "apptainer" or "docker apptainer". It is a record, and never a reason to
+# set anything up. A manifest with no such line is a Docker install: every
+# manifest written before there was a second runtime is one.
+manifest_runtimes() {
+    is_installed || return 0
+    manifest_get_or runtimes docker
+}
+
+manifest_has_runtime() {
+    case " $(manifest_runtimes) " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+
+# One manifest serves both runtimes, and a run sets up only the one it was
+# asked for. So each runtime's lines are written by a run that sets that
+# runtime up, and carried over unchanged by a run that does not: a plain
+# upgrade must not forget that there is an Apptainer image, or what it was
+# built from.
 manifest_write() {
-    local file dir
+    local file dir runtimes
+    local dockerfile dockerfile_sha image_uid with_apptainer def def_sha sif_dir nested
     dir=$(manifest_dir); file=$(manifest_path)
     mkdir -p "$dir" || die "cannot create state directory: $dir"
+
+    runtimes=''
+    if wants_docker || manifest_has_runtime docker; then runtimes=docker; fi
+    if wants_apptainer || manifest_has_runtime apptainer; then runtimes="${runtimes:+$runtimes }apptainer"; fi
+
+    if wants_docker; then
+        dockerfile=$SRC_DIR/Dockerfile
+        dockerfile_sha=$(sha256_file "$SRC_DIR/Dockerfile")
+        image_uid=$(host_uid)
+        with_apptainer=${WITH_APPTAINER:-}
+    else
+        dockerfile=$(manifest_get_or dockerfile '')
+        dockerfile_sha=$(manifest_get_or dockerfile_sha '')
+        image_uid=$(manifest_get_or image_uid '')
+        with_apptainer=$(manifest_get_or apptainer '')
+    fi
+    if wants_apptainer; then
+        def=$(def_path)
+        def_sha=$(sha256_file "$def")
+        sif_dir=$(apptainer_state_dir)
+        nested=${SIF_NESTED:-}
+    else
+        def=$(manifest_get_or def '')
+        def_sha=$(manifest_get_or def_sha '')
+        sif_dir=$(manifest_get_or sif_dir '')
+        nested=$(manifest_get_or apptainer_nested '')
+    fi
+
     atomic_write "$file" 644 <<EOF
 schema=1
 agent=$AGENT
 installer_version=$INSTALLER_VERSION
 installed_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 src_dir=$SRC_DIR
-dockerfile=$SRC_DIR/Dockerfile
-dockerfile_sha=$(sha256_file "$SRC_DIR/Dockerfile")
+dockerfile=$dockerfile
+dockerfile_sha=$dockerfile_sha
 launcher=$BIN_DIR/$LAUNCHER_NAME
 launcher_sha=$(sha256_file "$BIN_DIR/$LAUNCHER_NAME")
 bin_dir=$BIN_DIR
 image=$IMAGE
-image_uid=$(host_uid)
+image_uid=$image_uid
 rc_file=${RC_FILE_EDITED:-}
 extra_sha=${EXTRA_SHA:-}
-apptainer=${WITH_APPTAINER:-}
+apptainer=$with_apptainer
+runtimes=$runtimes
+def=$def
+def_sha=$def_sha
+sif_dir=$sif_dir
+apptainer_nested=$nested
 EOF
 }
 
@@ -616,6 +672,10 @@ ${C_BOLD}Options${C_RESET}
   --prefix DIR     Directory for the launcher script (default: \$HOME/.local/bin)
   --src-dir DIR    Directory for the Dockerfile (default: $SRC_DIR_DEFAULT)
   --no-build       Install files but skip the docker build
+  --runtime NAME   Which container runtime to set up: docker (the default),
+                   apptainer, or all. Apptainer is for a Linux machine where
+                   Docker is not allowed; sessions there are started with
+                   --sandbox-runtime=apptainer
   --with-apptainer     Put Apptainer in the image, for --sandbox-apptainer
                        (about 200 MB; remembered on later runs)
   --without-apptainer  Take it back out
@@ -652,17 +712,25 @@ parse_args() {
             --prefix=*)     BIN_DIR=${1#*=} ;;
             --src-dir)      shift; [ $# -gt 0 ] || die "--src-dir needs a directory"; SRC_DIR=$1 ;;
             --src-dir=*)    SRC_DIR=${1#*=} ;;
+            --runtime)      shift; [ $# -gt 0 ] || die "--runtime needs docker, apptainer or all"; RUNTIME=$1 ;;
+            --runtime=*)    RUNTIME=${1#*=} ;;
             -*)             oops "unknown option: $1"; say "Try --help."; exit 64 ;;
             *)              oops "unexpected argument: $1"; say "Try --help."; exit 64 ;;
         esac
         shift
     done
+    case "${RUNTIME:-}" in
+        ''|docker|apptainer|all) ;;
+        *)  oops "unknown runtime: $RUNTIME"
+            say "--runtime takes docker, apptainer or all."
+            exit 64 ;;
+    esac
 }
 
 # ---- preflight ------------------------------------------------------------
 
 preflight() {
-    local kind rc space
+    local kind rc arc space
 
     kind=$(os_kind)
     if [ "$kind" = "unknown" ]; then
@@ -686,10 +754,30 @@ preflight() {
         exit 77
     fi
 
+    # The runtime in force, and only that one: with no --runtime that is
+    # Docker, checked exactly as it always was. When it cannot be used, that
+    # is an error, and the installer never turns to the other runtime. If the
+    # other one is on this machine it says so, and stops all the same.
+    #
     # `docker_check; rc=$?` would never be reached under `set -e`: the
     # non-zero return aborts the script before the assignment.
-    if docker_check; then rc=0; else rc=$?; fi
-    if [ "$rc" -ne 0 ]; then exit $((rc + 8)); fi
+    rc=0; arc=0
+    if wants_docker; then
+        if docker_check; then rc=0; else rc=$?; fi
+    fi
+    if wants_apptainer; then
+        if apptainer_check; then arc=0; else arc=$?; fi
+    fi
+    if [ "$rc" -ne 0 ]; then
+        # Under `all`, an Apptainer that just failed its own check is not
+        # something to point at.
+        if [ "$arc" -eq 0 ]; then apptainer_hint; fi
+        exit $((rc + 8))
+    fi
+    if [ "$arc" -ne 0 ]; then
+        docker_hint
+        exit $((arc + 8))
+    fi
 
     if ! have curl && ! have wget; then
         warn "neither curl nor wget found — update checks will be skipped"
@@ -699,6 +787,10 @@ preflight() {
     if [ -n "$space" ] && [ "$space" -lt 3 ] 2>/dev/null; then
         warn "only ${space}GB free on $HOME — the image needs roughly 2GB"
     fi
+
+    # Last, because it starts containers: what this machine's Apptainer can
+    # really do. Still before anything is installed.
+    if wants_apptainer; then apptainer_preflight; fi
 }
 
 # ---- file installation ----------------------------------------------------
@@ -883,6 +975,1861 @@ download() {
 
 latest_version() { download "$RAW_BASE/VERSION" 5 | head -1 | tr -d ' \r\n'; }
 
+# ---- runtimes -------------------------------------------------------------
+
+# Which runtime this run is for. With no --runtime it is Docker, on every
+# machine: the installer never picks Apptainer by itself.
+wants_docker()    { case "${RUNTIME:-docker}" in docker|all) return 0 ;; *) return 1 ;; esac; }
+wants_apptainer() { case "${RUNTIME:-docker}" in apptainer|all) return 0 ;; *) return 1 ;; esac; }
+
+# ---- apptainer: presence, and what this machine's Apptainer can do --------
+
+# The oldest Apptainer a session can be run on: 1.1 ignores
+# `--no-mount bind-paths` with a warning and applies binds in the order
+# given, and 1.0 has no --no-eval.
+APPTAINER_MIN=1.2
+
+# The version of the `apptainer` on PATH. Fails when there is none, or it
+# does not run: this is the whole of the cheap test for "Apptainer is here".
+apptainer_version() {
+    local out
+    have apptainer || return 1
+    out=$(apptainer --version 2>/dev/null) || return 1
+    out=$(printf '%s\n' "$out" | head -1 | sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p')
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+
+# What a `singularity` command says it is. Only asked when there is no
+# apptainer: an Apptainer install usually provides `singularity` as well, as
+# a link to itself, so the name alone proves nothing.
+singularity_version() {
+    local out
+    have singularity || return 1
+    out=$(singularity --version 2>/dev/null) || return 1
+    out=$(printf '%s\n' "$out" | head -1)
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+
+uname_m() { printf '%s' "${SANDBOX_FAKE_UNAME_M:-$(uname -m)}"; }
+
+# amd64 | arm64, the architectures a seccomp profile exists for. Nothing for
+# any other.
+apptainer_arch() {
+    case "$(uname_m)" in
+        x86_64|amd64)  printf 'amd64' ;;
+        aarch64|arm64) printf 'arm64' ;;
+    esac
+}
+
+# After "Docker cannot be used": say that Apptainer is on this machine, and
+# how to use it. Information, not a fallback: the caller exits with Docker's
+# status all the same, and nothing is set up. A cheap test on purpose (the
+# command, and its version): no container is started on an error path. With
+# no Apptainer here it prints nothing at all, so the error is what it always
+# was.
+apptainer_hint() {
+    local v
+    [ "$(os_kind)" = linux ] || return 0
+    if v=$(apptainer_version); then
+        say ''
+        if version_gt "$APPTAINER_MIN" "$v"; then
+            say "Apptainer $v is installed on this machine, but the sandbox needs $APPTAINER_MIN or later,"
+            say "so it cannot be used here instead."
+            return 0
+        fi
+        say "Apptainer $v is installed on this machine. To use it instead:"
+        say "  curl -fsSL $RAW_BASE/install/$AGENT.sh | bash -s -- --runtime apptainer"
+        say "and then start sessions with"
+        say "  $LAUNCHER_NAME --sandbox-runtime=apptainer"
+        say "or put \`export SANDBOX_RUNTIME=apptainer\` in your shell profile."
+        say "It keeps its own logins and memory, separate from Docker's."
+    elif v=$(singularity_version); then
+        say ''
+        say "SingularityCE is installed on this machine ($v). It is a different program"
+        say "from Apptainer, and the sandbox does not support it, so it cannot be used"
+        say "here instead."
+    fi
+    return 0
+}
+
+# The same the other way round: Apptainer was asked for and cannot be used,
+# and Docker can.
+docker_hint() {
+    if wants_docker; then
+        # --runtime all, and Docker has already passed its check.
+        say ''
+        say "Docker is usable on this machine: --runtime docker, or no --runtime at all,"
+        say "sets it up without Apptainer."
+        return 0
+    fi
+    have docker || return 0
+    docker info >/dev/null 2>&1 || return 0
+    say ''
+    say "Docker is available on this machine, and the installer uses it when no"
+    say "runtime is named:"
+    say "  curl -fsSL $RAW_BASE/install/$AGENT.sh | bash"
+    return 0
+}
+
+# What can be told without starting a container. 0 = go on to the real test,
+# 2 = not installed, 3 = installed and not usable. Never exits: callers decide.
+apptainer_check() {
+    local v
+    if [ "$(os_kind)" != linux ]; then
+        oops "The Apptainer runtime needs Linux."
+        say ''
+        say "Apptainer does not run on macOS. Leave --runtime out to set the sandbox up"
+        say "with Docker here."
+        return 2
+    fi
+    if ! have apptainer; then
+        if v=$(singularity_version); then
+            oops "SingularityCE was found here ($v), and it is not supported."
+            say ''
+            say "SingularityCE is a different program from Apptainer. The sandbox depends on"
+            say "how Apptainer isolates a session, and none of that has been checked on it."
+            remedy \
+                "On a cluster, Apptainer may be a module:  module load apptainer" \
+                "Otherwise ask an administrator to install Apptainer $APPTAINER_MIN or later:" \
+                "   https://apptainer.org/docs/admin/latest/installation.html" \
+                "Then re-run this installer with --runtime apptainer."
+        else
+            oops "Apptainer is not installed (no \`apptainer\` on PATH)."
+            remedy \
+                "On a cluster, it may be a module:  module load apptainer" \
+                "Otherwise ask an administrator to install Apptainer $APPTAINER_MIN or later:" \
+                "   https://apptainer.org/docs/admin/latest/installation.html" \
+                "Then re-run this installer with --runtime apptainer."
+        fi
+        return 2
+    fi
+    if ! v=$(apptainer_version); then
+        oops "There is an \`apptainer\` on PATH, but \`apptainer --version\` fails."
+        remedy "Check the installation with:  apptainer --version" \
+               "Then re-run this installer with --runtime apptainer."
+        return 3
+    fi
+    if version_gt "$APPTAINER_MIN" "$v"; then
+        oops "Apptainer $v is too old: the sandbox needs $APPTAINER_MIN or later."
+        say ''
+        say "Older versions ignore one of the options a session is isolated with, and"
+        say "apply its mounts in an order that can leave the project read-only."
+        remedy \
+            "On a cluster, a newer one may be a module:  module avail apptainer" \
+            "Otherwise ask an administrator for Apptainer $APPTAINER_MIN or later." \
+            "Then re-run this installer with --runtime apptainer."
+        return 3
+    fi
+    if [ -z "$(apptainer_arch)" ]; then
+        oops "The Apptainer runtime is not available on this kind of machine ($(uname_m))."
+        say ''
+        say "A session's system-call filter exists for x86_64 and for arm64 only, and a"
+        say "session is never started without it."
+        return 3
+    fi
+    APPTAINER_FOUND=$v
+    return 0
+}
+
+# Run apptainer with nothing of the caller's own APPTAINER* or SINGULARITY*
+# environment. A module system on a cluster exports a bind list, a cache
+# directory and more, and --containall does not keep those out.
+apptainer_clean() {
+    (
+        # shellcheck disable=SC2046  # one name a word; they are variable names
+        unset $(env | sed -n -e 's/^\(APPTAINER[A-Za-z0-9_]*\)=.*/\1/p' -e 's/^\(SINGULARITY[A-Za-z0-9_]*\)=.*/\1/p') _sandbox_no_such_variable
+        if [ -n "${SANDBOX_BUILD_DIR:-}" ]; then
+            APPTAINER_TMPDIR="$SANDBOX_BUILD_DIR/tmp"
+            APPTAINER_CACHEDIR=$(apptainer_cache_dir)
+            export APPTAINER_TMPDIR APPTAINER_CACHEDIR
+        fi
+        exec apptainer "$@"
+    )
+}
+
+# The options every container gets, a session's and the installer's own.
+# Apptainer's defaults are the opposite of a sandbox: without these the
+# host's home directory, environment and site binds all come in.
+APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount bind-paths)
+
+# ---- apptainer: where things are kept -------------------------------------
+
+# Everything the Apptainer runtime keeps: the images, the seccomp profiles
+# and, in place of Docker's named volumes, a directory for each login.
+apptainer_state_dir() { printf '%s/apptainer' "$(manifest_dir)"; }
+apptainer_cache_dir() { printf '%s/agent-sandbox/apptainer' "${XDG_CACHE_HOME:-$HOME/.cache}"; }
+sif_path() { printf '%s/%s.sif' "$(apptainer_state_dir)" "$AGENT"; }
+def_path() { printf '%s/%s.def' "$SRC_DIR" "$AGENT"; }
+
+# What the image was built from. Kept beside it as plain key=value, read
+# without apptainer: `apptainer inspect` would start one for a question a
+# file answers.
+sidecar_get() {
+    local key=$1 file line
+    file="$(sif_path).labels"
+    [ -r "$file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in "$key="*) printf '%s' "${line#*=}"; return 0 ;; esac
+    done < "$file"
+    return 0
+}
+
+sif_is_current() {
+    [ -f "$(sif_path)" ] && [ "$(sidecar_get def_sha)" = "$1" ]
+}
+
+# Apptainer inside the image, for --sandbox-apptainer under this runtime. The
+# same rule as for the Docker image, and remembered apart from it: a flag
+# wins, and without one the last install's choice for this runtime does.
+resolve_nested() {
+    case "${WITH_APPTAINER-}" in
+        1) SIF_NESTED=1 ;;
+        0) SIF_NESTED='' ;;
+        *) SIF_NESTED=$(manifest_get_or apptainer_nested '') ;;
+    esac
+    [ "$SIF_NESTED" = 1 ] || SIF_NESTED=''
+}
+
+# The definition file as this install will write it. A definition file takes
+# no build argument, so the optional Apptainer step is turned on by rewriting
+# the one line that says it is off.
+def_content() {
+    local off='    export WITH_APPTAINER=""' on='    export WITH_APPTAINER="1"' text
+    if [ -z "${SIF_NESTED:-}" ]; then
+        printf '%s' "$ASSET_DEF"
+        return 0
+    fi
+    text=${ASSET_DEF/"$off"/$on}
+    [ "$text" != "$ASSET_DEF" ] || die "the definition file has no WITH_APPTAINER line to turn on (this installer is broken)"
+    printf '%s' "$text"
+}
+
+# The image a definition file starts from, for the trial build: the download
+# that makes is then one the real build needs anyway.
+def_base_image() { printf '%s\n' "$ASSET_DEF" | sed -n 's/^From: //p' | head -1; }
+
+file_mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null; }
+
+# A directory nobody else can read. A login is a file in one of these, and
+# unlike a Docker volume, which is root's, this is in the user's own home.
+private_dir() {
+    local dir=$1 mode
+    if [ ! -d "$dir" ]; then
+        mkdir -p "$dir" || die "cannot create $dir"
+        chmod 700 "$dir" || die "cannot make $dir private"
+        ok "created $dir"
+        return 0
+    fi
+    mode=$(file_mode "$dir")
+    if [ "$mode" != 700 ]; then
+        chmod 700 "$dir" || die "cannot make $dir private"
+        warn "$dir was open to other users (mode $mode); it is private again"
+    fi
+}
+
+# The login profiles the launcher's --sandbox-profile has created under this
+# runtime, as directory names, one per line. The same naming rule as
+# profile_volumes, without the user: these are in the user's own home.
+profile_dirs() {
+    local state prefix dir name
+    state=$(apptainer_state_dir)
+    prefix="$AGENT-profile-"
+    for dir in "$state/$prefix"*; do
+        [ -d "$dir" ] || continue
+        name=${dir##*/}
+        name=${name#"$prefix"}
+        case "$name" in
+            ''|_*|*[!abcdefghijklmnopqrstuvwxyz0123456789_]*) continue ;;
+        esac
+        [ "${#name}" -le 32 ] || continue
+        printf '%s\n' "$prefix$name"
+    done
+}
+
+__asset_ASSET_SECCOMP_AMD64() {
+cat <<'__SANDBOX_ASSET_EOF__'
+{
+ "defaultAction": "SCMP_ACT_ERRNO",
+ "architectures": [
+  "SCMP_ARCH_X86_64",
+  "SCMP_ARCH_X86",
+  "SCMP_ARCH_X32"
+ ],
+ "syscalls": [
+  {"names": [
+    "accept", "accept4", "access", "adjtimex", "alarm", "bind", "brk", "cachestat", "capget",
+    "capset", "chdir", "chmod", "chown", "chown32", "clock_adjtime", "clock_adjtime64",
+    "clock_getres", "clock_getres_time64", "clock_gettime", "clock_gettime64",
+    "clock_nanosleep", "clock_nanosleep_time64", "close", "close_range", "connect",
+    "copy_file_range", "creat", "dup", "dup2", "dup3", "epoll_create", "epoll_create1",
+    "epoll_ctl", "epoll_ctl_old", "epoll_pwait", "epoll_pwait2", "epoll_wait", "epoll_wait_old",
+    "eventfd", "eventfd2", "execve", "execveat", "exit", "exit_group", "faccessat",
+    "faccessat2", "fadvise64", "fadvise64_64", "fallocate", "fanotify_mark", "fchdir", "fchmod",
+    "fchmodat", "fchmodat2", "fchown", "fchown32", "fchownat", "fcntl", "fcntl64", "fdatasync",
+    "fgetxattr", "flistxattr", "flock", "fork", "fremovexattr", "fsetxattr", "fstat", "fstat64",
+    "fstatat64", "fstatfs", "fstatfs64", "fsync", "ftruncate", "ftruncate64", "futex",
+    "futex_requeue", "futex_time64", "futex_wait", "futex_waitv", "futex_wake", "futimesat",
+    "getcpu", "getcwd", "getdents", "getdents64", "getegid", "getegid32", "geteuid",
+    "geteuid32", "getgid", "getgid32", "getgroups", "getgroups32", "getitimer", "getpeername",
+    "getpgid", "getpgrp", "getpid", "getppid", "getpriority", "getrandom", "getresgid",
+    "getresgid32", "getresuid", "getresuid32", "getrlimit", "get_robust_list", "getrusage",
+    "getsid", "getsockname", "getsockopt", "get_thread_area", "gettid", "gettimeofday",
+    "getuid", "getuid32", "getxattr", "getxattrat", "inotify_add_watch", "inotify_init",
+    "inotify_init1", "inotify_rm_watch", "io_cancel", "ioctl", "io_destroy", "io_getevents",
+    "io_pgetevents", "io_pgetevents_time64", "ioprio_get", "ioprio_set", "io_setup",
+    "io_submit", "ipc", "kill", "landlock_add_rule", "landlock_create_ruleset",
+    "landlock_restrict_self", "lchown", "lchown32", "lgetxattr", "link", "linkat", "listen",
+    "listmount", "listxattr", "listxattrat", "llistxattr", "_llseek", "lremovexattr", "lseek",
+    "lsetxattr", "lstat", "lstat64", "madvise", "map_shadow_stack", "membarrier",
+    "memfd_create", "memfd_secret", "mincore", "mkdir", "mkdirat", "mknod", "mknodat", "mlock",
+    "mlock2", "mlockall", "mmap", "mmap2", "mprotect", "mq_getsetattr", "mq_notify", "mq_open",
+    "mq_timedreceive", "mq_timedreceive_time64", "mq_timedsend", "mq_timedsend_time64",
+    "mq_unlink", "mremap", "mseal", "msgctl", "msgget", "msgrcv", "msgsnd", "msync", "munlock",
+    "munlockall", "munmap", "name_to_handle_at", "nanosleep", "newfstatat", "_newselect",
+    "open", "openat", "openat2", "pause", "pidfd_open", "pidfd_send_signal", "pipe", "pipe2",
+    "pkey_alloc", "pkey_free", "pkey_mprotect", "poll", "ppoll", "ppoll_time64", "prctl",
+    "pread64", "preadv", "preadv2", "prlimit64", "process_mrelease", "pselect6",
+    "pselect6_time64", "pwrite64", "pwritev", "pwritev2", "read", "readahead", "readlink",
+    "readlinkat", "readv", "recv", "recvfrom", "recvmmsg", "recvmmsg_time64", "recvmsg",
+    "remap_file_pages", "removexattr", "removexattrat", "rename", "renameat", "renameat2",
+    "restart_syscall", "riscv_hwprobe", "rmdir", "rseq", "rt_sigaction", "rt_sigpending",
+    "rt_sigprocmask", "rt_sigqueueinfo", "rt_sigreturn", "rt_sigsuspend", "rt_sigtimedwait",
+    "rt_sigtimedwait_time64", "rt_tgsigqueueinfo", "sched_getaffinity", "sched_getattr",
+    "sched_getparam", "sched_get_priority_max", "sched_get_priority_min", "sched_getscheduler",
+    "sched_rr_get_interval", "sched_rr_get_interval_time64", "sched_setaffinity",
+    "sched_setattr", "sched_setparam", "sched_setscheduler", "sched_yield", "seccomp", "select",
+    "semctl", "semget", "semop", "semtimedop", "semtimedop_time64", "send", "sendfile",
+    "sendfile64", "sendmmsg", "sendmsg", "sendto", "setfsgid", "setfsgid32", "setfsuid",
+    "setfsuid32", "setgid", "setgid32", "setgroups", "setgroups32", "setitimer", "setpgid",
+    "setpriority", "setregid", "setregid32", "setresgid", "setresgid32", "setresuid",
+    "setresuid32", "setreuid", "setreuid32", "setrlimit", "set_robust_list", "setsid",
+    "setsockopt", "set_thread_area", "set_tid_address", "setuid", "setuid32", "setxattr",
+    "setxattrat", "shmat", "shmctl", "shmdt", "shmget", "shutdown", "sigaltstack", "signalfd",
+    "signalfd4", "sigprocmask", "sigreturn", "socketcall", "socketpair", "splice", "stat",
+    "stat64", "statfs", "statfs64", "statmount", "statx", "symlink", "symlinkat", "sync",
+    "sync_file_range", "syncfs", "sysinfo", "tee", "tgkill", "time", "timer_create",
+    "timer_delete", "timer_getoverrun", "timer_gettime", "timer_gettime64", "timer_settime",
+    "timer_settime64", "timerfd_create", "timerfd_gettime", "timerfd_gettime64",
+    "timerfd_settime", "timerfd_settime64", "times", "tkill", "truncate", "truncate64",
+    "ugetrlimit", "umask", "uname", "unlink", "unlinkat", "uretprobe", "utime", "utimensat",
+    "utimensat_time64", "utimes", "vfork", "vmsplice", "wait4", "waitid", "waitpid", "write",
+    "writev"
+   ],
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "process_vm_readv", "process_vm_writev"
+   ],
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 3, "op": "SCMP_CMP_LT"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 7, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 8, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 9, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 10, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 13, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 14, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 15, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 17, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 18, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 21, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 22, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 24, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 26, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 27, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 28, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 29, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 30, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 31, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 32, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 33, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 35, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 36, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 39, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 41, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 42, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 43, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 44, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 45, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 0, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 8, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 131072, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 131080, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 4294967295, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "arch_prctl"
+   ],
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "modify_ldt"
+   ],
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "clone"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 2114060288, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "clone3"
+   ],
+   "action": "SCMP_ACT_TRACE"},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16896, "op": "SCMP_CMP_LT"}]},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16902, "op": "SCMP_CMP_GT"}]},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16897, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16898, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16899, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16900, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16901, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16896, "op": "SCMP_CMP_EQ"}, {"index": 3, "value": 128, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16902, "op": "SCMP_CMP_EQ"}, {"index": 3, "value": 128, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]}
+ ]
+}
+__SANDBOX_ASSET_EOF__
+}
+ASSET_SECCOMP_AMD64=$(__asset_ASSET_SECCOMP_AMD64)
+__asset_ASSET_SECCOMP_ARM64() {
+cat <<'__SANDBOX_ASSET_EOF__'
+{
+ "defaultAction": "SCMP_ACT_ERRNO",
+ "architectures": [
+  "SCMP_ARCH_AARCH64",
+  "SCMP_ARCH_ARM"
+ ],
+ "syscalls": [
+  {"names": [
+    "accept", "accept4", "access", "adjtimex", "alarm", "bind", "brk", "cachestat", "capget",
+    "capset", "chdir", "chmod", "chown", "chown32", "clock_adjtime", "clock_adjtime64",
+    "clock_getres", "clock_getres_time64", "clock_gettime", "clock_gettime64",
+    "clock_nanosleep", "clock_nanosleep_time64", "close", "close_range", "connect",
+    "copy_file_range", "creat", "dup", "dup2", "dup3", "epoll_create", "epoll_create1",
+    "epoll_ctl", "epoll_ctl_old", "epoll_pwait", "epoll_pwait2", "epoll_wait", "epoll_wait_old",
+    "eventfd", "eventfd2", "execve", "execveat", "exit", "exit_group", "faccessat",
+    "faccessat2", "fadvise64", "fadvise64_64", "fallocate", "fanotify_mark", "fchdir", "fchmod",
+    "fchmodat", "fchmodat2", "fchown", "fchown32", "fchownat", "fcntl", "fcntl64", "fdatasync",
+    "fgetxattr", "flistxattr", "flock", "fork", "fremovexattr", "fsetxattr", "fstat", "fstat64",
+    "fstatat64", "fstatfs", "fstatfs64", "fsync", "ftruncate", "ftruncate64", "futex",
+    "futex_requeue", "futex_time64", "futex_wait", "futex_waitv", "futex_wake", "futimesat",
+    "getcpu", "getcwd", "getdents", "getdents64", "getegid", "getegid32", "geteuid",
+    "geteuid32", "getgid", "getgid32", "getgroups", "getgroups32", "getitimer", "getpeername",
+    "getpgid", "getpgrp", "getpid", "getppid", "getpriority", "getrandom", "getresgid",
+    "getresgid32", "getresuid", "getresuid32", "getrlimit", "get_robust_list", "getrusage",
+    "getsid", "getsockname", "getsockopt", "get_thread_area", "gettid", "gettimeofday",
+    "getuid", "getuid32", "getxattr", "getxattrat", "inotify_add_watch", "inotify_init",
+    "inotify_init1", "inotify_rm_watch", "io_cancel", "ioctl", "io_destroy", "io_getevents",
+    "io_pgetevents", "io_pgetevents_time64", "ioprio_get", "ioprio_set", "io_setup",
+    "io_submit", "ipc", "kill", "landlock_add_rule", "landlock_create_ruleset",
+    "landlock_restrict_self", "lchown", "lchown32", "lgetxattr", "link", "linkat", "listen",
+    "listmount", "listxattr", "listxattrat", "llistxattr", "_llseek", "lremovexattr", "lseek",
+    "lsetxattr", "lstat", "lstat64", "madvise", "map_shadow_stack", "membarrier",
+    "memfd_create", "memfd_secret", "mincore", "mkdir", "mkdirat", "mknod", "mknodat", "mlock",
+    "mlock2", "mlockall", "mmap", "mmap2", "mprotect", "mq_getsetattr", "mq_notify", "mq_open",
+    "mq_timedreceive", "mq_timedreceive_time64", "mq_timedsend", "mq_timedsend_time64",
+    "mq_unlink", "mremap", "mseal", "msgctl", "msgget", "msgrcv", "msgsnd", "msync", "munlock",
+    "munlockall", "munmap", "name_to_handle_at", "nanosleep", "newfstatat", "_newselect",
+    "open", "openat", "openat2", "pause", "pidfd_open", "pidfd_send_signal", "pipe", "pipe2",
+    "pkey_alloc", "pkey_free", "pkey_mprotect", "poll", "ppoll", "ppoll_time64", "prctl",
+    "pread64", "preadv", "preadv2", "prlimit64", "process_mrelease", "pselect6",
+    "pselect6_time64", "pwrite64", "pwritev", "pwritev2", "read", "readahead", "readlink",
+    "readlinkat", "readv", "recv", "recvfrom", "recvmmsg", "recvmmsg_time64", "recvmsg",
+    "remap_file_pages", "removexattr", "removexattrat", "rename", "renameat", "renameat2",
+    "restart_syscall", "riscv_hwprobe", "rmdir", "rseq", "rt_sigaction", "rt_sigpending",
+    "rt_sigprocmask", "rt_sigqueueinfo", "rt_sigreturn", "rt_sigsuspend", "rt_sigtimedwait",
+    "rt_sigtimedwait_time64", "rt_tgsigqueueinfo", "sched_getaffinity", "sched_getattr",
+    "sched_getparam", "sched_get_priority_max", "sched_get_priority_min", "sched_getscheduler",
+    "sched_rr_get_interval", "sched_rr_get_interval_time64", "sched_setaffinity",
+    "sched_setattr", "sched_setparam", "sched_setscheduler", "sched_yield", "seccomp", "select",
+    "semctl", "semget", "semop", "semtimedop", "semtimedop_time64", "send", "sendfile",
+    "sendfile64", "sendmmsg", "sendmsg", "sendto", "setfsgid", "setfsgid32", "setfsuid",
+    "setfsuid32", "setgid", "setgid32", "setgroups", "setgroups32", "setitimer", "setpgid",
+    "setpriority", "setregid", "setregid32", "setresgid", "setresgid32", "setresuid",
+    "setresuid32", "setreuid", "setreuid32", "setrlimit", "set_robust_list", "setsid",
+    "setsockopt", "set_thread_area", "set_tid_address", "setuid", "setuid32", "setxattr",
+    "setxattrat", "shmat", "shmctl", "shmdt", "shmget", "shutdown", "sigaltstack", "signalfd",
+    "signalfd4", "sigprocmask", "sigreturn", "socketcall", "socketpair", "splice", "stat",
+    "stat64", "statfs", "statfs64", "statmount", "statx", "symlink", "symlinkat", "sync",
+    "sync_file_range", "syncfs", "sysinfo", "tee", "tgkill", "time", "timer_create",
+    "timer_delete", "timer_getoverrun", "timer_gettime", "timer_gettime64", "timer_settime",
+    "timer_settime64", "timerfd_create", "timerfd_gettime", "timerfd_gettime64",
+    "timerfd_settime", "timerfd_settime64", "times", "tkill", "truncate", "truncate64",
+    "ugetrlimit", "umask", "uname", "unlink", "unlinkat", "uretprobe", "utime", "utimensat",
+    "utimensat_time64", "utimes", "vfork", "vmsplice", "wait4", "waitid", "waitpid", "write",
+    "writev"
+   ],
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "process_vm_readv", "process_vm_writev"
+   ],
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 3, "op": "SCMP_CMP_LT"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 7, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 8, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 9, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 10, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 13, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 14, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 15, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 17, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 18, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 21, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 22, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 24, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 26, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 27, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 28, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 29, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 30, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 31, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 32, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 33, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 35, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 36, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 39, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 41, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 42, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 43, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 44, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 45, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 0, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 8, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 131072, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 131080, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 4294967295, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "arm_fadvise64_64", "arm_sync_file_range", "sync_file_range2", "breakpoint", "cacheflush",
+    "set_tls"
+   ],
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "clone"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 2114060288, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "clone3"
+   ],
+   "action": "SCMP_ACT_TRACE"},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16896, "op": "SCMP_CMP_LT"}]},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16902, "op": "SCMP_CMP_GT"}]},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16897, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16898, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16899, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16900, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16901, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16896, "op": "SCMP_CMP_EQ"}, {"index": 3, "value": 128, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16902, "op": "SCMP_CMP_EQ"}, {"index": 3, "value": 128, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]}
+ ]
+}
+__SANDBOX_ASSET_EOF__
+}
+ASSET_SECCOMP_ARM64=$(__asset_ASSET_SECCOMP_ARM64)
+__asset_ASSET_SECCOMP_NESTED_AMD64() {
+cat <<'__SANDBOX_ASSET_EOF__'
+{
+ "defaultAction": "SCMP_ACT_ERRNO",
+ "architectures": [
+  "SCMP_ARCH_X86_64",
+  "SCMP_ARCH_X86",
+  "SCMP_ARCH_X32"
+ ],
+ "syscalls": [
+  {"names": [
+    "accept", "accept4", "access", "adjtimex", "alarm", "bind", "brk", "cachestat", "capget",
+    "capset", "chdir", "chmod", "chown", "chown32", "clock_adjtime", "clock_adjtime64",
+    "clock_getres", "clock_getres_time64", "clock_gettime", "clock_gettime64",
+    "clock_nanosleep", "clock_nanosleep_time64", "close", "close_range", "connect",
+    "copy_file_range", "creat", "dup", "dup2", "dup3", "epoll_create", "epoll_create1",
+    "epoll_ctl", "epoll_ctl_old", "epoll_pwait", "epoll_pwait2", "epoll_wait", "epoll_wait_old",
+    "eventfd", "eventfd2", "execve", "execveat", "exit", "exit_group", "faccessat",
+    "faccessat2", "fadvise64", "fadvise64_64", "fallocate", "fanotify_mark", "fchdir", "fchmod",
+    "fchmodat", "fchmodat2", "fchown", "fchown32", "fchownat", "fcntl", "fcntl64", "fdatasync",
+    "fgetxattr", "flistxattr", "flock", "fork", "fremovexattr", "fsetxattr", "fstat", "fstat64",
+    "fstatat64", "fstatfs", "fstatfs64", "fsync", "ftruncate", "ftruncate64", "futex",
+    "futex_requeue", "futex_time64", "futex_wait", "futex_waitv", "futex_wake", "futimesat",
+    "getcpu", "getcwd", "getdents", "getdents64", "getegid", "getegid32", "geteuid",
+    "geteuid32", "getgid", "getgid32", "getgroups", "getgroups32", "getitimer", "getpeername",
+    "getpgid", "getpgrp", "getpid", "getppid", "getpriority", "getrandom", "getresgid",
+    "getresgid32", "getresuid", "getresuid32", "getrlimit", "get_robust_list", "getrusage",
+    "getsid", "getsockname", "getsockopt", "get_thread_area", "gettid", "gettimeofday",
+    "getuid", "getuid32", "getxattr", "getxattrat", "inotify_add_watch", "inotify_init",
+    "inotify_init1", "inotify_rm_watch", "io_cancel", "ioctl", "io_destroy", "io_getevents",
+    "io_pgetevents", "io_pgetevents_time64", "ioprio_get", "ioprio_set", "io_setup",
+    "io_submit", "ipc", "kill", "landlock_add_rule", "landlock_create_ruleset",
+    "landlock_restrict_self", "lchown", "lchown32", "lgetxattr", "link", "linkat", "listen",
+    "listmount", "listxattr", "listxattrat", "llistxattr", "_llseek", "lremovexattr", "lseek",
+    "lsetxattr", "lstat", "lstat64", "madvise", "map_shadow_stack", "membarrier",
+    "memfd_create", "memfd_secret", "mincore", "mkdir", "mkdirat", "mknod", "mknodat", "mlock",
+    "mlock2", "mlockall", "mmap", "mmap2", "mprotect", "mq_getsetattr", "mq_notify", "mq_open",
+    "mq_timedreceive", "mq_timedreceive_time64", "mq_timedsend", "mq_timedsend_time64",
+    "mq_unlink", "mremap", "mseal", "msgctl", "msgget", "msgrcv", "msgsnd", "msync", "munlock",
+    "munlockall", "munmap", "name_to_handle_at", "nanosleep", "newfstatat", "_newselect",
+    "open", "openat", "openat2", "pause", "pidfd_open", "pidfd_send_signal", "pipe", "pipe2",
+    "pkey_alloc", "pkey_free", "pkey_mprotect", "poll", "ppoll", "ppoll_time64", "prctl",
+    "pread64", "preadv", "preadv2", "prlimit64", "process_mrelease", "pselect6",
+    "pselect6_time64", "pwrite64", "pwritev", "pwritev2", "read", "readahead", "readlink",
+    "readlinkat", "readv", "recv", "recvfrom", "recvmmsg", "recvmmsg_time64", "recvmsg",
+    "remap_file_pages", "removexattr", "removexattrat", "rename", "renameat", "renameat2",
+    "restart_syscall", "riscv_hwprobe", "rmdir", "rseq", "rt_sigaction", "rt_sigpending",
+    "rt_sigprocmask", "rt_sigqueueinfo", "rt_sigreturn", "rt_sigsuspend", "rt_sigtimedwait",
+    "rt_sigtimedwait_time64", "rt_tgsigqueueinfo", "sched_getaffinity", "sched_getattr",
+    "sched_getparam", "sched_get_priority_max", "sched_get_priority_min", "sched_getscheduler",
+    "sched_rr_get_interval", "sched_rr_get_interval_time64", "sched_setaffinity",
+    "sched_setattr", "sched_setparam", "sched_setscheduler", "sched_yield", "seccomp", "select",
+    "semctl", "semget", "semop", "semtimedop", "semtimedop_time64", "send", "sendfile",
+    "sendfile64", "sendmmsg", "sendmsg", "sendto", "setfsgid", "setfsgid32", "setfsuid",
+    "setfsuid32", "setgid", "setgid32", "setgroups", "setgroups32", "setitimer", "setpgid",
+    "setpriority", "setregid", "setregid32", "setresgid", "setresgid32", "setresuid",
+    "setresuid32", "setreuid", "setreuid32", "setrlimit", "set_robust_list", "setsid",
+    "setsockopt", "set_thread_area", "set_tid_address", "setuid", "setuid32", "setxattr",
+    "setxattrat", "shmat", "shmctl", "shmdt", "shmget", "shutdown", "sigaltstack", "signalfd",
+    "signalfd4", "sigprocmask", "sigreturn", "socketcall", "socketpair", "splice", "stat",
+    "stat64", "statfs", "statfs64", "statmount", "statx", "symlink", "symlinkat", "sync",
+    "sync_file_range", "syncfs", "sysinfo", "tee", "tgkill", "time", "timer_create",
+    "timer_delete", "timer_getoverrun", "timer_gettime", "timer_gettime64", "timer_settime",
+    "timer_settime64", "timerfd_create", "timerfd_gettime", "timerfd_gettime64",
+    "timerfd_settime", "timerfd_settime64", "times", "tkill", "truncate", "truncate64",
+    "ugetrlimit", "umask", "uname", "unlink", "unlinkat", "uretprobe", "utime", "utimensat",
+    "utimensat_time64", "utimes", "vfork", "vmsplice", "wait4", "waitid", "waitpid", "write",
+    "writev"
+   ],
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "process_vm_readv", "process_vm_writev", "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 3, "op": "SCMP_CMP_LT"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 7, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 8, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 9, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 10, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 13, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 14, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 15, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 17, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 18, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 21, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 22, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 24, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 26, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 27, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 28, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 29, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 30, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 31, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 32, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 33, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 35, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 36, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 39, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 41, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 42, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 43, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 44, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 45, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 0, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 8, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 131072, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 131080, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 4294967295, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "arch_prctl"
+   ],
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "modify_ldt"
+   ],
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "chroot", "clone", "clone3", "fsconfig", "fsmount", "fsopen", "fspick", "mount",
+    "mount_setattr", "move_mount", "open_tree", "pivot_root", "setdomainname", "sethostname",
+    "setns", "umount", "umount2", "unshare"
+   ],
+   "action": "SCMP_ACT_ALLOW"}
+ ]
+}
+__SANDBOX_ASSET_EOF__
+}
+ASSET_SECCOMP_NESTED_AMD64=$(__asset_ASSET_SECCOMP_NESTED_AMD64)
+__asset_ASSET_SECCOMP_NESTED_ARM64() {
+cat <<'__SANDBOX_ASSET_EOF__'
+{
+ "defaultAction": "SCMP_ACT_ERRNO",
+ "architectures": [
+  "SCMP_ARCH_AARCH64",
+  "SCMP_ARCH_ARM"
+ ],
+ "syscalls": [
+  {"names": [
+    "accept", "accept4", "access", "adjtimex", "alarm", "bind", "brk", "cachestat", "capget",
+    "capset", "chdir", "chmod", "chown", "chown32", "clock_adjtime", "clock_adjtime64",
+    "clock_getres", "clock_getres_time64", "clock_gettime", "clock_gettime64",
+    "clock_nanosleep", "clock_nanosleep_time64", "close", "close_range", "connect",
+    "copy_file_range", "creat", "dup", "dup2", "dup3", "epoll_create", "epoll_create1",
+    "epoll_ctl", "epoll_ctl_old", "epoll_pwait", "epoll_pwait2", "epoll_wait", "epoll_wait_old",
+    "eventfd", "eventfd2", "execve", "execveat", "exit", "exit_group", "faccessat",
+    "faccessat2", "fadvise64", "fadvise64_64", "fallocate", "fanotify_mark", "fchdir", "fchmod",
+    "fchmodat", "fchmodat2", "fchown", "fchown32", "fchownat", "fcntl", "fcntl64", "fdatasync",
+    "fgetxattr", "flistxattr", "flock", "fork", "fremovexattr", "fsetxattr", "fstat", "fstat64",
+    "fstatat64", "fstatfs", "fstatfs64", "fsync", "ftruncate", "ftruncate64", "futex",
+    "futex_requeue", "futex_time64", "futex_wait", "futex_waitv", "futex_wake", "futimesat",
+    "getcpu", "getcwd", "getdents", "getdents64", "getegid", "getegid32", "geteuid",
+    "geteuid32", "getgid", "getgid32", "getgroups", "getgroups32", "getitimer", "getpeername",
+    "getpgid", "getpgrp", "getpid", "getppid", "getpriority", "getrandom", "getresgid",
+    "getresgid32", "getresuid", "getresuid32", "getrlimit", "get_robust_list", "getrusage",
+    "getsid", "getsockname", "getsockopt", "get_thread_area", "gettid", "gettimeofday",
+    "getuid", "getuid32", "getxattr", "getxattrat", "inotify_add_watch", "inotify_init",
+    "inotify_init1", "inotify_rm_watch", "io_cancel", "ioctl", "io_destroy", "io_getevents",
+    "io_pgetevents", "io_pgetevents_time64", "ioprio_get", "ioprio_set", "io_setup",
+    "io_submit", "ipc", "kill", "landlock_add_rule", "landlock_create_ruleset",
+    "landlock_restrict_self", "lchown", "lchown32", "lgetxattr", "link", "linkat", "listen",
+    "listmount", "listxattr", "listxattrat", "llistxattr", "_llseek", "lremovexattr", "lseek",
+    "lsetxattr", "lstat", "lstat64", "madvise", "map_shadow_stack", "membarrier",
+    "memfd_create", "memfd_secret", "mincore", "mkdir", "mkdirat", "mknod", "mknodat", "mlock",
+    "mlock2", "mlockall", "mmap", "mmap2", "mprotect", "mq_getsetattr", "mq_notify", "mq_open",
+    "mq_timedreceive", "mq_timedreceive_time64", "mq_timedsend", "mq_timedsend_time64",
+    "mq_unlink", "mremap", "mseal", "msgctl", "msgget", "msgrcv", "msgsnd", "msync", "munlock",
+    "munlockall", "munmap", "name_to_handle_at", "nanosleep", "newfstatat", "_newselect",
+    "open", "openat", "openat2", "pause", "pidfd_open", "pidfd_send_signal", "pipe", "pipe2",
+    "pkey_alloc", "pkey_free", "pkey_mprotect", "poll", "ppoll", "ppoll_time64", "prctl",
+    "pread64", "preadv", "preadv2", "prlimit64", "process_mrelease", "pselect6",
+    "pselect6_time64", "pwrite64", "pwritev", "pwritev2", "read", "readahead", "readlink",
+    "readlinkat", "readv", "recv", "recvfrom", "recvmmsg", "recvmmsg_time64", "recvmsg",
+    "remap_file_pages", "removexattr", "removexattrat", "rename", "renameat", "renameat2",
+    "restart_syscall", "riscv_hwprobe", "rmdir", "rseq", "rt_sigaction", "rt_sigpending",
+    "rt_sigprocmask", "rt_sigqueueinfo", "rt_sigreturn", "rt_sigsuspend", "rt_sigtimedwait",
+    "rt_sigtimedwait_time64", "rt_tgsigqueueinfo", "sched_getaffinity", "sched_getattr",
+    "sched_getparam", "sched_get_priority_max", "sched_get_priority_min", "sched_getscheduler",
+    "sched_rr_get_interval", "sched_rr_get_interval_time64", "sched_setaffinity",
+    "sched_setattr", "sched_setparam", "sched_setscheduler", "sched_yield", "seccomp", "select",
+    "semctl", "semget", "semop", "semtimedop", "semtimedop_time64", "send", "sendfile",
+    "sendfile64", "sendmmsg", "sendmsg", "sendto", "setfsgid", "setfsgid32", "setfsuid",
+    "setfsuid32", "setgid", "setgid32", "setgroups", "setgroups32", "setitimer", "setpgid",
+    "setpriority", "setregid", "setregid32", "setresgid", "setresgid32", "setresuid",
+    "setresuid32", "setreuid", "setreuid32", "setrlimit", "set_robust_list", "setsid",
+    "setsockopt", "set_thread_area", "set_tid_address", "setuid", "setuid32", "setxattr",
+    "setxattrat", "shmat", "shmctl", "shmdt", "shmget", "shutdown", "sigaltstack", "signalfd",
+    "signalfd4", "sigprocmask", "sigreturn", "socketcall", "socketpair", "splice", "stat",
+    "stat64", "statfs", "statfs64", "statmount", "statx", "symlink", "symlinkat", "sync",
+    "sync_file_range", "syncfs", "sysinfo", "tee", "tgkill", "time", "timer_create",
+    "timer_delete", "timer_getoverrun", "timer_gettime", "timer_gettime64", "timer_settime",
+    "timer_settime64", "timerfd_create", "timerfd_gettime", "timerfd_gettime64",
+    "timerfd_settime", "timerfd_settime64", "times", "tkill", "truncate", "truncate64",
+    "ugetrlimit", "umask", "uname", "unlink", "unlinkat", "uretprobe", "utime", "utimensat",
+    "utimensat_time64", "utimes", "vfork", "vmsplice", "wait4", "waitid", "waitpid", "write",
+    "writev"
+   ],
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "process_vm_readv", "process_vm_writev", "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 3, "op": "SCMP_CMP_LT"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 7, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 8, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 9, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 10, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 13, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 14, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 15, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 17, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 18, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 21, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 22, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 24, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 26, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 27, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 28, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 29, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 30, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 31, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 32, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 33, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 35, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 36, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 39, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 41, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 42, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 43, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 44, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 45, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 0, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 8, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 131072, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 131080, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 4294967295, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "arm_fadvise64_64", "arm_sync_file_range", "sync_file_range2", "breakpoint", "cacheflush",
+    "set_tls"
+   ],
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "chroot", "clone", "clone3", "fsconfig", "fsmount", "fsopen", "fspick", "mount",
+    "mount_setattr", "move_mount", "open_tree", "pivot_root", "setdomainname", "sethostname",
+    "setns", "umount", "umount2", "unshare"
+   ],
+   "action": "SCMP_ACT_ALLOW"}
+ ]
+}
+__SANDBOX_ASSET_EOF__
+}
+ASSET_SECCOMP_NESTED_ARM64=$(__asset_ASSET_SECCOMP_NESTED_ARM64)
+
+# A session's system-call filter: Docker's default profile, in the form
+# Apptainer reads (tools/gen-seccomp.sh). $1 is amd64 or arm64; $2 is
+# `session`, or `nested` for the one --sandbox-apptainer swaps in.
+seccomp_asset() {
+    case "$1-$2" in
+        amd64-session) printf '%s\n' "$ASSET_SECCOMP_AMD64" ;;
+        arm64-session) printf '%s\n' "$ASSET_SECCOMP_ARM64" ;;
+        amd64-nested)  printf '%s\n' "$ASSET_SECCOMP_NESTED_AMD64" ;;
+        arm64-nested)  printf '%s\n' "$ASSET_SECCOMP_NESTED_ARM64" ;;
+        *) die "no seccomp profile for $1 ($2)" ;;
+    esac
+}
+
+seccomp_path() {
+    case "$2" in
+        nested) printf '%s/seccomp-nested-%s.json' "$(apptainer_state_dir)" "$1" ;;
+        *)      printf '%s/seccomp-%s.json' "$(apptainer_state_dir)" "$1" ;;
+    esac
+}
+
+# Apptainer reads the profile from a file on the host, before the container
+# exists, so it cannot be in the image. It is written here, and whenever it
+# is not the one this installer carries.
+install_seccomp() {
+    local arch=$1 kind file want
+    for kind in session nested; do
+        file=$(seccomp_path "$arch" "$kind")
+        want=$(seccomp_asset "$arch" "$kind" | sha256_stdin)
+        [ "$(sha256_file "$file")" != "$want" ] || continue
+        seccomp_asset "$arch" "$kind" | atomic_write "$file" 644
+        ok "wrote $file"
+    done
+}
+
+# ---- apptainer: a place to build ------------------------------------------
+
+# One directory per user and agent, with a name that can be predicted: it is
+# the lock that keeps two installs from building at once, it is where
+# Apptainer unpacks the image it is making, and after a build that was
+# killed it is the one place to look for what was left behind.
+#
+# In /tmp unless SANDBOX_APPTAINER_TMPDIR says otherwise, and never in the
+# home directory: a build under fakeroot fails on NFS, Lustre and GPFS.
+build_dir_path() {
+    printf '%s/agent-sandbox-build-%s-%s' "${SANDBOX_APPTAINER_TMPDIR:-/tmp}" "$(id -u)" "$AGENT"
+}
+
+build_dir_wipe() {
+    local dir=$1
+    chmod -R u+rwX "$dir" 2>/dev/null || true
+    rm -rf "$dir" 2>/dev/null || true
+    [ -e "$dir" ] || return 0
+    warn "could not remove $dir"
+    info "A build that was cut short leaves files there that belong to your"
+    info "subordinate user IDs, which only a container can delete:"
+    info "  apptainer exec --fakeroot --bind '$dir:/leftover' docker://busybox rm -rf /leftover/tmp"
+    info "  rm -rf '$dir'"
+    return 1
+}
+
+build_begin() {
+    local base dir pid space
+    [ -z "${SANDBOX_BUILD_DIR:-}" ] || return 0
+    base=${SANDBOX_APPTAINER_TMPDIR:-/tmp}
+    dir=$(build_dir_path)
+    { [ -d "$base" ] && [ -w "$base" ]; } || die "cannot build in $base: not a writable directory (SANDBOX_APPTAINER_TMPDIR names another)"
+    if ! mkdir -m 700 "$dir" 2>/dev/null; then
+        # Somebody else's file at a name anybody could have guessed is not
+        # something to build in.
+        if [ -L "$dir" ] || [ ! -d "$dir" ] || [ ! -O "$dir" ]; then
+            die "$dir exists and is not a directory of yours; remove it, or point SANDBOX_APPTAINER_TMPDIR at another local directory"
+        fi
+        pid=$(cat "$dir/pid" 2>/dev/null || printf '')
+        case "$pid" in ''|*[!0-9]*) pid='' ;; esac
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            oops "Another install of the $AGENT_NAME sandbox is building an image (process $pid)."
+            say "Wait for it, or if that is wrong remove $dir and run this again."
+            exit 1
+        fi
+        info "clearing what an earlier build left in $dir"
+        build_dir_wipe "$dir" || exit 1
+        mkdir -m 700 "$dir" || die "cannot create $dir"
+    fi
+    printf '%s\n' "$$" > "$dir/pid"
+    mkdir "$dir/tmp" || die "cannot create $dir/tmp"
+    SANDBOX_BUILD_DIR=$dir
+    trap 'build_end' EXIT
+
+    space=$(free_space_gb "$base")
+    if [ -n "$space" ] && [ "$space" -lt 4 ] 2>/dev/null; then
+        warn "only ${space}GB free in $base — an image is unpacked there while it is built, about 3GB (SANDBOX_APPTAINER_TMPDIR names another local directory)"
+    fi
+}
+
+# Also the EXIT trap, so that a build that fails or is interrupted gives the
+# lock back and takes its half-made image with it.
+build_end() {
+    [ -n "${SANDBOX_BUILD_DIR:-}" ] || return 0
+    [ -z "${SIF_NEW:-}" ] || rm -f "$SIF_NEW"
+    SIF_NEW=''
+    build_dir_wipe "$SANDBOX_BUILD_DIR" || true
+    SANDBOX_BUILD_DIR=''
+    trap - EXIT
+}
+
+# ---- apptainer: can this machine build, and are the protections on? -------
+
+proc_sys() { cat "${SANDBOX_FAKE_PROC_SYS:-/proc/sys}/$1" 2>/dev/null || printf ''; }
+
+# Read the machine, to explain a failure that has already happened. Never to
+# predict one: only a real attempt says whether something works here. Prints
+# the cause and what would change it, and succeeds, when it finds one.
+explain_userns() {
+    local f profile=''
+    if [ "$(proc_sys user/max_user_namespaces)" = 0 ]; then
+        say ''
+        say "Unprivileged user namespaces are turned off on this machine"
+        say "(user.max_user_namespaces is 0). Apptainer builds an image inside one."
+        remedy \
+            "Ask an administrator to allow them:  sysctl -w user.max_user_namespaces=15000" \
+            "Then re-run this installer with --runtime apptainer."
+        return 0
+    fi
+    if [ "$(proc_sys kernel/unprivileged_userns_clone)" = 0 ]; then
+        say ''
+        say "Unprivileged user namespaces are turned off on this machine"
+        say "(kernel.unprivileged_userns_clone is 0). Apptainer builds an image inside one."
+        remedy \
+            "Ask an administrator to allow them:  sysctl -w kernel.unprivileged_userns_clone=1" \
+            "Then re-run this installer with --runtime apptainer."
+        return 0
+    fi
+    if [ "$(proc_sys kernel/apparmor_restrict_unprivileged_userns)" = 1 ]; then
+        for f in "${SANDBOX_FAKE_APPARMOR_D:-/etc/apparmor.d}"/*[Aa]pptainer*; do
+            [ ! -e "$f" ] || profile=1
+        done
+        if [ -z "$profile" ]; then
+            say ''
+            say "This system lets a program create a user namespace only if an AppArmor"
+            say "profile allows it (kernel.apparmor_restrict_unprivileged_userns is 1), and"
+            say "there is no profile for Apptainer in /etc/apparmor.d. Apptainer builds and"
+            say "runs its containers inside one. Ubuntu's own \`apptainer\` package, on"
+            say "Ubuntu 23.10 and later, is installed without that profile."
+            remedy \
+                "Install Apptainer from the Apptainer project's own packages, which include" \
+                "   the profile, where they are available for your release:" \
+                "   https://apptainer.org/docs/admin/latest/installation.html" \
+                "Or ask an administrator to load an AppArmor profile that allows Apptainer" \
+                "   to create user namespaces." \
+                "Then re-run this installer with --runtime apptainer."
+            return 0
+        fi
+    fi
+    return 1
+}
+
+# The last lines of what apptainer itself said, for a failure nothing here
+# can explain better.
+apptainer_said() {
+    say ''
+    say "$C_DIM--- what apptainer said ---$C_RESET"
+    printf '%s\n' "$1" | grep -v '^[[:space:]]*$' | tail -n "${2:-8}" >&2
+}
+
+# Leave, having set up nothing: installed, and not usable.
+apptainer_refuse() {
+    docker_hint
+    exit 11
+}
+
+# A two-line definition, built with the command the real build will use.
+# Whether a machine can build an image is decided by building one.
+trial_build() {
+    local out=$1 def="$SANDBOX_BUILD_DIR/trial.def"
+    {
+        printf '# sandbox trial build: can this account build an image here?\n'
+        printf 'Bootstrap: docker\nFrom: %s\n\n%%post\n    true\n' "$(def_base_image)"
+    } > "$def"
+    apptainer_clean build --fakeroot --ignore-fakeroot-command "$out" "$def" > "$SANDBOX_BUILD_DIR/trial.log" 2>&1
+}
+
+# What a container says about itself, from inside. One answer a line.
+__probe_script() {
+cat <<'PROBE'
+echo sandbox-probe
+sed -n -e 's/^Seccomp:[[:space:]]*/seccomp=/p' -e 's/^NoNewPrivs:[[:space:]]*/nonewprivs=/p' -e 's/^CapEff:[[:space:]]*/capeff=/p' /proc/self/status
+printf 'interfaces='; awk -F: 'NR > 2 { gsub(/ /, "", $1); printf "%s ", $1 }' /proc/net/dev; echo
+node -e 'const s = require("net").connect({ host: "1.1.1.1", port: 443, timeout: 3000 }); const say = (r) => { console.log("route=" + r); process.exit(0); }; s.on("connect", () => say("open")); s.on("error", () => say("none")); s.on("timeout", () => say("none"));'
+PROBE
+}
+
+probe_field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -1 | tr -d '\r'; }
+
+# A container could not be started under a session's options, or did not
+# report. Find which option this Apptainer will not take, by starting one
+# with each in turn, and say so. Only ever reached on a failure.
+explain_no_container() {
+    local sif=$1 profile=$2 said=$3 e
+    if ! e=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" "$sif" true 2>&1); then
+        oops "Apptainer is installed but cannot start a container on this machine."
+        explain_userns || apptainer_said "$e"
+    elif ! e=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" --net --network=none "$sif" true 2>&1); then
+        oops "This machine's Apptainer will not start a container without a network."
+        say ''
+        say "A sandbox session is started with --net --network=none: it has no network"
+        say "of its own, and reaches the internet through a proxy that refuses this"
+        say "machine's own addresses. Without that option it would share the host's"
+        say "network, so a session is never started without it."
+        apptainer_said "$e"
+    elif ! e=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" --net --network=none --security "seccomp:$profile" "$sif" true 2>&1); then
+        oops "This machine's Apptainer will not apply a system-call filter."
+        say ''
+        say "A sandbox session is started with --security seccomp:, which keeps it from"
+        say "creating namespaces and mounting filesystems, as Docker's default filter"
+        say "does. Apptainer has to be built with seccomp support for that, and a"
+        say "session is never started without it."
+        apptainer_said "$e"
+    else
+        oops "A test container started on this machine but did not report back."
+        apptainer_said "$said"
+    fi
+    apptainer_refuse
+}
+
+# The worst outcome for a sandbox is a session that runs with a protection
+# quietly missing. So before anything is installed, a container is started
+# under a session's own options and asked, from inside: is the system-call
+# filter on, is it without privileges, is it off the network? A machine that
+# fails one is refused, by what it does and not by what kind it is.
+protections_check() {
+    local sif=$1 profile=$2 out v
+    if ! out=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" --net --network=none \
+                --security "seccomp:$profile" "$sif" sh -c "$(__probe_script)" 2>&1); then
+        explain_no_container "$sif" "$profile" "$out"
+    fi
+    case "$out" in *sandbox-probe*) ;; *) explain_no_container "$sif" "$profile" "$out" ;; esac
+
+    v=$(probe_field "$out" seccomp)
+    if [ "$v" != 2 ]; then
+        oops "A container on this machine runs without the system-call filter (Seccomp: ${v:-unknown}, expected 2)."
+        say ''
+        say "Apptainer accepted the filter and the container is not under it. The filter"
+        say "is what keeps a session from creating namespaces and mounting filesystems."
+        protections_refuse
+    fi
+    v=$(probe_field "$out" nonewprivs)
+    if [ "$v" != 1 ]; then
+        oops "A container on this machine can gain privileges (NoNewPrivs: ${v:-unknown}, expected 1)."
+        say ''
+        say "A session must not be able to become another user through a setuid program."
+        protections_refuse
+    fi
+    v=$(probe_field "$out" capeff)
+    case "$v" in
+        ''|*[!0]*)
+            oops "A container on this machine holds capabilities (CapEff: ${v:-unknown}, expected none)."
+            say ''
+            say "A session is meant to run with no privileges beyond your own user's."
+            protections_refuse ;;
+    esac
+    v=$(probe_field "$out" interfaces)
+    if [ "$v" != 'lo ' ] || [ "$(probe_field "$out" route)" != none ]; then
+        oops "A container on this machine has a network of its own although it was started without one (interfaces: ${v:-unknown})."
+        say ''
+        say "A session is meant to reach the internet only through the sandbox's proxy,"
+        say "which refuses this machine's own addresses."
+        protections_refuse
+    fi
+}
+
+protections_refuse() {
+    say ''
+    say "The sandbox is not set up on a machine where it cannot keep that promise."
+    say "Nothing was installed."
+    apptainer_refuse
+}
+
+# The real test of "Apptainer is usable here", after the cheap one. It needs
+# an image to start a container from: the one already installed when that is
+# current, and otherwise a trial image, which is also the answer to "can this
+# account build one". Everything it makes is in the build directory.
+apptainer_preflight() {
+    local profile sif
+    if [ -n "${NO_BUILD:-}" ]; then return 0; fi
+    step "Checking what Apptainer ${APPTAINER_FOUND:-} can do on this machine"
+    build_begin
+    profile="$SANDBOX_BUILD_DIR/seccomp.json"
+    seccomp_asset "$(apptainer_arch)" session > "$profile"
+
+    sif=$(sif_path)
+    if [ -n "${FORCE:-}" ] || ! sif_is_current "$(asset_sha "$(def_content)")"; then
+        sif="$SANDBOX_BUILD_DIR/trial.sif"
+        if ! trial_build "$sif"; then
+            oops "Apptainer is installed, but this account cannot build an image with it."
+            explain_userns || {
+                say ''
+                say "A trial build of a two-line image failed. Images are built on the machine"
+                say "that runs them, so the sandbox cannot be set up here until one builds."
+                apptainer_said "$(cat "$SANDBOX_BUILD_DIR/trial.log" 2>/dev/null)" 10
+            }
+            apptainer_refuse
+        fi
+        ok "this account can build an image"
+    fi
+    protections_check "$sif" "$profile"
+    ok "a container gets the system-call filter, no privileges and no network of its own"
+}
+
+# ---- apptainer: the image, and where logins are kept ----------------------
+
+apptainer_build_image() {
+    local sif def want reason log rc out
+    sif=$(sif_path); def=$(def_path)
+    want=$(sha256_file "$def")
+
+    if [ -n "${NO_BUILD:-}" ]; then
+        warn "--no-build given; skipping apptainer build"
+        return 0
+    fi
+    if [ -z "${FORCE:-}" ] && sif_is_current "$want"; then
+        info "image $sif is up to date"
+        return 0
+    fi
+
+    if [ ! -f "$sif" ]; then
+        reason="building $sif for the first time"
+    elif [ -n "${SIF_NESTED:-}" ] && [ -z "$(sidecar_get apptainer)" ]; then
+        reason="rebuilding $sif: adding Apptainer"
+    elif [ -z "${SIF_NESTED:-}" ] && [ -n "$(sidecar_get apptainer)" ]; then
+        reason="rebuilding $sif: removing Apptainer"
+    elif [ "$(sidecar_get def_sha)" != "$want" ]; then
+        reason="rebuilding $sif: the definition file changed"
+    else
+        reason="rebuilding $sif (--force)"
+    fi
+    step "$reason — this can take a few minutes"
+
+    build_begin
+    # Into a file of its own, and moved into place when it has been seen to
+    # work: a session that is running has the old image mounted.
+    rm -f "$sif".new.*
+    SIF_NEW="$sif.new.$$"
+    log=$(mktemp "${TMPDIR:-/tmp}/sandbox-build.XXXXXX")
+
+    set +e
+    if [ -n "${QUIET:-}" ]; then
+        apptainer_clean build --fakeroot --ignore-fakeroot-command "$SIF_NEW" "$def" >"$log" 2>&1; rc=$?
+    else
+        apptainer_clean build --fakeroot --ignore-fakeroot-command "$SIF_NEW" "$def" 2>&1 | tee "$log" >&2; rc=${PIPESTATUS[0]}
+    fi
+    set -e
+
+    if [ "$rc" -ne 0 ]; then
+        oops "apptainer build failed (exit $rc)"
+        say ''
+        say "$C_DIM--- last 20 lines of the build log ---$C_RESET"
+        tail -n 20 "$log" >&2
+        say "$C_DIM(full log: $log)$C_RESET"
+        remedy \
+            "Read the error above — it is usually a transient network failure" \
+            "   while fetching packages, or a full disk." \
+            "Re-run the installer to try again." \
+            "If it persists, open an issue at $REPO_URL/issues with that log."
+        exit 1
+    fi
+
+    # A build's exit status has been seen to be 0 for an image with nothing
+    # in it. Run something from the image before it replaces a good one.
+    # shellcheck disable=SC2086  # a command and its argument
+    if ! out=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" "$SIF_NEW" $SIF_SELFTEST 2>&1); then
+        oops "The image was built, but \`$SIF_SELFTEST\` does not run from it."
+        apptainer_said "$out"
+        say "$C_DIM(full build log: $log)$C_RESET"
+        say "The image that was already installed, if there was one, is untouched."
+        exit 1
+    fi
+    if [ -n "${SIF_NESTED:-}" ] && ! out=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" "$SIF_NEW" apptainer --version 2>&1); then
+        oops "The image was built with --with-apptainer, but Apptainer does not run from it."
+        apptainer_said "$out"
+        say "$C_DIM(full build log: $log)$C_RESET"
+        exit 1
+    fi
+
+    chmod 644 "$SIF_NEW" || die "cannot set the mode of $SIF_NEW"
+    mv -f "$SIF_NEW" "$sif" || die "cannot install $sif"
+    SIF_NEW=''
+    atomic_write "$sif.labels" 644 <<EOF
+def_sha=$want
+installer_version=$INSTALLER_VERSION
+apptainer=${SIF_NESTED:-}
+built_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+EOF
+    rm -f "$log"
+    ok "built $sif"
+}
+
+apptainer_setup() {
+    local state name
+    state=$(apptainer_state_dir)
+    private_dir "$state"
+    for name in $VOLUME_BASENAMES; do private_dir "$state/$name"; done
+    # The launcher makes a profile's directory; the mode is checked here too.
+    for name in $(profile_dirs); do private_dir "$state/$name"; done
+    install_seccomp "$(apptainer_arch)"
+    apptainer_build_image
+    build_end
+    agent_apptainer_post_build
+}
+
+# A launch that names no runtime uses Docker, so whoever has just set up
+# Apptainer is told how to ask for it. Nothing is written into an rc file.
+print_apptainer_use() {
+    say ""
+    say "${C_BOLD}Under Apptainer${C_RESET}"
+    say "  A session uses Docker unless it is told otherwise. To start one under Apptainer:"
+    say "       $LAUNCHER_NAME --sandbox-runtime=apptainer"
+    say "  or put this in your shell profile, once:"
+    say "       export SANDBOX_RUNTIME=apptainer"
+    say "  It keeps its own logins and memory, separate from Docker's."
+}
+
 # ---- modes ----------------------------------------------------------------
 
 do_install() {
@@ -900,18 +2847,31 @@ do_install() {
         fi
     fi
 
+    # Each runtime's own source file, and nothing of the other's: a run sets
+    # up the runtime it was asked for and leaves the other as it found it.
     mkdir -p "$SRC_DIR" || die "cannot create $SRC_DIR"
-    install_asset "$SRC_DIR/Dockerfile" 644 "$ASSET_DOCKERFILE" dockerfile_sha
+    if wants_docker; then
+        install_asset "$SRC_DIR/Dockerfile" 644 "$ASSET_DOCKERFILE" dockerfile_sha
+    fi
+    if wants_apptainer; then
+        install_asset "$(def_path)" 644 "$(def_content)" def_sha
+    fi
 
     mkdir -p "$BIN_DIR" || die "cannot create $BIN_DIR"
     install_asset "$BIN_DIR/$LAUNCHER_NAME" 755 "$ASSET_LAUNCHER" launcher_sha
 
     ensure_on_path "$BIN_DIR"
 
-    agent_pre_build
-    build_image
-    setup_volumes
-    agent_post_build
+    agent_install_files
+    if wants_docker; then
+        agent_pre_build
+        build_image
+        setup_volumes
+        agent_post_build
+    fi
+    if wants_apptainer; then
+        apptainer_setup
+    fi
 
     manifest_write
     blank
@@ -926,24 +2886,47 @@ do_install() {
     else
         print_next_steps
     fi
+    if wants_apptainer; then print_apptainer_use; fi
     emit_shell_eval
 }
 
+# The command that brings one runtime up to date: the plain one for Docker,
+# and the same with the runtime named for Apptainer, because a run that names
+# none never touches an Apptainer image.
+print_install_command() {
+    case "$1" in
+        apptainer) printf '  curl -fsSL %s/install/%s.sh | bash -s -- --runtime apptainer\n' "$RAW_BASE" "$AGENT" ;;
+        *)         printf '  curl -fsSL %s/install/%s.sh | bash\n' "$RAW_BASE" "$AGENT" ;;
+    esac
+}
+
 do_check() {
-    local rc=0 want_sha cur_sha latest vol owner helper
+    local rc=0 want_sha cur_sha latest
+    # What is out of date, by whose command would put it right: Docker's, or
+    # Apptainer's. Something both share (the launcher) goes to whichever this
+    # install has.
+    local stale_docker='' stale_apptainer='' has_docker='' has_apptainer='' shared=docker
 
     printf '%s%s sandbox — status%s\n' "$C_BOLD" "$AGENT_NAME" "$C_RESET"
     printf '  installer version   %s\n' "$INSTALLER_VERSION"
 
     if ! is_installed; then
         printf '  state               %snot installed%s\n' "$C_YELLOW" "$C_RESET"
-        printf '\nInstall with:\n  curl -fsSL %s/install/%s.sh | bash\n' "$RAW_BASE" "$AGENT"
+        printf '\nInstall with:\n'
+        if wants_apptainer && ! wants_docker; then print_install_command apptainer
+        else print_install_command docker; fi
         return 1
     fi
     printf '  installed version   %s\n' "$(manifest_get_or installer_version unknown)"
     printf '  installed at        %s\n' "$(manifest_get_or installed_at unknown)"
 
-    if [ -f "$SRC_DIR/Dockerfile" ]; then
+    if manifest_has_runtime docker; then has_docker=1; fi
+    if manifest_has_runtime apptainer; then has_apptainer=1; fi
+    [ -n "$has_docker" ] || shared=apptainer
+
+    if [ -z "$has_docker" ]; then
+        : # set up for Apptainer alone: there is no Dockerfile to report on
+    elif [ -f "$SRC_DIR/Dockerfile" ]; then
         cur_sha=$(sha256_file "$SRC_DIR/Dockerfile")
         want_sha=$(asset_sha "$ASSET_DOCKERFILE")
         if [ "$cur_sha" = "$want_sha" ]; then
@@ -957,27 +2940,75 @@ do_check() {
         printf '  Dockerfile          %smissing%s\n' "$C_RED" "$C_RESET"; rc=1
     fi
 
+    # Everything reported so far is Docker's alone.
+    if [ "$rc" -ne 0 ]; then stale_docker=1; fi
+
     if [ -x "$BIN_DIR/$LAUNCHER_NAME" ]; then
         if [ "$(sha256_file "$BIN_DIR/$LAUNCHER_NAME")" = "$(asset_sha "$ASSET_LAUNCHER")" ]; then
             printf '  launcher            %scurrent%s (%s)\n' "$C_GREEN" "$C_RESET" "$BIN_DIR/$LAUNCHER_NAME"
         else
             printf '  launcher            %sout of date%s (%s)\n' "$C_YELLOW" "$C_RESET" "$BIN_DIR/$LAUNCHER_NAME"; rc=1
+            if [ "$shared" = docker ]; then stale_docker=1; else stale_apptainer=1; fi
         fi
     else
         printf '  launcher            %smissing%s\n' "$C_RED" "$C_RESET"; rc=1
+        if [ "$shared" = docker ]; then stale_docker=1; else stale_apptainer=1; fi
     fi
 
     if path_has_dir "$BIN_DIR"; then
         printf '  PATH                %sok%s\n' "$C_GREEN" "$C_RESET"
     else
         printf '  PATH                %s%s is not on PATH%s\n' "$C_YELLOW" "$BIN_DIR" "$C_RESET"; rc=1
+        if [ "$shared" = docker ]; then stale_docker=1; else stale_apptainer=1; fi
     fi
 
+    if [ -n "$has_docker" ]; then
+        if docker_check_report; then :; else rc=1; stale_docker=1; fi
+        # An install that is Docker's alone stops here when Docker cannot be
+        # asked, as it always has. One that has Apptainer too goes on to that.
+        if [ -n "$DOCKER_CHECK_BLIND" ] && [ -z "$has_apptainer" ]; then return 1; fi
+    fi
+
+    if [ -n "$has_apptainer" ]; then
+        if apptainer_check_report; then :; else rc=1; stale_apptainer=1; fi
+    elif wants_apptainer; then
+        printf '  Apptainer runtime   %snot set up%s\n' "$C_YELLOW" "$C_RESET"; rc=1
+        stale_apptainer=1
+    fi
+
+    agent_check_extra
+
+    latest=$(latest_version || printf '')
+    if [ -n "$latest" ]; then
+        if version_gt "$latest" "$INSTALLER_VERSION"; then
+            printf '  upstream            %sv%s available%s\n' "$C_YELLOW" "$latest" "$C_RESET"; rc=1
+            if [ "$shared" = docker ]; then stale_docker=1; else stale_apptainer=1; fi
+        else
+            printf '  upstream            %slatest%s\n' "$C_GREEN" "$C_RESET"
+        fi
+    fi
+
+    if [ "$rc" -ne 0 ]; then
+        printf '\nRe-run the installer to bring everything up to date:\n'
+        if [ -n "$stale_docker" ] || [ -z "$stale_apptainer" ]; then print_install_command docker; fi
+        if [ -n "$stale_apptainer" ]; then print_install_command apptainer; fi
+    fi
+    return $rc
+}
+
+# The Docker half of --check: the daemon, the image, the volumes. Returns
+# non-zero when something is not as it should be, and sets DOCKER_CHECK_BLIND
+# when Docker could not be asked at all.
+docker_check_report() {
+    local rc=0 vol owner helper
+    DOCKER_CHECK_BLIND=''
     if ! have docker; then
         printf '  docker              %snot installed%s\n' "$C_RED" "$C_RESET"
+        DOCKER_CHECK_BLIND=1
         return 1
     elif ! docker info >/dev/null 2>&1; then
         printf '  docker              %sinstalled but unreachable%s\n' "$C_RED" "$C_RESET"
+        DOCKER_CHECK_BLIND=1
         return 1
     fi
     printf '  docker              %sok%s\n' "$C_GREEN" "$C_RESET"
@@ -1016,27 +3047,122 @@ do_check() {
     for vol in $(profile_volumes); do
         printf '  login profile       %s\n' "$vol"
     done
-
-    agent_check_extra
-
-    latest=$(latest_version || printf '')
-    if [ -n "$latest" ]; then
-        if version_gt "$latest" "$INSTALLER_VERSION"; then
-            printf '  upstream            %sv%s available%s\n' "$C_YELLOW" "$latest" "$C_RESET"; rc=1
-        else
-            printf '  upstream            %slatest%s\n' "$C_GREEN" "$C_RESET"
-        fi
-    fi
-
-    if [ "$rc" -ne 0 ]; then
-        printf '\nRe-run the installer to bring everything up to date:\n'
-        printf '  curl -fsSL %s/install/%s.sh | bash\n' "$RAW_BASE" "$AGENT"
-    fi
     return $rc
 }
 
+# Whether anybody but the owner may write to a file or directory.
+others_can_write() {
+    local mode group other
+    mode=$(file_mode "$1")
+    [ "${#mode}" -ge 3 ] || return 1
+    group=${mode: -2:1}; other=${mode: -1}
+    [ $((group & 2)) -ne 0 ] || [ $((other & 2)) -ne 0 ]
+}
+
+# The Apptainer half of --check. It reads files and asks apptainer its
+# version; it starts no container and builds nothing.
+apptainer_check_report() {
+    local rc=0 state sif def cur want v arch kind file name mode
+    state=$(apptainer_state_dir); sif=$(sif_path)
+    def=$(manifest_get_or def '')
+    [ -n "$def" ] || def=$(def_path)
+
+    if [ -f "$def" ]; then
+        cur=$(sha256_file "$def")
+        want=$(asset_sha "$(def_content)")
+        if [ "$cur" = "$want" ]; then
+            printf '  definition file     %scurrent%s (%s)\n' "$C_GREEN" "$C_RESET" "$def"
+        elif [ "$cur" = "$(manifest_get_or def_sha '')" ]; then
+            printf '  definition file     %sstale%s — re-run the installer with --runtime apptainer to upgrade\n' "$C_YELLOW" "$C_RESET"; rc=1
+        else
+            printf '  definition file     %slocally modified%s (%s)\n' "$C_YELLOW" "$C_RESET" "$def"; rc=1
+        fi
+    else
+        printf '  definition file     %smissing%s\n' "$C_RED" "$C_RESET"; rc=1
+    fi
+
+    if v=$(apptainer_version); then
+        if version_gt "$APPTAINER_MIN" "$v"; then
+            printf '  apptainer           %s%s, and the sandbox needs %s or later%s\n' "$C_RED" "$v" "$APPTAINER_MIN" "$C_RESET"; rc=1
+        else
+            printf '  apptainer           %s%s%s\n' "$C_GREEN" "$v" "$C_RESET"
+        fi
+    else
+        printf '  apptainer           %snot installed%s\n' "$C_RED" "$C_RESET"; rc=1
+    fi
+
+    if [ -f "$sif" ]; then
+        if others_can_write "$sif"; then
+            printf '  image               %sother users can write to it%s (%s)\n' "$C_RED" "$C_RESET" "$sif"; rc=1
+        elif sif_is_current "$(sha256_file "$def")"; then
+            printf '  image               %scurrent%s (%s)\n' "$C_GREEN" "$C_RESET" "$sif"
+        else
+            printf '  image               %sneeds rebuild%s (%s)\n' "$C_YELLOW" "$C_RESET" "$sif"; rc=1
+        fi
+        if [ -n "$(sidecar_get apptainer)" ]; then
+            printf '  Apptainer inside    in the image\n'
+        else
+            printf '  Apptainer inside    not in the image (--with-apptainer adds it)\n'
+        fi
+    else
+        printf '  image               %smissing%s (%s)\n' "$C_RED" "$C_RESET" "$sif"; rc=1
+    fi
+
+    arch=$(apptainer_arch)
+    if [ -z "$arch" ]; then
+        printf '  seccomp profile     %snone for this kind of machine (%s)%s\n' "$C_RED" "$(uname_m)" "$C_RESET"; rc=1
+    else
+        for kind in session nested; do
+            file=$(seccomp_path "$arch" "$kind")
+            if [ "$(sha256_file "$file")" = "$(seccomp_asset "$arch" "$kind" | sha256_stdin)" ]; then
+                printf '  seccomp profile     %scurrent%s (%s)\n' "$C_GREEN" "$C_RESET" "$file"
+            elif [ -f "$file" ]; then
+                printf '  seccomp profile     %sout of date%s (%s)\n' "$C_YELLOW" "$C_RESET" "$file"; rc=1
+            else
+                printf '  seccomp profile     %smissing%s (%s)\n' "$C_RED" "$C_RESET" "$file"; rc=1
+            fi
+        done
+    fi
+
+    # A login is a file in one of these. Nobody else may read them, and
+    # nobody else may write where the image is.
+    for name in '' $VOLUME_BASENAMES $(profile_dirs); do
+        file="$state${name:+/$name}"
+        if [ ! -d "$file" ]; then
+            printf '  directory           %smissing%s (%s)\n' "$C_YELLOW" "$C_RESET" "$file"; rc=1
+            continue
+        fi
+        mode=$(file_mode "$file")
+        if [ "$mode" = 700 ]; then
+            printf '  directory           %sprivate%s (%s)\n' "$C_GREEN" "$C_RESET" "$file"
+        else
+            printf '  directory           %sopen to other users, mode %s%s (%s)\n' "$C_RED" "$mode" "$C_RESET" "$file"; rc=1
+        fi
+    done
+    for name in $(profile_dirs); do
+        printf '  login profile       %s\n' "$name"
+    done
+    return $rc
+}
+
+# What --uninstall removes of the Apptainer runtime: the image and what it
+# was built from. The directories that hold logins stay, as Docker's volumes
+# do, unless --purge.
+apptainer_uninstall() {
+    local state sif def f other=''
+    state=$(apptainer_state_dir); sif=$(sif_path)
+    def=$(manifest_get_or def '')
+    if [ -n "$def" ] && [ -f "$def" ]; then rm -f "$def" && ok "removed $def"; fi
+    if [ -f "$sif" ]; then rm -f "$sif" && ok "removed image $sif"; fi
+    rm -f "$sif.labels" "$sif".new.*
+    # The profiles serve both agents: they go with the last image.
+    for f in "$state"/*.sif; do [ ! -e "$f" ] || other=1; done
+    if [ -z "$other" ]; then rm -f "$state"/seccomp-*.json; fi
+    rmdir "$state" 2>/dev/null || true
+}
+
 do_uninstall() {
-    local vol launcher dockerfile purge_vols
+    local vol launcher dockerfile purge_vols purge_dirs dir state
 
     if ! is_installed; then
         say "$AGENT_NAME sandbox is not installed (no manifest at $(manifest_path))."
@@ -1051,10 +3177,11 @@ do_uninstall() {
 
     dockerfile=$(manifest_get_or dockerfile "$SRC_DIR/Dockerfile")
     if [ -f "$dockerfile" ]; then rm -f "$dockerfile" && ok "removed $dockerfile"; fi
+    if manifest_has_runtime apptainer; then apptainer_uninstall; fi
     agent_uninstall_extra
     if rmdir "$SRC_DIR" 2>/dev/null; then ok "removed $SRC_DIR"; fi
 
-    if have docker && docker info >/dev/null 2>&1 && image_exists "$IMAGE"; then
+    if manifest_has_runtime docker && have docker && docker info >/dev/null 2>&1 && image_exists "$IMAGE"; then
         if docker image rm "$IMAGE" >/dev/null 2>&1; then
             ok "removed image $IMAGE"
         else
@@ -1066,13 +3193,27 @@ do_uninstall() {
         blank
         # Every login goes, the --sandbox-profile ones included: a credential
         # left behind in a volume nothing lists any more is the worst outcome.
-        purge_vols=''
-        for vol in $VOLUME_BASENAMES; do purge_vols="$purge_vols $vol-$(sandbox_user)"; done
-        if have docker && docker info >/dev/null 2>&1; then
-            for vol in $(profile_volumes); do purge_vols="$purge_vols $vol"; done
+        purge_vols=''; purge_dirs=''
+        state=$(apptainer_state_dir)
+        if manifest_has_runtime docker; then
+            for vol in $VOLUME_BASENAMES; do purge_vols="$purge_vols $vol-$(sandbox_user)"; done
+            if have docker && docker info >/dev/null 2>&1; then
+                for vol in $(profile_volumes); do purge_vols="$purge_vols $vol"; done
+            fi
+            warn "--purge will delete these volumes, including your $AGENT_NAME login:"
+            for vol in $purge_vols; do say "    $vol"; done
         fi
-        warn "--purge will delete these volumes, including your $AGENT_NAME login:"
-        for vol in $purge_vols; do say "    $vol"; done
+        # Under Apptainer a login is a directory. Names only, not paths: a
+        # home directory may have a space in it.
+        if manifest_has_runtime apptainer; then
+            for dir in $VOLUME_BASENAMES $(profile_dirs); do
+                [ ! -d "$state/$dir" ] || purge_dirs="$purge_dirs $dir"
+            done
+            if [ -n "$purge_dirs" ]; then
+                warn "--purge will delete these directories, including your $AGENT_NAME login under Apptainer:"
+                for dir in $purge_dirs; do say "    $state/$dir"; done
+            fi
+        fi
         if confirm "Delete them?"; then
             for vol in $purge_vols; do
                 volume_exists "$vol" || continue
@@ -1082,11 +3223,33 @@ do_uninstall() {
                     warn "could not remove volume $vol"
                 fi
             done
-        else
+            for dir in $purge_dirs; do
+                # Files a session made read-only must not stop this.
+                chmod -R u+rwX "$state/$dir" 2>/dev/null || true
+                if rm -rf "${state:?}/$dir"; then
+                    ok "removed $state/$dir"
+                else
+                    warn "could not remove $state/$dir"
+                fi
+            done
+            if manifest_has_runtime apptainer; then
+                # What the image builds downloaded, kept so that a rebuild
+                # does not fetch the base image again.
+                rm -rf "$(apptainer_cache_dir)"
+                rmdir "$state" 2>/dev/null || true
+            fi
+        elif manifest_has_runtime docker; then
             say "Volumes kept."
+        else
+            say "Directories kept."
+        fi
+    elif manifest_has_runtime docker; then
+        info "volumes kept (your login survives); pass --purge to delete them"
+        if manifest_has_runtime apptainer; then
+            info "login directories under $(apptainer_state_dir) kept too"
         fi
     else
-        info "volumes kept (your login survives); pass --purge to delete them"
+        info "login directories kept (your login survives); pass --purge to delete them"
     fi
 
     rm -f "$(manifest_path)" && ok "removed $(manifest_path)"
@@ -1102,6 +3265,7 @@ main() {
     : "${SRC_DIR:=$SRC_DIR_DEFAULT}"
     parse_args "$@"
     IMAGE="$IMAGE_BASENAME-$(sandbox_user)"
+    resolve_nested
     resolve_apptainer
     case "$MODE" in
         help)      usage ;;
@@ -1115,6 +3279,13 @@ main() {
 # ---- agent hooks (default no-ops; agents override after the include) ------
 
 # Each is a no-op unless the agent section below replaces it.
+# agent_install_files runs for every runtime, before any image is built;
+# agent_pre_build and agent_post_build are Docker's, around `docker build`;
+# agent_apptainer_post_build follows an Apptainer image.
+# shellcheck disable=SC2317
+agent_install_files()  { :; }
+# shellcheck disable=SC2317
+agent_apptainer_post_build() { :; }
 # shellcheck disable=SC2317
 agent_pre_build()      { :; }
 # shellcheck disable=SC2317
@@ -3470,12 +5641,737 @@ launcher_main "$@"
 __SANDBOX_ASSET_EOF__
 }
 ASSET_LAUNCHER=$(__asset_ASSET_LAUNCHER)
+__asset_ASSET_DEF() {
+cat <<'__SANDBOX_ASSET_EOF__'
+# Apptainer image for the Claude Code sandbox: what the Dockerfile beside
+# this file builds for Docker, for a machine where Docker is not allowed.
+#
+# Managed by the agent-sandbox installer (v1.8.1). Re-running the
+# installer rewrites this file; local edits are backed up first.
+#
+# The steps under "from the Dockerfile" are that file's own, each made to
+# stop the build if it fails. The Dockerfile's steps marked `@docker-only`
+# have no counterpart here. Nothing on your machine translates the one file
+# into the other: change a step in the Dockerfile, and to have it under
+# Apptainer you change it here as well.
+#
+# The installer builds it with
+#   apptainer build --fakeroot --ignore-fakeroot-command claude.sif claude.def
+
+Bootstrap: docker
+From: node:24-slim
+
+%post
+    # Files made here have to be readable by whoever runs the image, whatever
+    # the umask of whoever builds it.
+    umask 022
+
+    # apt changes to a user of its own to download. A build by an account with
+    # no subordinate IDs has one ID to its name, root's, and cannot.
+    echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/99sandbox-root || exit 1
+
+    # The base image's `node` user has the UID most people have. A session
+    # runs as whoever starts it, and must not find itself named `node`, with
+    # /home/node for a home.
+    if getent passwd node >/dev/null; then userdel node || exit 1; fi
+
+    # ---- from the Dockerfile ----------------------------------------------
+
+    ( apt-get update && apt-get install -y --no-install-recommends \
+    git curl ca-certificates \
+    build-essential pkg-config \
+    python3 python3-pip python3-venv \
+    jq ripgrep procps \
+    && rm -rf /var/lib/apt/lists/*
+    )
+    [ $? -eq 0 ] || exit 1
+
+    # Rust toolchain (read-only at runtime; update = rebuild image)
+    export RUSTUP_HOME="/usr/local/rustup" CARGO_HOME="/usr/local/cargo"
+    # Downloaded to a file rather than piped into sh: a failed `curl | sh` exits 0
+    # because sh simply reads empty input, so a transient network blip silently
+    # installs nothing and only surfaces two commands later as a confusing
+    # "chmod: cannot access /usr/local/rustup". With && the download failure is fatal.
+    ( curl -fsSL --retry 3 --retry-connrefused https://sh.rustup.rs -o /tmp/rustup-init.sh \
+    && sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal \
+    && rm -f /tmp/rustup-init.sh \
+    && chmod -R a+rX ${RUSTUP_HOME} ${CARGO_HOME}
+    )
+    [ $? -eq 0 ] || exit 1
+
+    # Apptainer, for --sandbox-apptainer. Only when the installer is run with
+    # --with-apptainer: it adds about 200 MB that most sessions never use. Inert on
+    # its own, like the docker CLI above — in a session started without that flag
+    # it stops at "failed to create user namespace".
+    #
+    # From the project's own release, not Debian's, which does not package it; the
+    # .deb pulls in the rest (squashfuse and fuse-overlayfs come bundled).
+    #
+    # The agent's /etc/subuid and /etc/subgid ranges go, because with them
+    # Apptainer maps IDs through the setuid newuidmap, which no-new-privileges
+    # stops, and `apptainer build` and --fakeroot fail outright. Without them it
+    # maps the agent to root in the namespace directly, which needs no helper.
+    export WITH_APPTAINER=""
+    export APPTAINER_VERSION="1.6.0"
+    ( if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
+        arch="$(dpkg --print-architecture)"; \
+        curl -fsSL --retry 3 --retry-connrefused -o /tmp/apptainer.deb \
+            "https://github.com/apptainer/apptainer/releases/download/v${APPTAINER_VERSION}/apptainer_${APPTAINER_VERSION}_${arch}.deb"; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends /tmp/apptainer.deb; \
+        rm -rf /tmp/apptainer.deb /var/lib/apt/lists/*; \
+        : > /etc/subuid; : > /etc/subgid; \
+    fi
+    )
+    [ $? -eq 0 ] || exit 1
+
+    # Cargo runtime writes (registry cache, `cargo install`) go to writable
+    # (ephemeral) home; the toolchain itself stays read-only in the image.
+    export CARGO_HOME="/home/agent/.cargo"
+
+    # Writable (ephemeral) prefix, so the agent can `npm install -g` a tool. Set
+    # in the environment, not with `npm config set`: that writes ~/.npmrc, and the
+    # setting has to hold wherever the home directory comes from.
+    export NPM_CONFIG_PREFIX="/home/agent/.npm-global"
+
+    # The seed, for an image the step above did not already give one: the same
+    # installer, run as root under a home of its own that is removed again, with
+    # only the binary kept. Everything the sandbox itself needs at run time is
+    # under /opt/agent-sandbox and nowhere in the agent's home, because a session
+    # may get that home from outside the image.
+    ( if [ ! -x /opt/agent-sandbox/claude-seed/claude ]; then \
+        mkdir -p /opt/agent-sandbox/claude-seed /opt/agent-sandbox/claude-home \
+        && curl -fsSL --retry 3 --retry-connrefused https://claude.ai/install.sh -o /tmp/claude-install.sh \
+        && HOME=/opt/agent-sandbox/claude-home bash /tmp/claude-install.sh latest \
+        && rm -f /tmp/claude-install.sh \
+        && ln /opt/agent-sandbox/claude-home/.local/share/claude/versions/* /opt/agent-sandbox/claude-seed/claude \
+        && rm -rf /opt/agent-sandbox/claude-home; \
+    fi
+    )
+    [ $? -eq 0 ] || exit 1
+
+    # Runs before every command, and only ever acts on `claude`. On a claude-local
+    # volume with no native install yet it runs `claude install` once (a download
+    # of ten seconds or so), which also switches the updater to the volume. If that
+    # fails, the seed on PATH runs this session and the next launch tries again.
+    ( printf '%s\n' \
+    '#!/bin/sh' \
+    'if [ "${1:-}" = claude ] && [ ! -x "$HOME/.local/bin/claude" ]; then' \
+    '    echo "sandbox: moving Claude Code into the claude-local volume (once)..." >&2' \
+    '    if out=$(/opt/agent-sandbox/claude-seed/claude install 2>&1); then' \
+    '        echo "sandbox: done; Claude Code now updates itself there" >&2' \
+    '    else' \
+    '        printf "%s\n" "$out" >&2' \
+    '        echo "sandbox: that failed; using the built-in Claude Code for now" >&2' \
+    '    fi' \
+    'fi' \
+    'exec "$@"' \
+    > /opt/agent-sandbox/entrypoint \
+    && chmod 755 /opt/agent-sandbox/entrypoint
+    )
+    [ $? -eq 0 ] || exit 1
+
+    # Order matters: the volume's self-updating claude (~/.local/bin) shadows the seed
+    export PATH="/home/agent/.local/bin:/opt/agent-sandbox/claude-seed:/home/agent/.npm-global/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH"
+    export CLAUDE_CONFIG_DIR="/home/agent/.claude"
+
+    # ---- for Apptainer alone ----------------------------------------------
+
+    # The session's way out. It has no network of its own: the proxy runs
+    # outside it, on the host's network, and the relay inside it, between
+    # 127.0.0.1:3128 and the proxy's socket at /egress/e.sock. The launcher
+    # starts the first and %runscript the second.
+    #
+    # No step above is certain to have made the directory: in the Codex image
+    # the only one that did is Docker's.
+    mkdir -p /opt/agent-sandbox || exit 1
+    cat > /opt/agent-sandbox/egress-proxy.js <<'SANDBOX_FILE_END' || exit 1
+// egress-proxy.js: the one way out of a session under the Apptainer runtime.
+//
+// A session there has no network of its own (--net --network=none). This
+// runs outside it, on the host's network, and listens on a unix socket that
+// the session reaches through the relay beside this file. It speaks HTTP
+// CONNECT and nothing else: a client asks for host:port, and gets a tunnel
+// or a refusal.
+//
+//   node egress-proxy.js --socket PATH [--lifeline FIFO] [--host-services]
+//
+// It is a trust boundary. The agent in the session writes every byte this
+// parses, and what it must not be talked into is the thing the session was
+// denied: this machine's own loopback and its own services. So:
+//   - a destination is judged by address, never by name: the name is
+//     resolved here, every address it resolves to is checked, and the
+//     connection is made to an address that was checked
+//   - the request line is the only part of a request that is read, and
+//     nothing from a request is ever sent back
+//   - an option it does not know stops it. The launcher that starts it is
+//     installed separately and may be newer than the image this is in, and
+//     a setting it asked for must not be quietly ignored
+//
+// It writes a file named `ready` beside the socket once it is listening, and
+// exits when the lifeline, a fifo the launcher holds open, reaches its end:
+// a proxy must not outlive the session it serves.
+//
+// No dependencies beyond node itself. Kept to what node 18 has, because the
+// tests run it with whatever node the machine running them has.
+'use strict';
+
+const net = require('net');
+const dns = require('dns');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const MAX_HEAD = 8192;            // a request's header block, in bytes
+const HEAD_TIMEOUT_MS = 30000;    // how long a client has to send one
+const CONNECT_TIMEOUT_MS = 20000; // per address tried
+const DRAIN_MS = 2000;            // how long a refused client is still read
+
+// ---------------------------------------------------------------------------
+// Addresses. One form inside: { family: 4 | 6, bytes: [...] }. An IPv4
+// address written as IPv6 (::ffff:a.b.c.d) is the IPv4 address.
+// ---------------------------------------------------------------------------
+
+function parseIPv4Strict(s) {
+    if (typeof s !== 'string') return null;
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+    if (!m) return null;
+    const bytes = [];
+    for (let i = 1; i <= 4; i++) {
+        if (m[i].length > 1 && m[i][0] === '0') return null;
+        const n = Number(m[i]);
+        if (n > 255) return null;
+        bytes.push(n);
+    }
+    return { family: 4, bytes };
+}
+
+// The forms inet_aton takes, which is what a resolver does with a "name"
+// made of numbers: one to four parts, each decimal, octal (leading 0) or hex
+// (leading 0x), the last one filling whatever bytes are left. 2130706433,
+// 0x7f.1 and 0177.0.0.1 are all 127.0.0.1.
+function parseIPv4Loose(s) {
+    if (typeof s !== 'string' || s.length === 0 || s.length > 64) return null;
+    const parts = s.split('.');
+    if (parts.length > 4) return null;
+    const nums = [];
+    for (const p of parts) {
+        let n;
+        if (/^0[xX][0-9a-fA-F]{1,8}$/.test(p)) n = parseInt(p.slice(2), 16);
+        else if (/^0[0-7]{0,11}$/.test(p)) n = parseInt(p, 8);
+        else if (/^[1-9][0-9]{0,9}$/.test(p)) n = parseInt(p, 10);
+        else return null;
+        nums.push(n);
+    }
+    const last = nums.pop();
+    for (const n of nums) if (n > 255) return null;
+    if (last >= Math.pow(256, 4 - nums.length)) return null;
+    const bytes = nums.slice();
+    for (let i = 3 - nums.length; i >= 0; i--) bytes.push(Math.floor(last / Math.pow(256, i)) % 256);
+    return { family: 4, bytes };
+}
+
+function parseIPv6(s) {
+    if (typeof s !== 'string' || s.length < 2 || s.length > 45) return null;
+    if (!/^[0-9A-Fa-f:.]+$/.test(s)) return null;
+    let text = s;
+    if (text.indexOf('.') !== -1) {
+        // A dotted IPv4 address may stand for the last two groups.
+        const i = text.lastIndexOf(':');
+        if (i === -1) return null;
+        const v4 = parseIPv4Strict(text.slice(i + 1));
+        if (!v4) return null;
+        text = text.slice(0, i + 1) +
+            ((v4.bytes[0] << 8) | v4.bytes[1]).toString(16) + ':' +
+            ((v4.bytes[2] << 8) | v4.bytes[3]).toString(16);
+    }
+    let groups;
+    const halves = text.split('::');
+    if (halves.length > 2) return null;
+    if (halves.length === 2) {
+        const left = halves[0] === '' ? [] : halves[0].split(':');
+        const right = halves[1] === '' ? [] : halves[1].split(':');
+        if (left.length + right.length > 7) return null;
+        groups = left.slice();
+        for (let i = left.length + right.length; i < 8; i++) groups.push('0');
+        groups = groups.concat(right);
+    } else {
+        groups = text.split(':');
+        if (groups.length !== 8) return null;
+    }
+    const bytes = [];
+    for (const g of groups) {
+        if (!/^[0-9A-Fa-f]{1,4}$/.test(g)) return null;
+        const n = parseInt(g, 16);
+        bytes.push(n >> 8, n & 255);
+    }
+    let mapped = bytes[10] === 255 && bytes[11] === 255;
+    for (let i = 0; i < 10 && mapped; i++) if (bytes[i] !== 0) mapped = false;
+    if (mapped) return { family: 4, bytes: bytes.slice(12) };
+    return { family: 6, bytes };
+}
+
+// An address as a resolver or the interface list gives it. A zone
+// (fe80::1%eth0) does not parse, which callers treat as a refusal.
+function parseAddress(s) {
+    return parseIPv4Strict(s) || parseIPv6(s);
+}
+
+// One spelling per address, so that two can be compared as strings and what
+// is handed to connect() is what was checked.
+function formatAddress(a) {
+    if (a.family === 4) return a.bytes.join('.');
+    const groups = [];
+    for (let i = 0; i < 16; i += 2) groups.push(((a.bytes[i] << 8) | a.bytes[i + 1]).toString(16));
+    return groups.join(':');
+}
+
+// ---------------------------------------------------------------------------
+// The destination policy. Docker's bridge, in effect: anything but this
+// machine. Private ranges are allowed (a cluster's git server and package
+// mirror live there). Refused, always: loopback, the "this host" addresses
+// that reach it, link-local (where cloud metadata services are), multicast.
+// Refused unless the session was started with --sandbox-host-services: any
+// address that belongs to one of this machine's own interfaces.
+// ---------------------------------------------------------------------------
+
+function refusalV4(b) {
+    if (b[0] === 0) return 'unspecified';
+    if (b[0] === 127) return 'loopback';
+    if (b[0] === 169 && b[1] === 254) return 'link-local';
+    if (b[0] >= 224 && b[0] <= 239) return 'multicast';
+    if (b[0] >= 240) return 'reserved';
+    return null;
+}
+
+// null when the address may be connected to, otherwise the rule that
+// refuses it. `own` is ownAddresses() of the machine's interface list.
+function refusal(a, own, allowHost) {
+    let fixed = null;
+    if (a.family === 4) {
+        fixed = refusalV4(a.bytes);
+    } else {
+        const b = a.bytes;
+        let zeros = 0;
+        while (zeros < 16 && b[zeros] === 0) zeros++;
+        if (zeros === 16) return 'unspecified';
+        if (zeros === 15 && b[15] === 1) return 'loopback';
+        if (b[0] === 0xfe && (b[1] & 0xc0) === 0x80) return 'link-local';
+        if (b[0] === 0xff) return 'multicast';
+        // An IPv4 address carried in an IPv6 one, the deprecated ::a.b.c.d
+        // and NAT64's 64:ff9b::/96, is judged as the IPv4 address as well.
+        const nat64 = b[0] === 0 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b &&
+            b.slice(4, 12).every((x) => x === 0);
+        if (zeros >= 12 || nat64) fixed = refusalV4(b.slice(12));
+    }
+    if (fixed) return fixed;
+    if (!allowHost && own.has(formatAddress(a))) return 'own-address';
+    return null;
+}
+
+// The set of this machine's own addresses, from os.networkInterfaces().
+function ownAddresses(interfaces) {
+    const own = new Set();
+    for (const name of Object.keys(interfaces || {})) {
+        for (const entry of interfaces[name] || []) {
+            const a = parseAddress(String(entry && entry.address).split('%')[0]);
+            if (a) own.add(formatAddress(a));
+        }
+    }
+    return own;
+}
+
+// Judge everything a name resolved to. One refused address refuses the name:
+// a name that answers with a public address and a loopback one is an attack,
+// not a choice of routes.
+function decide(addresses, own, allowHost) {
+    if (!addresses || addresses.length === 0) return { ok: false, rule: 'unresolved', address: '' };
+    const checked = [];
+    for (const text of addresses) {
+        const a = parseAddress(text);
+        if (!a) return { ok: false, rule: 'unparsed', address: '' };
+        const rule = refusal(a, own, allowHost);
+        if (rule) return { ok: false, rule, address: formatAddress(a) };
+        checked.push(formatAddress(a));
+    }
+    return { ok: true, addresses: checked };
+}
+
+// ---------------------------------------------------------------------------
+// The parser
+// ---------------------------------------------------------------------------
+
+// The header block ends at the first empty line, and has to do so within
+// MAX_HEAD bytes. Returns the request line and whatever followed the block,
+// which belongs to the tunnel.
+function splitHead(buf) {
+    const end = buf.indexOf('\r\n\r\n');
+    if (end === -1 || end + 4 > MAX_HEAD) {
+        return { state: buf.length > MAX_HEAD || end !== -1 ? 'toolarge' : 'more' };
+    }
+    const head = buf.toString('latin1', 0, end);
+    const eol = head.indexOf('\r\n');
+    return { state: 'done', line: eol === -1 ? head : head.slice(0, eol), rest: buf.slice(end + 4) };
+}
+
+const LABEL = /^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$/;
+
+// "CONNECT host:port HTTP/1.x", exactly. The host is a name, an IPv4 address
+// in any numeric form, or an IPv6 address in brackets. Anything else that is
+// a well-formed HTTP/1 request is 405 (plain http is not carried); anything
+// that is not is 400.
+function parseRequestLine(line) {
+    const bad = { ok: false, status: 400 };
+    const m = /^([A-Z]+) (\S+) HTTP\/1\.[01]$/.exec(line);
+    if (!m) return bad;
+    if (m[1] !== 'CONNECT') return { ok: false, status: 405 };
+    const target = m[2];
+    if (!/^[\x21-\x7e]+$/.test(target) || target.length > 300) return bad;
+
+    let hostText, portText;
+    if (target[0] === '[') {
+        const b = /^\[([0-9A-Fa-f:.]+)\]:(\d+)$/.exec(target);
+        if (!b) return bad;
+        hostText = b[1]; portText = b[2];
+    } else {
+        const i = target.lastIndexOf(':');
+        if (i <= 0) return bad;
+        hostText = target.slice(0, i); portText = target.slice(i + 1);
+    }
+    if (!/^[1-9][0-9]{0,4}$/.test(portText)) return bad;
+    const port = Number(portText);
+    if (port > 65535) return bad;
+
+    if (target[0] === '[') {
+        const a = parseIPv6(hostText);
+        if (!a) return bad;
+        return { ok: true, kind: a.family === 4 ? 'v4' : 'v6', host: formatAddress(a), port };
+    }
+
+    const host = hostText.toLowerCase();
+    const bare = host.endsWith('.') ? host.slice(0, -1) : host;
+    if (bare.length === 0 || bare.length > 253) return bad;
+    const labels = bare.split('.');
+    const last = labels[labels.length - 1];
+    // A host whose last label is a number is an address, or it is nothing.
+    // Left to a resolver, "2130706433" and "0x7f.1" are both 127.0.0.1.
+    if (/^[0-9]+$/.test(last) || /^0x[0-9a-f]*$/.test(last)) {
+        const a = parseIPv4Loose(bare);
+        if (!a) return bad;
+        return { ok: true, kind: 'v4', host: formatAddress(a), port };
+    }
+    for (const label of labels) if (!LABEL.test(label)) return bad;
+    return { ok: true, kind: 'name', host, port };
+}
+
+function parseArgs(argv) {
+    const out = { socket: null, lifeline: null, hostServices: false };
+    const seen = {};
+    for (let i = 0; i < argv.length; i++) {
+        const a = argv[i];
+        if (seen[a]) return { error: 'option given twice: ' + a };
+        seen[a] = true;
+        if (a === '--host-services') { out.hostServices = true; continue; }
+        if (a === '--socket' || a === '--lifeline') {
+            const v = argv[++i];
+            if (typeof v !== 'string' || v === '' || v.slice(0, 2) === '--') return { error: a + ' needs a path' };
+            out[a.slice(2)] = v;
+            continue;
+        }
+        return { error: 'unknown option: ' + a };
+    }
+    if (!out.socket) return { error: '--socket is required' };
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// The server
+// ---------------------------------------------------------------------------
+
+const REASONS = {
+    'loopback': "That is this machine's own loopback address, which a sandbox session does not reach.",
+    'unspecified': 'That address means "this machine", which a sandbox session does not reach.',
+    'link-local': 'That is a link-local address (where cloud metadata services live), which a sandbox session does not reach.',
+    'multicast': 'That is a multicast address, which a sandbox session does not reach.',
+    'reserved': 'That is a reserved address, which a sandbox session does not reach.',
+    'own-address': 'That address belongs to the machine this session runs on. A sandbox session does not reach ' +
+        'services on its own machine unless it is started with --sandbox-host-services (or SANDBOX_HOST_SERVICES=1).',
+    'interfaces-unreadable': "This machine's own addresses could not be listed, so no destination can be told apart from " +
+        'them. Starting the session with --sandbox-host-services (or SANDBOX_HOST_SERVICES=1) allows them.',
+};
+const PLAIN_HTTP = 'This sandbox session reaches the network through a proxy that carries https only. ' +
+    'Plain http:// is not available here; use an https:// address.';
+
+// Built from constants only: nothing a client sent goes into a response.
+function response(status, reason, body, extra) {
+    const text = body + '\n';
+    return 'HTTP/1.1 ' + status + ' ' + reason + '\r\n' + (extra || '') +
+        'Content-Type: text/plain; charset=utf-8\r\nContent-Length: ' + Buffer.byteLength(text) +
+        '\r\nConnection: close\r\n\r\n' + text;
+}
+
+// opts: allowHost, and for the tests lookup(host, cb), connect(port, address),
+// interfaces() and log(...).
+function createProxy(opts) {
+    const allowHost = !!opts.allowHost;
+    const log = opts.log || (() => {});
+    const interfaces = opts.interfaces || os.networkInterfaces;
+    const lookup = opts.lookup || ((host, cb) => dns.lookup(host, { all: true, verbatim: true }, cb));
+    const connect = opts.connect || ((port, host) => net.connect({ port, host, allowHalfOpen: true }));
+
+    // Read at every request, not once: interfaces come and go in a session's
+    // life (a VPN, a docker bridge). null when the list cannot be had, which
+    // refuses everything unless the setting makes the list unnecessary.
+    function own() {
+        if (allowHost) return new Set();
+        try { return ownAddresses(interfaces()); } catch (e) { return null; }
+    }
+
+    return net.createServer({ allowHalfOpen: true }, (client) => {
+        let buf = Buffer.alloc(0);
+        let upstream = null;
+        let gone = false;
+        const headTimer = setTimeout(() => client.destroy(), HEAD_TIMEOUT_MS);
+        client.on('error', () => {});
+        client.on('close', () => { gone = true; clearTimeout(headTimer); if (upstream) upstream.destroy(); });
+
+        // Answer and hang up. What the client is still sending is read and
+        // dropped for a moment first: closing with bytes unread resets the
+        // connection, and the answer can be lost with it.
+        function refuse(text) {
+            if (gone) return;
+            client.removeAllListeners('data');
+            client.on('data', () => {});
+            client.resume();
+            client.end(text);
+            setTimeout(() => client.destroy(), DRAIN_MS).unref();
+        }
+
+        function onData(chunk) {
+            buf = Buffer.concat([buf, chunk]);
+            const head = splitHead(buf);
+            if (head.state === 'more') return;
+            clearTimeout(headTimer);
+            client.removeListener('data', onData);
+            // Whatever comes next belongs to the tunnel. It waits in the
+            // socket until there is an upstream to give it to.
+            client.pause();
+            buf = null;
+            if (head.state === 'toolarge') {
+                log('REFUSED', 'a header block over', MAX_HEAD, 'bytes');
+                return refuse(response(431, 'Request Header Fields Too Large', 'The request headers are too large.'));
+            }
+            const req = parseRequestLine(head.line);
+            if (!req.ok && req.status === 405) {
+                log('REFUSED', 'not CONNECT (plain http is not carried)');
+                return refuse(response(405, 'Method Not Allowed', PLAIN_HTTP, 'Allow: CONNECT\r\n'));
+            }
+            if (!req.ok) {
+                log('REFUSED', 'a request that is not "CONNECT host:port HTTP/1.x"');
+                return refuse(response(400, 'Bad Request', 'Expected "CONNECT host:port HTTP/1.1".'));
+            }
+            const target = (req.kind === 'v6' ? '[' + req.host + ']' : req.host) + ':' + req.port;
+            if (req.kind === 'name') {
+                lookup(req.host, (err, found) => {
+                    if (gone) return;
+                    if (err) {
+                        log('DNSFAIL', target, String(err.code || err.message));
+                        return refuse(response(502, 'Bad Gateway', 'The name could not be resolved.'));
+                    }
+                    judge(target, req.port, (found || []).map((f) => f && f.address), head.rest);
+                });
+            } else {
+                judge(target, req.port, [req.host], head.rest);
+            }
+        }
+
+        function judge(target, port, addresses, rest) {
+            const mine = own();
+            if (mine === null) {
+                log('REFUSED', target, "(this machine's own addresses could not be listed)");
+                return refuse(response(403, 'Forbidden', REASONS['interfaces-unreadable']));
+            }
+            const d = decide(addresses, mine, allowHost);
+            if (!d.ok && (d.rule === 'unresolved' || d.rule === 'unparsed')) {
+                log('DNSFAIL', target, d.rule);
+                return refuse(response(502, 'Bad Gateway', 'The name did not resolve to an address.'));
+            }
+            if (!d.ok) {
+                log('REFUSED', target, d.address, 'rule=' + d.rule +
+                    (d.rule === 'own-address' ? " (this machine's own address; --sandbox-host-services allows it)" : ''));
+                return refuse(response(403, 'Forbidden', REASONS[d.rule]));
+            }
+            dial(target, port, d.addresses, 0, rest);
+        }
+
+        function dial(target, port, addresses, i, rest) {
+            if (gone) return;
+            if (i >= addresses.length) {
+                return refuse(response(502, 'Bad Gateway', 'The destination could not be connected to.'));
+            }
+            const address = addresses[i];
+            const sock = connect(port, address);
+            upstream = sock;
+            let settled = false;
+            const fail = (code) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                sock.destroy();
+                upstream = null;
+                log('UPERR', target, address, code);
+                dial(target, port, addresses, i + 1, rest);
+            };
+            const timer = setTimeout(() => fail('ETIMEDOUT'), CONNECT_TIMEOUT_MS);
+            sock.once('error', (e) => fail(String((e && e.code) || 'error')));
+            sock.once('connect', () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (gone) return sock.destroy();
+                log('CONNECT', target, '->', address);
+                sock.on('error', () => client.destroy());
+                sock.on('close', () => { if (!client.writableEnded) client.destroy(); });
+                client.removeAllListeners('error');
+                client.on('error', () => sock.destroy());
+                client.write('HTTP/1.1 200 Connection established\r\n\r\n');
+                if (rest && rest.length) sock.write(rest);
+                client.pipe(sock);
+                sock.pipe(client);
+            });
+        }
+
+        client.on('data', onData);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// The program
+// ---------------------------------------------------------------------------
+
+function main() {
+    const log = (...a) => console.error(new Date().toISOString().slice(11, 23), ...a);
+    const args = parseArgs(process.argv.slice(2));
+    if (args.error) {
+        console.error('egress-proxy: ' + args.error);
+        console.error('usage: egress-proxy.js --socket PATH [--lifeline FIFO] [--host-services]');
+        process.exit(64);
+    }
+    // Anything unforeseen ends the proxy, and with it the session's way out.
+    process.on('uncaughtException', (e) => { log('FATAL', (e && e.stack) || e); process.exit(70); });
+
+    // A socket left by an earlier run would make listen() fail. Remove only
+    // that: never some other kind of file that happens to be at the path.
+    try {
+        if (fs.lstatSync(args.socket).isSocket()) fs.unlinkSync(args.socket);
+    } catch (e) { /* nothing there */ }
+
+    const server = createProxy({ allowHost: args.hostServices, log });
+    server.on('error', (e) => { log('FATAL', 'cannot listen on', args.socket, String(e.code || e.message)); process.exit(1); });
+    // The socket is its owner's alone from the moment it exists.
+    process.umask(0o177);
+    server.listen(args.socket, () => {
+        fs.chmodSync(args.socket, 0o600);
+        fs.writeFileSync(path.join(path.dirname(args.socket), 'ready'), '');
+        log('listening on', args.socket, args.hostServices ? "(this machine's own addresses allowed)" : '');
+    });
+
+    if (args.lifeline) {
+        fs.createReadStream(args.lifeline)
+            .on('data', () => {})
+            .on('end', () => { log('lifeline closed, exiting'); process.exit(0); })
+            .on('error', (e) => { log('FATAL', 'lifeline', String(e.code || e.message)); process.exit(1); });
+    }
+}
+
+module.exports = {
+    MAX_HEAD, parseIPv4Strict, parseIPv4Loose, parseIPv6, parseAddress, formatAddress,
+    refusal, ownAddresses, decide, splitHead, parseRequestLine, parseArgs, createProxy,
+};
+
+if (require.main === module) main();
+SANDBOX_FILE_END
+    cat > /opt/agent-sandbox/egress-relay.js <<'SANDBOX_FILE_END' || exit 1
+// egress-relay.js: inside a session under the Apptainer runtime, the other
+// half of egress-proxy.js.
+//
+// The session has no network but its own loopback, and the proxy is a unix
+// socket bound in from outside. Programs want a proxy at an address, so this
+// listens on 127.0.0.1:3128 and hands each connection to the socket, byte
+// for byte. It decides nothing: what may be reached is the proxy's business.
+//
+//   node egress-relay.js [SOCKET [PORT]]     (/egress/e.sock, 3128)
+'use strict';
+
+const net = require('net');
+
+const socket = process.argv[2] || '/egress/e.sock';
+const port = Number(process.argv[3] || 3128);
+const log = (...a) => console.error('egress-relay:', ...a);
+
+const server = net.createServer({ allowHalfOpen: true }, (client) => {
+    const upstream = net.connect({ path: socket, allowHalfOpen: true });
+    upstream.on('error', (e) => { log('cannot reach the proxy at', socket, String(e.code || e.message)); client.destroy(); });
+    client.on('error', () => upstream.destroy());
+    upstream.on('close', () => { if (!client.writableEnded) client.destroy(); });
+    client.on('close', () => { if (!upstream.writableEnded) upstream.destroy(); });
+    client.pipe(upstream);
+    upstream.pipe(client);
+});
+server.on('error', (e) => { log('cannot listen on 127.0.0.1:' + port, String(e.code || e.message)); process.exit(1); });
+server.listen(port, '127.0.0.1');
+SANDBOX_FILE_END
+
+    # Where the launcher binds things. A bind onto a path the image lacks
+    # needs more of the host than one onto a path it has.
+    mkdir -p /home/agent /egress || exit 1
+    : > /egress-life || exit 1
+    chmod -R a+rX /opt/agent-sandbox || exit 1
+
+%environment
+    export RUSTUP_HOME="/usr/local/rustup"
+    export CARGO_HOME="/home/agent/.cargo"
+    export NPM_CONFIG_PREFIX="/home/agent/.npm-global"
+    export PATH="/home/agent/.local/bin:/opt/agent-sandbox/claude-seed:/home/agent/.npm-global/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH"
+    export CLAUDE_CONFIG_DIR="/home/agent/.claude"
+
+%runscript
+    # What Apptainer says it bound for this session. An Apptainer started
+    # inside the session would take it for its own list of binds.
+    unset APPTAINER_BIND SINGULARITY_BIND
+
+    # The relay, when the session was given a proxy to reach. It answers to
+    # PID 1, which reaps it, and not to the agent. Nothing goes on until it
+    # is listening: the first thing a new session does may be a download.
+    if [ -S /egress/e.sock ]; then
+        relay_log=/dev/null
+        if ( : >> /tmp/egress-relay.log ) 2>/dev/null; then relay_log=/tmp/egress-relay.log; fi
+        ( node /opt/agent-sandbox/egress-relay.js /egress/e.sock </dev/null >/dev/null 2>>"$relay_log" & )
+        tries=0
+        until node -e 'require("net").connect(3128, "127.0.0.1").on("connect", () => process.exit(0)).on("error", () => process.exit(1))' 2>/dev/null; do
+            tries=$((tries + 1))
+            if [ "$tries" -ge 100 ]; then
+                echo "sandbox: the network relay did not start (see $relay_log); not starting a session without a network" >&2
+                exit 1
+            fi
+            sleep 0.1
+        done
+    fi
+    [ $# -gt 0 ] || set -- claude
+    exec /opt/agent-sandbox/entrypoint "$@"
+__SANDBOX_ASSET_EOF__
+}
+ASSET_DEF=$(__asset_ASSET_DEF)
 
 print_next_steps() {
     say ""
     say "${C_BOLD}Next steps${C_RESET}"
     print_path_step
-    say "  1. Log in once — the token persists in claude-config-$(sandbox_user):"
+    if wants_docker; then
+        say "  1. Log in once — the token persists in claude-config-$(sandbox_user):"
+    else
+        say "  1. Log in once — the token persists in $(apptainer_state_dir)/claude-config:"
+    fi
     say "       cd ~/some-project && claude-sandbox"
     say "     On a headless server, open the printed URL in a browser anywhere,"
     say "     sign in, and paste the code back at the prompt."

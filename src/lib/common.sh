@@ -6,8 +6,10 @@
 # (sha256sum, stat, sed -i, readlink -f) is feature-detected, never assumed.
 #
 # Test seams: SANDBOX_OS_RELEASE, SANDBOX_PROC_VERSION, SANDBOX_FAKE_UNAME_S,
-# SANDBOX_FAKE_UID, SANDBOX_FAKE_GID let the suite drive platform detection
-# without pretending to be another machine.
+# SANDBOX_FAKE_UNAME_M, SANDBOX_FAKE_UID, SANDBOX_FAKE_GID let the suite drive
+# platform detection without pretending to be another machine;
+# SANDBOX_FAKE_PROC_SYS and SANDBOX_FAKE_APPARMOR_D stand in for /proc/sys and
+# /etc/apparmor.d where a machine that cannot build an image is explained.
 # ---------------------------------------------------------------------------
 
 # ---- output ---------------------------------------------------------------
@@ -409,26 +411,78 @@ manifest_get_or() { manifest_get "$1" 2>/dev/null || printf '%s' "$2"; }
 
 is_installed() { [ -r "$(manifest_path)" ]; }
 
+# The runtimes this agent has been set up for here, by request: "docker",
+# "apptainer" or "docker apptainer". It is a record, and never a reason to
+# set anything up. A manifest with no such line is a Docker install: every
+# manifest written before there was a second runtime is one.
+manifest_runtimes() {
+    is_installed || return 0
+    manifest_get_or runtimes docker
+}
+
+manifest_has_runtime() {
+    case " $(manifest_runtimes) " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+
+# One manifest serves both runtimes, and a run sets up only the one it was
+# asked for. So each runtime's lines are written by a run that sets that
+# runtime up, and carried over unchanged by a run that does not: a plain
+# upgrade must not forget that there is an Apptainer image, or what it was
+# built from.
 manifest_write() {
-    local file dir
+    local file dir runtimes
+    local dockerfile dockerfile_sha image_uid with_apptainer def def_sha sif_dir nested
     dir=$(manifest_dir); file=$(manifest_path)
     mkdir -p "$dir" || die "cannot create state directory: $dir"
+
+    runtimes=''
+    if wants_docker || manifest_has_runtime docker; then runtimes=docker; fi
+    if wants_apptainer || manifest_has_runtime apptainer; then runtimes="${runtimes:+$runtimes }apptainer"; fi
+
+    if wants_docker; then
+        dockerfile=$SRC_DIR/Dockerfile
+        dockerfile_sha=$(sha256_file "$SRC_DIR/Dockerfile")
+        image_uid=$(host_uid)
+        with_apptainer=${WITH_APPTAINER:-}
+    else
+        dockerfile=$(manifest_get_or dockerfile '')
+        dockerfile_sha=$(manifest_get_or dockerfile_sha '')
+        image_uid=$(manifest_get_or image_uid '')
+        with_apptainer=$(manifest_get_or apptainer '')
+    fi
+    if wants_apptainer; then
+        def=$(def_path)
+        def_sha=$(sha256_file "$def")
+        sif_dir=$(apptainer_state_dir)
+        nested=${SIF_NESTED:-}
+    else
+        def=$(manifest_get_or def '')
+        def_sha=$(manifest_get_or def_sha '')
+        sif_dir=$(manifest_get_or sif_dir '')
+        nested=$(manifest_get_or apptainer_nested '')
+    fi
+
     atomic_write "$file" 644 <<EOF
 schema=1
 agent=$AGENT
 installer_version=$INSTALLER_VERSION
 installed_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 src_dir=$SRC_DIR
-dockerfile=$SRC_DIR/Dockerfile
-dockerfile_sha=$(sha256_file "$SRC_DIR/Dockerfile")
+dockerfile=$dockerfile
+dockerfile_sha=$dockerfile_sha
 launcher=$BIN_DIR/$LAUNCHER_NAME
 launcher_sha=$(sha256_file "$BIN_DIR/$LAUNCHER_NAME")
 bin_dir=$BIN_DIR
 image=$IMAGE
-image_uid=$(host_uid)
+image_uid=$image_uid
 rc_file=${RC_FILE_EDITED:-}
 extra_sha=${EXTRA_SHA:-}
-apptainer=${WITH_APPTAINER:-}
+apptainer=$with_apptainer
+runtimes=$runtimes
+def=$def
+def_sha=$def_sha
+sif_dir=$sif_dir
+apptainer_nested=$nested
 EOF
 }
 
@@ -590,6 +644,10 @@ ${C_BOLD}Options${C_RESET}
   --prefix DIR     Directory for the launcher script (default: \$HOME/.local/bin)
   --src-dir DIR    Directory for the Dockerfile (default: $SRC_DIR_DEFAULT)
   --no-build       Install files but skip the docker build
+  --runtime NAME   Which container runtime to set up: docker (the default),
+                   apptainer, or all. Apptainer is for a Linux machine where
+                   Docker is not allowed; sessions there are started with
+                   --sandbox-runtime=apptainer
   --with-apptainer     Put Apptainer in the image, for --sandbox-apptainer
                        (about 200 MB; remembered on later runs)
   --without-apptainer  Take it back out
@@ -626,17 +684,25 @@ parse_args() {
             --prefix=*)     BIN_DIR=${1#*=} ;;
             --src-dir)      shift; [ $# -gt 0 ] || die "--src-dir needs a directory"; SRC_DIR=$1 ;;
             --src-dir=*)    SRC_DIR=${1#*=} ;;
+            --runtime)      shift; [ $# -gt 0 ] || die "--runtime needs docker, apptainer or all"; RUNTIME=$1 ;;
+            --runtime=*)    RUNTIME=${1#*=} ;;
             -*)             oops "unknown option: $1"; say "Try --help."; exit 64 ;;
             *)              oops "unexpected argument: $1"; say "Try --help."; exit 64 ;;
         esac
         shift
     done
+    case "${RUNTIME:-}" in
+        ''|docker|apptainer|all) ;;
+        *)  oops "unknown runtime: $RUNTIME"
+            say "--runtime takes docker, apptainer or all."
+            exit 64 ;;
+    esac
 }
 
 # ---- preflight ------------------------------------------------------------
 
 preflight() {
-    local kind rc space
+    local kind rc arc space
 
     kind=$(os_kind)
     if [ "$kind" = "unknown" ]; then
@@ -660,10 +726,30 @@ preflight() {
         exit 77
     fi
 
+    # The runtime in force, and only that one: with no --runtime that is
+    # Docker, checked exactly as it always was. When it cannot be used, that
+    # is an error, and the installer never turns to the other runtime. If the
+    # other one is on this machine it says so, and stops all the same.
+    #
     # `docker_check; rc=$?` would never be reached under `set -e`: the
     # non-zero return aborts the script before the assignment.
-    if docker_check; then rc=0; else rc=$?; fi
-    if [ "$rc" -ne 0 ]; then exit $((rc + 8)); fi
+    rc=0; arc=0
+    if wants_docker; then
+        if docker_check; then rc=0; else rc=$?; fi
+    fi
+    if wants_apptainer; then
+        if apptainer_check; then arc=0; else arc=$?; fi
+    fi
+    if [ "$rc" -ne 0 ]; then
+        # Under `all`, an Apptainer that just failed its own check is not
+        # something to point at.
+        if [ "$arc" -eq 0 ]; then apptainer_hint; fi
+        exit $((rc + 8))
+    fi
+    if [ "$arc" -ne 0 ]; then
+        docker_hint
+        exit $((arc + 8))
+    fi
 
     if ! have curl && ! have wget; then
         warn "neither curl nor wget found — update checks will be skipped"
@@ -673,6 +759,10 @@ preflight() {
     if [ -n "$space" ] && [ "$space" -lt 3 ] 2>/dev/null; then
         warn "only ${space}GB free on $HOME — the image needs roughly 2GB"
     fi
+
+    # Last, because it starts containers: what this machine's Apptainer can
+    # really do. Still before anything is installed.
+    if wants_apptainer; then apptainer_preflight; fi
 }
 
 # ---- file installation ----------------------------------------------------
@@ -857,6 +947,705 @@ download() {
 
 latest_version() { download "$RAW_BASE/VERSION" 5 | head -1 | tr -d ' \r\n'; }
 
+# ---- runtimes -------------------------------------------------------------
+
+# Which runtime this run is for. With no --runtime it is Docker, on every
+# machine: the installer never picks Apptainer by itself.
+wants_docker()    { case "${RUNTIME:-docker}" in docker|all) return 0 ;; *) return 1 ;; esac; }
+wants_apptainer() { case "${RUNTIME:-docker}" in apptainer|all) return 0 ;; *) return 1 ;; esac; }
+
+# ---- apptainer: presence, and what this machine's Apptainer can do --------
+
+# The oldest Apptainer a session can be run on: 1.1 ignores
+# `--no-mount bind-paths` with a warning and applies binds in the order
+# given, and 1.0 has no --no-eval.
+APPTAINER_MIN=1.2
+
+# The version of the `apptainer` on PATH. Fails when there is none, or it
+# does not run: this is the whole of the cheap test for "Apptainer is here".
+apptainer_version() {
+    local out
+    have apptainer || return 1
+    out=$(apptainer --version 2>/dev/null) || return 1
+    out=$(printf '%s\n' "$out" | head -1 | sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p')
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+
+# What a `singularity` command says it is. Only asked when there is no
+# apptainer: an Apptainer install usually provides `singularity` as well, as
+# a link to itself, so the name alone proves nothing.
+singularity_version() {
+    local out
+    have singularity || return 1
+    out=$(singularity --version 2>/dev/null) || return 1
+    out=$(printf '%s\n' "$out" | head -1)
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+
+uname_m() { printf '%s' "${SANDBOX_FAKE_UNAME_M:-$(uname -m)}"; }
+
+# amd64 | arm64, the architectures a seccomp profile exists for. Nothing for
+# any other.
+apptainer_arch() {
+    case "$(uname_m)" in
+        x86_64|amd64)  printf 'amd64' ;;
+        aarch64|arm64) printf 'arm64' ;;
+    esac
+}
+
+# After "Docker cannot be used": say that Apptainer is on this machine, and
+# how to use it. Information, not a fallback: the caller exits with Docker's
+# status all the same, and nothing is set up. A cheap test on purpose (the
+# command, and its version): no container is started on an error path. With
+# no Apptainer here it prints nothing at all, so the error is what it always
+# was.
+apptainer_hint() {
+    local v
+    [ "$(os_kind)" = linux ] || return 0
+    if v=$(apptainer_version); then
+        say ''
+        if version_gt "$APPTAINER_MIN" "$v"; then
+            say "Apptainer $v is installed on this machine, but the sandbox needs $APPTAINER_MIN or later,"
+            say "so it cannot be used here instead."
+            return 0
+        fi
+        say "Apptainer $v is installed on this machine. To use it instead:"
+        say "  curl -fsSL $RAW_BASE/install/$AGENT.sh | bash -s -- --runtime apptainer"
+        say "and then start sessions with"
+        say "  $LAUNCHER_NAME --sandbox-runtime=apptainer"
+        say "or put \`export SANDBOX_RUNTIME=apptainer\` in your shell profile."
+        say "It keeps its own logins and memory, separate from Docker's."
+    elif v=$(singularity_version); then
+        say ''
+        say "SingularityCE is installed on this machine ($v). It is a different program"
+        say "from Apptainer, and the sandbox does not support it, so it cannot be used"
+        say "here instead."
+    fi
+    return 0
+}
+
+# The same the other way round: Apptainer was asked for and cannot be used,
+# and Docker can.
+docker_hint() {
+    if wants_docker; then
+        # --runtime all, and Docker has already passed its check.
+        say ''
+        say "Docker is usable on this machine: --runtime docker, or no --runtime at all,"
+        say "sets it up without Apptainer."
+        return 0
+    fi
+    have docker || return 0
+    docker info >/dev/null 2>&1 || return 0
+    say ''
+    say "Docker is available on this machine, and the installer uses it when no"
+    say "runtime is named:"
+    say "  curl -fsSL $RAW_BASE/install/$AGENT.sh | bash"
+    return 0
+}
+
+# What can be told without starting a container. 0 = go on to the real test,
+# 2 = not installed, 3 = installed and not usable. Never exits: callers decide.
+apptainer_check() {
+    local v
+    if [ "$(os_kind)" != linux ]; then
+        oops "The Apptainer runtime needs Linux."
+        say ''
+        say "Apptainer does not run on macOS. Leave --runtime out to set the sandbox up"
+        say "with Docker here."
+        return 2
+    fi
+    if ! have apptainer; then
+        if v=$(singularity_version); then
+            oops "SingularityCE was found here ($v), and it is not supported."
+            say ''
+            say "SingularityCE is a different program from Apptainer. The sandbox depends on"
+            say "how Apptainer isolates a session, and none of that has been checked on it."
+            remedy \
+                "On a cluster, Apptainer may be a module:  module load apptainer" \
+                "Otherwise ask an administrator to install Apptainer $APPTAINER_MIN or later:" \
+                "   https://apptainer.org/docs/admin/latest/installation.html" \
+                "Then re-run this installer with --runtime apptainer."
+        else
+            oops "Apptainer is not installed (no \`apptainer\` on PATH)."
+            remedy \
+                "On a cluster, it may be a module:  module load apptainer" \
+                "Otherwise ask an administrator to install Apptainer $APPTAINER_MIN or later:" \
+                "   https://apptainer.org/docs/admin/latest/installation.html" \
+                "Then re-run this installer with --runtime apptainer."
+        fi
+        return 2
+    fi
+    if ! v=$(apptainer_version); then
+        oops "There is an \`apptainer\` on PATH, but \`apptainer --version\` fails."
+        remedy "Check the installation with:  apptainer --version" \
+               "Then re-run this installer with --runtime apptainer."
+        return 3
+    fi
+    if version_gt "$APPTAINER_MIN" "$v"; then
+        oops "Apptainer $v is too old: the sandbox needs $APPTAINER_MIN or later."
+        say ''
+        say "Older versions ignore one of the options a session is isolated with, and"
+        say "apply its mounts in an order that can leave the project read-only."
+        remedy \
+            "On a cluster, a newer one may be a module:  module avail apptainer" \
+            "Otherwise ask an administrator for Apptainer $APPTAINER_MIN or later." \
+            "Then re-run this installer with --runtime apptainer."
+        return 3
+    fi
+    if [ -z "$(apptainer_arch)" ]; then
+        oops "The Apptainer runtime is not available on this kind of machine ($(uname_m))."
+        say ''
+        say "A session's system-call filter exists for x86_64 and for arm64 only, and a"
+        say "session is never started without it."
+        return 3
+    fi
+    APPTAINER_FOUND=$v
+    return 0
+}
+
+# Run apptainer with nothing of the caller's own APPTAINER* or SINGULARITY*
+# environment. A module system on a cluster exports a bind list, a cache
+# directory and more, and --containall does not keep those out.
+apptainer_clean() {
+    (
+        # shellcheck disable=SC2046  # one name a word; they are variable names
+        unset $(env | sed -n -e 's/^\(APPTAINER[A-Za-z0-9_]*\)=.*/\1/p' -e 's/^\(SINGULARITY[A-Za-z0-9_]*\)=.*/\1/p') _sandbox_no_such_variable
+        if [ -n "${SANDBOX_BUILD_DIR:-}" ]; then
+            APPTAINER_TMPDIR="$SANDBOX_BUILD_DIR/tmp"
+            APPTAINER_CACHEDIR=$(apptainer_cache_dir)
+            export APPTAINER_TMPDIR APPTAINER_CACHEDIR
+        fi
+        exec apptainer "$@"
+    )
+}
+
+# The options every container gets, a session's and the installer's own.
+# Apptainer's defaults are the opposite of a sandbox: without these the
+# host's home directory, environment and site binds all come in.
+APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount bind-paths)
+
+# ---- apptainer: where things are kept -------------------------------------
+
+# Everything the Apptainer runtime keeps: the images, the seccomp profiles
+# and, in place of Docker's named volumes, a directory for each login.
+apptainer_state_dir() { printf '%s/apptainer' "$(manifest_dir)"; }
+apptainer_cache_dir() { printf '%s/agent-sandbox/apptainer' "${XDG_CACHE_HOME:-$HOME/.cache}"; }
+sif_path() { printf '%s/%s.sif' "$(apptainer_state_dir)" "$AGENT"; }
+def_path() { printf '%s/%s.def' "$SRC_DIR" "$AGENT"; }
+
+# What the image was built from. Kept beside it as plain key=value, read
+# without apptainer: `apptainer inspect` would start one for a question a
+# file answers.
+sidecar_get() {
+    local key=$1 file line
+    file="$(sif_path).labels"
+    [ -r "$file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in "$key="*) printf '%s' "${line#*=}"; return 0 ;; esac
+    done < "$file"
+    return 0
+}
+
+sif_is_current() {
+    [ -f "$(sif_path)" ] && [ "$(sidecar_get def_sha)" = "$1" ]
+}
+
+# Apptainer inside the image, for --sandbox-apptainer under this runtime. The
+# same rule as for the Docker image, and remembered apart from it: a flag
+# wins, and without one the last install's choice for this runtime does.
+resolve_nested() {
+    case "${WITH_APPTAINER-}" in
+        1) SIF_NESTED=1 ;;
+        0) SIF_NESTED='' ;;
+        *) SIF_NESTED=$(manifest_get_or apptainer_nested '') ;;
+    esac
+    [ "$SIF_NESTED" = 1 ] || SIF_NESTED=''
+}
+
+# The definition file as this install will write it. A definition file takes
+# no build argument, so the optional Apptainer step is turned on by rewriting
+# the one line that says it is off.
+def_content() {
+    local off='    export WITH_APPTAINER=""' on='    export WITH_APPTAINER="1"' text
+    if [ -z "${SIF_NESTED:-}" ]; then
+        printf '%s' "$ASSET_DEF"
+        return 0
+    fi
+    text=${ASSET_DEF/"$off"/$on}
+    [ "$text" != "$ASSET_DEF" ] || die "the definition file has no WITH_APPTAINER line to turn on (this installer is broken)"
+    printf '%s' "$text"
+}
+
+# The image a definition file starts from, for the trial build: the download
+# that makes is then one the real build needs anyway.
+def_base_image() { printf '%s\n' "$ASSET_DEF" | sed -n 's/^From: //p' | head -1; }
+
+file_mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null; }
+
+# A directory nobody else can read. A login is a file in one of these, and
+# unlike a Docker volume, which is root's, this is in the user's own home.
+private_dir() {
+    local dir=$1 mode
+    if [ ! -d "$dir" ]; then
+        mkdir -p "$dir" || die "cannot create $dir"
+        chmod 700 "$dir" || die "cannot make $dir private"
+        ok "created $dir"
+        return 0
+    fi
+    mode=$(file_mode "$dir")
+    if [ "$mode" != 700 ]; then
+        chmod 700 "$dir" || die "cannot make $dir private"
+        warn "$dir was open to other users (mode $mode); it is private again"
+    fi
+}
+
+# The login profiles the launcher's --sandbox-profile has created under this
+# runtime, as directory names, one per line. The same naming rule as
+# profile_volumes, without the user: these are in the user's own home.
+profile_dirs() {
+    local state prefix dir name
+    state=$(apptainer_state_dir)
+    prefix="$AGENT-profile-"
+    for dir in "$state/$prefix"*; do
+        [ -d "$dir" ] || continue
+        name=${dir##*/}
+        name=${name#"$prefix"}
+        case "$name" in
+            ''|_*|*[!abcdefghijklmnopqrstuvwxyz0123456789_]*) continue ;;
+        esac
+        [ "${#name}" -le 32 ] || continue
+        printf '%s\n' "$prefix$name"
+    done
+}
+
+# @embed assets/seccomp-apptainer-amd64.json AS ASSET_SECCOMP_AMD64
+# @embed assets/seccomp-apptainer-arm64.json AS ASSET_SECCOMP_ARM64
+# @embed assets/seccomp-apptainer-nested-amd64.json AS ASSET_SECCOMP_NESTED_AMD64
+# @embed assets/seccomp-apptainer-nested-arm64.json AS ASSET_SECCOMP_NESTED_ARM64
+
+# A session's system-call filter: Docker's default profile, in the form
+# Apptainer reads (tools/gen-seccomp.sh). $1 is amd64 or arm64; $2 is
+# `session`, or `nested` for the one --sandbox-apptainer swaps in.
+seccomp_asset() {
+    case "$1-$2" in
+        amd64-session) printf '%s\n' "$ASSET_SECCOMP_AMD64" ;;
+        arm64-session) printf '%s\n' "$ASSET_SECCOMP_ARM64" ;;
+        amd64-nested)  printf '%s\n' "$ASSET_SECCOMP_NESTED_AMD64" ;;
+        arm64-nested)  printf '%s\n' "$ASSET_SECCOMP_NESTED_ARM64" ;;
+        *) die "no seccomp profile for $1 ($2)" ;;
+    esac
+}
+
+seccomp_path() {
+    case "$2" in
+        nested) printf '%s/seccomp-nested-%s.json' "$(apptainer_state_dir)" "$1" ;;
+        *)      printf '%s/seccomp-%s.json' "$(apptainer_state_dir)" "$1" ;;
+    esac
+}
+
+# Apptainer reads the profile from a file on the host, before the container
+# exists, so it cannot be in the image. It is written here, and whenever it
+# is not the one this installer carries.
+install_seccomp() {
+    local arch=$1 kind file want
+    for kind in session nested; do
+        file=$(seccomp_path "$arch" "$kind")
+        want=$(seccomp_asset "$arch" "$kind" | sha256_stdin)
+        [ "$(sha256_file "$file")" != "$want" ] || continue
+        seccomp_asset "$arch" "$kind" | atomic_write "$file" 644
+        ok "wrote $file"
+    done
+}
+
+# ---- apptainer: a place to build ------------------------------------------
+
+# One directory per user and agent, with a name that can be predicted: it is
+# the lock that keeps two installs from building at once, it is where
+# Apptainer unpacks the image it is making, and after a build that was
+# killed it is the one place to look for what was left behind.
+#
+# In /tmp unless SANDBOX_APPTAINER_TMPDIR says otherwise, and never in the
+# home directory: a build under fakeroot fails on NFS, Lustre and GPFS.
+build_dir_path() {
+    printf '%s/agent-sandbox-build-%s-%s' "${SANDBOX_APPTAINER_TMPDIR:-/tmp}" "$(id -u)" "$AGENT"
+}
+
+build_dir_wipe() {
+    local dir=$1
+    chmod -R u+rwX "$dir" 2>/dev/null || true
+    rm -rf "$dir" 2>/dev/null || true
+    [ -e "$dir" ] || return 0
+    warn "could not remove $dir"
+    info "A build that was cut short leaves files there that belong to your"
+    info "subordinate user IDs, which only a container can delete:"
+    info "  apptainer exec --fakeroot --bind '$dir:/leftover' docker://busybox rm -rf /leftover/tmp"
+    info "  rm -rf '$dir'"
+    return 1
+}
+
+build_begin() {
+    local base dir pid space
+    [ -z "${SANDBOX_BUILD_DIR:-}" ] || return 0
+    base=${SANDBOX_APPTAINER_TMPDIR:-/tmp}
+    dir=$(build_dir_path)
+    { [ -d "$base" ] && [ -w "$base" ]; } || die "cannot build in $base: not a writable directory (SANDBOX_APPTAINER_TMPDIR names another)"
+    if ! mkdir -m 700 "$dir" 2>/dev/null; then
+        # Somebody else's file at a name anybody could have guessed is not
+        # something to build in.
+        if [ -L "$dir" ] || [ ! -d "$dir" ] || [ ! -O "$dir" ]; then
+            die "$dir exists and is not a directory of yours; remove it, or point SANDBOX_APPTAINER_TMPDIR at another local directory"
+        fi
+        pid=$(cat "$dir/pid" 2>/dev/null || printf '')
+        case "$pid" in ''|*[!0-9]*) pid='' ;; esac
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+            oops "Another install of the $AGENT_NAME sandbox is building an image (process $pid)."
+            say "Wait for it, or if that is wrong remove $dir and run this again."
+            exit 1
+        fi
+        info "clearing what an earlier build left in $dir"
+        build_dir_wipe "$dir" || exit 1
+        mkdir -m 700 "$dir" || die "cannot create $dir"
+    fi
+    printf '%s\n' "$$" > "$dir/pid"
+    mkdir "$dir/tmp" || die "cannot create $dir/tmp"
+    SANDBOX_BUILD_DIR=$dir
+    trap 'build_end' EXIT
+
+    space=$(free_space_gb "$base")
+    if [ -n "$space" ] && [ "$space" -lt 4 ] 2>/dev/null; then
+        warn "only ${space}GB free in $base — an image is unpacked there while it is built, about 3GB (SANDBOX_APPTAINER_TMPDIR names another local directory)"
+    fi
+}
+
+# Also the EXIT trap, so that a build that fails or is interrupted gives the
+# lock back and takes its half-made image with it.
+build_end() {
+    [ -n "${SANDBOX_BUILD_DIR:-}" ] || return 0
+    [ -z "${SIF_NEW:-}" ] || rm -f "$SIF_NEW"
+    SIF_NEW=''
+    build_dir_wipe "$SANDBOX_BUILD_DIR" || true
+    SANDBOX_BUILD_DIR=''
+    trap - EXIT
+}
+
+# ---- apptainer: can this machine build, and are the protections on? -------
+
+proc_sys() { cat "${SANDBOX_FAKE_PROC_SYS:-/proc/sys}/$1" 2>/dev/null || printf ''; }
+
+# Read the machine, to explain a failure that has already happened. Never to
+# predict one: only a real attempt says whether something works here. Prints
+# the cause and what would change it, and succeeds, when it finds one.
+explain_userns() {
+    local f profile=''
+    if [ "$(proc_sys user/max_user_namespaces)" = 0 ]; then
+        say ''
+        say "Unprivileged user namespaces are turned off on this machine"
+        say "(user.max_user_namespaces is 0). Apptainer builds an image inside one."
+        remedy \
+            "Ask an administrator to allow them:  sysctl -w user.max_user_namespaces=15000" \
+            "Then re-run this installer with --runtime apptainer."
+        return 0
+    fi
+    if [ "$(proc_sys kernel/unprivileged_userns_clone)" = 0 ]; then
+        say ''
+        say "Unprivileged user namespaces are turned off on this machine"
+        say "(kernel.unprivileged_userns_clone is 0). Apptainer builds an image inside one."
+        remedy \
+            "Ask an administrator to allow them:  sysctl -w kernel.unprivileged_userns_clone=1" \
+            "Then re-run this installer with --runtime apptainer."
+        return 0
+    fi
+    if [ "$(proc_sys kernel/apparmor_restrict_unprivileged_userns)" = 1 ]; then
+        for f in "${SANDBOX_FAKE_APPARMOR_D:-/etc/apparmor.d}"/*[Aa]pptainer*; do
+            [ ! -e "$f" ] || profile=1
+        done
+        if [ -z "$profile" ]; then
+            say ''
+            say "This system lets a program create a user namespace only if an AppArmor"
+            say "profile allows it (kernel.apparmor_restrict_unprivileged_userns is 1), and"
+            say "there is no profile for Apptainer in /etc/apparmor.d. Apptainer builds and"
+            say "runs its containers inside one. Ubuntu's own \`apptainer\` package, on"
+            say "Ubuntu 23.10 and later, is installed without that profile."
+            remedy \
+                "Install Apptainer from the Apptainer project's own packages, which include" \
+                "   the profile, where they are available for your release:" \
+                "   https://apptainer.org/docs/admin/latest/installation.html" \
+                "Or ask an administrator to load an AppArmor profile that allows Apptainer" \
+                "   to create user namespaces." \
+                "Then re-run this installer with --runtime apptainer."
+            return 0
+        fi
+    fi
+    return 1
+}
+
+# The last lines of what apptainer itself said, for a failure nothing here
+# can explain better.
+apptainer_said() {
+    say ''
+    say "$C_DIM--- what apptainer said ---$C_RESET"
+    printf '%s\n' "$1" | grep -v '^[[:space:]]*$' | tail -n "${2:-8}" >&2
+}
+
+# Leave, having set up nothing: installed, and not usable.
+apptainer_refuse() {
+    docker_hint
+    exit 11
+}
+
+# A two-line definition, built with the command the real build will use.
+# Whether a machine can build an image is decided by building one.
+trial_build() {
+    local out=$1 def="$SANDBOX_BUILD_DIR/trial.def"
+    {
+        printf '# sandbox trial build: can this account build an image here?\n'
+        printf 'Bootstrap: docker\nFrom: %s\n\n%%post\n    true\n' "$(def_base_image)"
+    } > "$def"
+    apptainer_clean build --fakeroot --ignore-fakeroot-command "$out" "$def" > "$SANDBOX_BUILD_DIR/trial.log" 2>&1
+}
+
+# What a container says about itself, from inside. One answer a line.
+__probe_script() {
+cat <<'PROBE'
+echo sandbox-probe
+sed -n -e 's/^Seccomp:[[:space:]]*/seccomp=/p' -e 's/^NoNewPrivs:[[:space:]]*/nonewprivs=/p' -e 's/^CapEff:[[:space:]]*/capeff=/p' /proc/self/status
+printf 'interfaces='; awk -F: 'NR > 2 { gsub(/ /, "", $1); printf "%s ", $1 }' /proc/net/dev; echo
+node -e 'const s = require("net").connect({ host: "1.1.1.1", port: 443, timeout: 3000 }); const say = (r) => { console.log("route=" + r); process.exit(0); }; s.on("connect", () => say("open")); s.on("error", () => say("none")); s.on("timeout", () => say("none"));'
+PROBE
+}
+
+probe_field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -1 | tr -d '\r'; }
+
+# A container could not be started under a session's options, or did not
+# report. Find which option this Apptainer will not take, by starting one
+# with each in turn, and say so. Only ever reached on a failure.
+explain_no_container() {
+    local sif=$1 profile=$2 said=$3 e
+    if ! e=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" "$sif" true 2>&1); then
+        oops "Apptainer is installed but cannot start a container on this machine."
+        explain_userns || apptainer_said "$e"
+    elif ! e=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" --net --network=none "$sif" true 2>&1); then
+        oops "This machine's Apptainer will not start a container without a network."
+        say ''
+        say "A sandbox session is started with --net --network=none: it has no network"
+        say "of its own, and reaches the internet through a proxy that refuses this"
+        say "machine's own addresses. Without that option it would share the host's"
+        say "network, so a session is never started without it."
+        apptainer_said "$e"
+    elif ! e=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" --net --network=none --security "seccomp:$profile" "$sif" true 2>&1); then
+        oops "This machine's Apptainer will not apply a system-call filter."
+        say ''
+        say "A sandbox session is started with --security seccomp:, which keeps it from"
+        say "creating namespaces and mounting filesystems, as Docker's default filter"
+        say "does. Apptainer has to be built with seccomp support for that, and a"
+        say "session is never started without it."
+        apptainer_said "$e"
+    else
+        oops "A test container started on this machine but did not report back."
+        apptainer_said "$said"
+    fi
+    apptainer_refuse
+}
+
+# The worst outcome for a sandbox is a session that runs with a protection
+# quietly missing. So before anything is installed, a container is started
+# under a session's own options and asked, from inside: is the system-call
+# filter on, is it without privileges, is it off the network? A machine that
+# fails one is refused, by what it does and not by what kind it is.
+protections_check() {
+    local sif=$1 profile=$2 out v
+    if ! out=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" --net --network=none \
+                --security "seccomp:$profile" "$sif" sh -c "$(__probe_script)" 2>&1); then
+        explain_no_container "$sif" "$profile" "$out"
+    fi
+    case "$out" in *sandbox-probe*) ;; *) explain_no_container "$sif" "$profile" "$out" ;; esac
+
+    v=$(probe_field "$out" seccomp)
+    if [ "$v" != 2 ]; then
+        oops "A container on this machine runs without the system-call filter (Seccomp: ${v:-unknown}, expected 2)."
+        say ''
+        say "Apptainer accepted the filter and the container is not under it. The filter"
+        say "is what keeps a session from creating namespaces and mounting filesystems."
+        protections_refuse
+    fi
+    v=$(probe_field "$out" nonewprivs)
+    if [ "$v" != 1 ]; then
+        oops "A container on this machine can gain privileges (NoNewPrivs: ${v:-unknown}, expected 1)."
+        say ''
+        say "A session must not be able to become another user through a setuid program."
+        protections_refuse
+    fi
+    v=$(probe_field "$out" capeff)
+    case "$v" in
+        ''|*[!0]*)
+            oops "A container on this machine holds capabilities (CapEff: ${v:-unknown}, expected none)."
+            say ''
+            say "A session is meant to run with no privileges beyond your own user's."
+            protections_refuse ;;
+    esac
+    v=$(probe_field "$out" interfaces)
+    if [ "$v" != 'lo ' ] || [ "$(probe_field "$out" route)" != none ]; then
+        oops "A container on this machine has a network of its own although it was started without one (interfaces: ${v:-unknown})."
+        say ''
+        say "A session is meant to reach the internet only through the sandbox's proxy,"
+        say "which refuses this machine's own addresses."
+        protections_refuse
+    fi
+}
+
+protections_refuse() {
+    say ''
+    say "The sandbox is not set up on a machine where it cannot keep that promise."
+    say "Nothing was installed."
+    apptainer_refuse
+}
+
+# The real test of "Apptainer is usable here", after the cheap one. It needs
+# an image to start a container from: the one already installed when that is
+# current, and otherwise a trial image, which is also the answer to "can this
+# account build one". Everything it makes is in the build directory.
+apptainer_preflight() {
+    local profile sif
+    if [ -n "${NO_BUILD:-}" ]; then return 0; fi
+    step "Checking what Apptainer ${APPTAINER_FOUND:-} can do on this machine"
+    build_begin
+    profile="$SANDBOX_BUILD_DIR/seccomp.json"
+    seccomp_asset "$(apptainer_arch)" session > "$profile"
+
+    sif=$(sif_path)
+    if [ -n "${FORCE:-}" ] || ! sif_is_current "$(asset_sha "$(def_content)")"; then
+        sif="$SANDBOX_BUILD_DIR/trial.sif"
+        if ! trial_build "$sif"; then
+            oops "Apptainer is installed, but this account cannot build an image with it."
+            explain_userns || {
+                say ''
+                say "A trial build of a two-line image failed. Images are built on the machine"
+                say "that runs them, so the sandbox cannot be set up here until one builds."
+                apptainer_said "$(cat "$SANDBOX_BUILD_DIR/trial.log" 2>/dev/null)" 10
+            }
+            apptainer_refuse
+        fi
+        ok "this account can build an image"
+    fi
+    protections_check "$sif" "$profile"
+    ok "a container gets the system-call filter, no privileges and no network of its own"
+}
+
+# ---- apptainer: the image, and where logins are kept ----------------------
+
+apptainer_build_image() {
+    local sif def want reason log rc out
+    sif=$(sif_path); def=$(def_path)
+    want=$(sha256_file "$def")
+
+    if [ -n "${NO_BUILD:-}" ]; then
+        warn "--no-build given; skipping apptainer build"
+        return 0
+    fi
+    if [ -z "${FORCE:-}" ] && sif_is_current "$want"; then
+        info "image $sif is up to date"
+        return 0
+    fi
+
+    if [ ! -f "$sif" ]; then
+        reason="building $sif for the first time"
+    elif [ -n "${SIF_NESTED:-}" ] && [ -z "$(sidecar_get apptainer)" ]; then
+        reason="rebuilding $sif: adding Apptainer"
+    elif [ -z "${SIF_NESTED:-}" ] && [ -n "$(sidecar_get apptainer)" ]; then
+        reason="rebuilding $sif: removing Apptainer"
+    elif [ "$(sidecar_get def_sha)" != "$want" ]; then
+        reason="rebuilding $sif: the definition file changed"
+    else
+        reason="rebuilding $sif (--force)"
+    fi
+    step "$reason — this can take a few minutes"
+
+    build_begin
+    # Into a file of its own, and moved into place when it has been seen to
+    # work: a session that is running has the old image mounted.
+    rm -f "$sif".new.*
+    SIF_NEW="$sif.new.$$"
+    log=$(mktemp "${TMPDIR:-/tmp}/sandbox-build.XXXXXX")
+
+    set +e
+    if [ -n "${QUIET:-}" ]; then
+        apptainer_clean build --fakeroot --ignore-fakeroot-command "$SIF_NEW" "$def" >"$log" 2>&1; rc=$?
+    else
+        apptainer_clean build --fakeroot --ignore-fakeroot-command "$SIF_NEW" "$def" 2>&1 | tee "$log" >&2; rc=${PIPESTATUS[0]}
+    fi
+    set -e
+
+    if [ "$rc" -ne 0 ]; then
+        oops "apptainer build failed (exit $rc)"
+        say ''
+        say "$C_DIM--- last 20 lines of the build log ---$C_RESET"
+        tail -n 20 "$log" >&2
+        say "$C_DIM(full log: $log)$C_RESET"
+        remedy \
+            "Read the error above — it is usually a transient network failure" \
+            "   while fetching packages, or a full disk." \
+            "Re-run the installer to try again." \
+            "If it persists, open an issue at $REPO_URL/issues with that log."
+        exit 1
+    fi
+
+    # A build's exit status has been seen to be 0 for an image with nothing
+    # in it. Run something from the image before it replaces a good one.
+    # shellcheck disable=SC2086  # a command and its argument
+    if ! out=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" "$SIF_NEW" $SIF_SELFTEST 2>&1); then
+        oops "The image was built, but \`$SIF_SELFTEST\` does not run from it."
+        apptainer_said "$out"
+        say "$C_DIM(full build log: $log)$C_RESET"
+        say "The image that was already installed, if there was one, is untouched."
+        exit 1
+    fi
+    if [ -n "${SIF_NESTED:-}" ] && ! out=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" "$SIF_NEW" apptainer --version 2>&1); then
+        oops "The image was built with --with-apptainer, but Apptainer does not run from it."
+        apptainer_said "$out"
+        say "$C_DIM(full build log: $log)$C_RESET"
+        exit 1
+    fi
+
+    chmod 644 "$SIF_NEW" || die "cannot set the mode of $SIF_NEW"
+    mv -f "$SIF_NEW" "$sif" || die "cannot install $sif"
+    SIF_NEW=''
+    atomic_write "$sif.labels" 644 <<EOF
+def_sha=$want
+installer_version=$INSTALLER_VERSION
+apptainer=${SIF_NESTED:-}
+built_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+EOF
+    rm -f "$log"
+    ok "built $sif"
+}
+
+apptainer_setup() {
+    local state name
+    state=$(apptainer_state_dir)
+    private_dir "$state"
+    for name in $VOLUME_BASENAMES; do private_dir "$state/$name"; done
+    # The launcher makes a profile's directory; the mode is checked here too.
+    for name in $(profile_dirs); do private_dir "$state/$name"; done
+    install_seccomp "$(apptainer_arch)"
+    apptainer_build_image
+    build_end
+    agent_apptainer_post_build
+}
+
+# A launch that names no runtime uses Docker, so whoever has just set up
+# Apptainer is told how to ask for it. Nothing is written into an rc file.
+print_apptainer_use() {
+    say ""
+    say "${C_BOLD}Under Apptainer${C_RESET}"
+    say "  A session uses Docker unless it is told otherwise. To start one under Apptainer:"
+    say "       $LAUNCHER_NAME --sandbox-runtime=apptainer"
+    say "  or put this in your shell profile, once:"
+    say "       export SANDBOX_RUNTIME=apptainer"
+    say "  It keeps its own logins and memory, separate from Docker's."
+}
+
 # ---- modes ----------------------------------------------------------------
 
 do_install() {
@@ -874,18 +1663,31 @@ do_install() {
         fi
     fi
 
+    # Each runtime's own source file, and nothing of the other's: a run sets
+    # up the runtime it was asked for and leaves the other as it found it.
     mkdir -p "$SRC_DIR" || die "cannot create $SRC_DIR"
-    install_asset "$SRC_DIR/Dockerfile" 644 "$ASSET_DOCKERFILE" dockerfile_sha
+    if wants_docker; then
+        install_asset "$SRC_DIR/Dockerfile" 644 "$ASSET_DOCKERFILE" dockerfile_sha
+    fi
+    if wants_apptainer; then
+        install_asset "$(def_path)" 644 "$(def_content)" def_sha
+    fi
 
     mkdir -p "$BIN_DIR" || die "cannot create $BIN_DIR"
     install_asset "$BIN_DIR/$LAUNCHER_NAME" 755 "$ASSET_LAUNCHER" launcher_sha
 
     ensure_on_path "$BIN_DIR"
 
-    agent_pre_build
-    build_image
-    setup_volumes
-    agent_post_build
+    agent_install_files
+    if wants_docker; then
+        agent_pre_build
+        build_image
+        setup_volumes
+        agent_post_build
+    fi
+    if wants_apptainer; then
+        apptainer_setup
+    fi
 
     manifest_write
     blank
@@ -900,24 +1702,47 @@ do_install() {
     else
         print_next_steps
     fi
+    if wants_apptainer; then print_apptainer_use; fi
     emit_shell_eval
 }
 
+# The command that brings one runtime up to date: the plain one for Docker,
+# and the same with the runtime named for Apptainer, because a run that names
+# none never touches an Apptainer image.
+print_install_command() {
+    case "$1" in
+        apptainer) printf '  curl -fsSL %s/install/%s.sh | bash -s -- --runtime apptainer\n' "$RAW_BASE" "$AGENT" ;;
+        *)         printf '  curl -fsSL %s/install/%s.sh | bash\n' "$RAW_BASE" "$AGENT" ;;
+    esac
+}
+
 do_check() {
-    local rc=0 want_sha cur_sha latest vol owner helper
+    local rc=0 want_sha cur_sha latest
+    # What is out of date, by whose command would put it right: Docker's, or
+    # Apptainer's. Something both share (the launcher) goes to whichever this
+    # install has.
+    local stale_docker='' stale_apptainer='' has_docker='' has_apptainer='' shared=docker
 
     printf '%s%s sandbox — status%s\n' "$C_BOLD" "$AGENT_NAME" "$C_RESET"
     printf '  installer version   %s\n' "$INSTALLER_VERSION"
 
     if ! is_installed; then
         printf '  state               %snot installed%s\n' "$C_YELLOW" "$C_RESET"
-        printf '\nInstall with:\n  curl -fsSL %s/install/%s.sh | bash\n' "$RAW_BASE" "$AGENT"
+        printf '\nInstall with:\n'
+        if wants_apptainer && ! wants_docker; then print_install_command apptainer
+        else print_install_command docker; fi
         return 1
     fi
     printf '  installed version   %s\n' "$(manifest_get_or installer_version unknown)"
     printf '  installed at        %s\n' "$(manifest_get_or installed_at unknown)"
 
-    if [ -f "$SRC_DIR/Dockerfile" ]; then
+    if manifest_has_runtime docker; then has_docker=1; fi
+    if manifest_has_runtime apptainer; then has_apptainer=1; fi
+    [ -n "$has_docker" ] || shared=apptainer
+
+    if [ -z "$has_docker" ]; then
+        : # set up for Apptainer alone: there is no Dockerfile to report on
+    elif [ -f "$SRC_DIR/Dockerfile" ]; then
         cur_sha=$(sha256_file "$SRC_DIR/Dockerfile")
         want_sha=$(asset_sha "$ASSET_DOCKERFILE")
         if [ "$cur_sha" = "$want_sha" ]; then
@@ -931,27 +1756,75 @@ do_check() {
         printf '  Dockerfile          %smissing%s\n' "$C_RED" "$C_RESET"; rc=1
     fi
 
+    # Everything reported so far is Docker's alone.
+    if [ "$rc" -ne 0 ]; then stale_docker=1; fi
+
     if [ -x "$BIN_DIR/$LAUNCHER_NAME" ]; then
         if [ "$(sha256_file "$BIN_DIR/$LAUNCHER_NAME")" = "$(asset_sha "$ASSET_LAUNCHER")" ]; then
             printf '  launcher            %scurrent%s (%s)\n' "$C_GREEN" "$C_RESET" "$BIN_DIR/$LAUNCHER_NAME"
         else
             printf '  launcher            %sout of date%s (%s)\n' "$C_YELLOW" "$C_RESET" "$BIN_DIR/$LAUNCHER_NAME"; rc=1
+            if [ "$shared" = docker ]; then stale_docker=1; else stale_apptainer=1; fi
         fi
     else
         printf '  launcher            %smissing%s\n' "$C_RED" "$C_RESET"; rc=1
+        if [ "$shared" = docker ]; then stale_docker=1; else stale_apptainer=1; fi
     fi
 
     if path_has_dir "$BIN_DIR"; then
         printf '  PATH                %sok%s\n' "$C_GREEN" "$C_RESET"
     else
         printf '  PATH                %s%s is not on PATH%s\n' "$C_YELLOW" "$BIN_DIR" "$C_RESET"; rc=1
+        if [ "$shared" = docker ]; then stale_docker=1; else stale_apptainer=1; fi
     fi
 
+    if [ -n "$has_docker" ]; then
+        if docker_check_report; then :; else rc=1; stale_docker=1; fi
+        # An install that is Docker's alone stops here when Docker cannot be
+        # asked, as it always has. One that has Apptainer too goes on to that.
+        if [ -n "$DOCKER_CHECK_BLIND" ] && [ -z "$has_apptainer" ]; then return 1; fi
+    fi
+
+    if [ -n "$has_apptainer" ]; then
+        if apptainer_check_report; then :; else rc=1; stale_apptainer=1; fi
+    elif wants_apptainer; then
+        printf '  Apptainer runtime   %snot set up%s\n' "$C_YELLOW" "$C_RESET"; rc=1
+        stale_apptainer=1
+    fi
+
+    agent_check_extra
+
+    latest=$(latest_version || printf '')
+    if [ -n "$latest" ]; then
+        if version_gt "$latest" "$INSTALLER_VERSION"; then
+            printf '  upstream            %sv%s available%s\n' "$C_YELLOW" "$latest" "$C_RESET"; rc=1
+            if [ "$shared" = docker ]; then stale_docker=1; else stale_apptainer=1; fi
+        else
+            printf '  upstream            %slatest%s\n' "$C_GREEN" "$C_RESET"
+        fi
+    fi
+
+    if [ "$rc" -ne 0 ]; then
+        printf '\nRe-run the installer to bring everything up to date:\n'
+        if [ -n "$stale_docker" ] || [ -z "$stale_apptainer" ]; then print_install_command docker; fi
+        if [ -n "$stale_apptainer" ]; then print_install_command apptainer; fi
+    fi
+    return $rc
+}
+
+# The Docker half of --check: the daemon, the image, the volumes. Returns
+# non-zero when something is not as it should be, and sets DOCKER_CHECK_BLIND
+# when Docker could not be asked at all.
+docker_check_report() {
+    local rc=0 vol owner helper
+    DOCKER_CHECK_BLIND=''
     if ! have docker; then
         printf '  docker              %snot installed%s\n' "$C_RED" "$C_RESET"
+        DOCKER_CHECK_BLIND=1
         return 1
     elif ! docker info >/dev/null 2>&1; then
         printf '  docker              %sinstalled but unreachable%s\n' "$C_RED" "$C_RESET"
+        DOCKER_CHECK_BLIND=1
         return 1
     fi
     printf '  docker              %sok%s\n' "$C_GREEN" "$C_RESET"
@@ -990,27 +1863,122 @@ do_check() {
     for vol in $(profile_volumes); do
         printf '  login profile       %s\n' "$vol"
     done
-
-    agent_check_extra
-
-    latest=$(latest_version || printf '')
-    if [ -n "$latest" ]; then
-        if version_gt "$latest" "$INSTALLER_VERSION"; then
-            printf '  upstream            %sv%s available%s\n' "$C_YELLOW" "$latest" "$C_RESET"; rc=1
-        else
-            printf '  upstream            %slatest%s\n' "$C_GREEN" "$C_RESET"
-        fi
-    fi
-
-    if [ "$rc" -ne 0 ]; then
-        printf '\nRe-run the installer to bring everything up to date:\n'
-        printf '  curl -fsSL %s/install/%s.sh | bash\n' "$RAW_BASE" "$AGENT"
-    fi
     return $rc
 }
 
+# Whether anybody but the owner may write to a file or directory.
+others_can_write() {
+    local mode group other
+    mode=$(file_mode "$1")
+    [ "${#mode}" -ge 3 ] || return 1
+    group=${mode: -2:1}; other=${mode: -1}
+    [ $((group & 2)) -ne 0 ] || [ $((other & 2)) -ne 0 ]
+}
+
+# The Apptainer half of --check. It reads files and asks apptainer its
+# version; it starts no container and builds nothing.
+apptainer_check_report() {
+    local rc=0 state sif def cur want v arch kind file name mode
+    state=$(apptainer_state_dir); sif=$(sif_path)
+    def=$(manifest_get_or def '')
+    [ -n "$def" ] || def=$(def_path)
+
+    if [ -f "$def" ]; then
+        cur=$(sha256_file "$def")
+        want=$(asset_sha "$(def_content)")
+        if [ "$cur" = "$want" ]; then
+            printf '  definition file     %scurrent%s (%s)\n' "$C_GREEN" "$C_RESET" "$def"
+        elif [ "$cur" = "$(manifest_get_or def_sha '')" ]; then
+            printf '  definition file     %sstale%s — re-run the installer with --runtime apptainer to upgrade\n' "$C_YELLOW" "$C_RESET"; rc=1
+        else
+            printf '  definition file     %slocally modified%s (%s)\n' "$C_YELLOW" "$C_RESET" "$def"; rc=1
+        fi
+    else
+        printf '  definition file     %smissing%s\n' "$C_RED" "$C_RESET"; rc=1
+    fi
+
+    if v=$(apptainer_version); then
+        if version_gt "$APPTAINER_MIN" "$v"; then
+            printf '  apptainer           %s%s, and the sandbox needs %s or later%s\n' "$C_RED" "$v" "$APPTAINER_MIN" "$C_RESET"; rc=1
+        else
+            printf '  apptainer           %s%s%s\n' "$C_GREEN" "$v" "$C_RESET"
+        fi
+    else
+        printf '  apptainer           %snot installed%s\n' "$C_RED" "$C_RESET"; rc=1
+    fi
+
+    if [ -f "$sif" ]; then
+        if others_can_write "$sif"; then
+            printf '  image               %sother users can write to it%s (%s)\n' "$C_RED" "$C_RESET" "$sif"; rc=1
+        elif sif_is_current "$(sha256_file "$def")"; then
+            printf '  image               %scurrent%s (%s)\n' "$C_GREEN" "$C_RESET" "$sif"
+        else
+            printf '  image               %sneeds rebuild%s (%s)\n' "$C_YELLOW" "$C_RESET" "$sif"; rc=1
+        fi
+        if [ -n "$(sidecar_get apptainer)" ]; then
+            printf '  Apptainer inside    in the image\n'
+        else
+            printf '  Apptainer inside    not in the image (--with-apptainer adds it)\n'
+        fi
+    else
+        printf '  image               %smissing%s (%s)\n' "$C_RED" "$C_RESET" "$sif"; rc=1
+    fi
+
+    arch=$(apptainer_arch)
+    if [ -z "$arch" ]; then
+        printf '  seccomp profile     %snone for this kind of machine (%s)%s\n' "$C_RED" "$(uname_m)" "$C_RESET"; rc=1
+    else
+        for kind in session nested; do
+            file=$(seccomp_path "$arch" "$kind")
+            if [ "$(sha256_file "$file")" = "$(seccomp_asset "$arch" "$kind" | sha256_stdin)" ]; then
+                printf '  seccomp profile     %scurrent%s (%s)\n' "$C_GREEN" "$C_RESET" "$file"
+            elif [ -f "$file" ]; then
+                printf '  seccomp profile     %sout of date%s (%s)\n' "$C_YELLOW" "$C_RESET" "$file"; rc=1
+            else
+                printf '  seccomp profile     %smissing%s (%s)\n' "$C_RED" "$C_RESET" "$file"; rc=1
+            fi
+        done
+    fi
+
+    # A login is a file in one of these. Nobody else may read them, and
+    # nobody else may write where the image is.
+    for name in '' $VOLUME_BASENAMES $(profile_dirs); do
+        file="$state${name:+/$name}"
+        if [ ! -d "$file" ]; then
+            printf '  directory           %smissing%s (%s)\n' "$C_YELLOW" "$C_RESET" "$file"; rc=1
+            continue
+        fi
+        mode=$(file_mode "$file")
+        if [ "$mode" = 700 ]; then
+            printf '  directory           %sprivate%s (%s)\n' "$C_GREEN" "$C_RESET" "$file"
+        else
+            printf '  directory           %sopen to other users, mode %s%s (%s)\n' "$C_RED" "$mode" "$C_RESET" "$file"; rc=1
+        fi
+    done
+    for name in $(profile_dirs); do
+        printf '  login profile       %s\n' "$name"
+    done
+    return $rc
+}
+
+# What --uninstall removes of the Apptainer runtime: the image and what it
+# was built from. The directories that hold logins stay, as Docker's volumes
+# do, unless --purge.
+apptainer_uninstall() {
+    local state sif def f other=''
+    state=$(apptainer_state_dir); sif=$(sif_path)
+    def=$(manifest_get_or def '')
+    if [ -n "$def" ] && [ -f "$def" ]; then rm -f "$def" && ok "removed $def"; fi
+    if [ -f "$sif" ]; then rm -f "$sif" && ok "removed image $sif"; fi
+    rm -f "$sif.labels" "$sif".new.*
+    # The profiles serve both agents: they go with the last image.
+    for f in "$state"/*.sif; do [ ! -e "$f" ] || other=1; done
+    if [ -z "$other" ]; then rm -f "$state"/seccomp-*.json; fi
+    rmdir "$state" 2>/dev/null || true
+}
+
 do_uninstall() {
-    local vol launcher dockerfile purge_vols
+    local vol launcher dockerfile purge_vols purge_dirs dir state
 
     if ! is_installed; then
         say "$AGENT_NAME sandbox is not installed (no manifest at $(manifest_path))."
@@ -1025,10 +1993,11 @@ do_uninstall() {
 
     dockerfile=$(manifest_get_or dockerfile "$SRC_DIR/Dockerfile")
     if [ -f "$dockerfile" ]; then rm -f "$dockerfile" && ok "removed $dockerfile"; fi
+    if manifest_has_runtime apptainer; then apptainer_uninstall; fi
     agent_uninstall_extra
     if rmdir "$SRC_DIR" 2>/dev/null; then ok "removed $SRC_DIR"; fi
 
-    if have docker && docker info >/dev/null 2>&1 && image_exists "$IMAGE"; then
+    if manifest_has_runtime docker && have docker && docker info >/dev/null 2>&1 && image_exists "$IMAGE"; then
         if docker image rm "$IMAGE" >/dev/null 2>&1; then
             ok "removed image $IMAGE"
         else
@@ -1040,13 +2009,27 @@ do_uninstall() {
         blank
         # Every login goes, the --sandbox-profile ones included: a credential
         # left behind in a volume nothing lists any more is the worst outcome.
-        purge_vols=''
-        for vol in $VOLUME_BASENAMES; do purge_vols="$purge_vols $vol-$(sandbox_user)"; done
-        if have docker && docker info >/dev/null 2>&1; then
-            for vol in $(profile_volumes); do purge_vols="$purge_vols $vol"; done
+        purge_vols=''; purge_dirs=''
+        state=$(apptainer_state_dir)
+        if manifest_has_runtime docker; then
+            for vol in $VOLUME_BASENAMES; do purge_vols="$purge_vols $vol-$(sandbox_user)"; done
+            if have docker && docker info >/dev/null 2>&1; then
+                for vol in $(profile_volumes); do purge_vols="$purge_vols $vol"; done
+            fi
+            warn "--purge will delete these volumes, including your $AGENT_NAME login:"
+            for vol in $purge_vols; do say "    $vol"; done
         fi
-        warn "--purge will delete these volumes, including your $AGENT_NAME login:"
-        for vol in $purge_vols; do say "    $vol"; done
+        # Under Apptainer a login is a directory. Names only, not paths: a
+        # home directory may have a space in it.
+        if manifest_has_runtime apptainer; then
+            for dir in $VOLUME_BASENAMES $(profile_dirs); do
+                [ ! -d "$state/$dir" ] || purge_dirs="$purge_dirs $dir"
+            done
+            if [ -n "$purge_dirs" ]; then
+                warn "--purge will delete these directories, including your $AGENT_NAME login under Apptainer:"
+                for dir in $purge_dirs; do say "    $state/$dir"; done
+            fi
+        fi
         if confirm "Delete them?"; then
             for vol in $purge_vols; do
                 volume_exists "$vol" || continue
@@ -1056,11 +2039,33 @@ do_uninstall() {
                     warn "could not remove volume $vol"
                 fi
             done
-        else
+            for dir in $purge_dirs; do
+                # Files a session made read-only must not stop this.
+                chmod -R u+rwX "$state/$dir" 2>/dev/null || true
+                if rm -rf "${state:?}/$dir"; then
+                    ok "removed $state/$dir"
+                else
+                    warn "could not remove $state/$dir"
+                fi
+            done
+            if manifest_has_runtime apptainer; then
+                # What the image builds downloaded, kept so that a rebuild
+                # does not fetch the base image again.
+                rm -rf "$(apptainer_cache_dir)"
+                rmdir "$state" 2>/dev/null || true
+            fi
+        elif manifest_has_runtime docker; then
             say "Volumes kept."
+        else
+            say "Directories kept."
+        fi
+    elif manifest_has_runtime docker; then
+        info "volumes kept (your login survives); pass --purge to delete them"
+        if manifest_has_runtime apptainer; then
+            info "login directories under $(apptainer_state_dir) kept too"
         fi
     else
-        info "volumes kept (your login survives); pass --purge to delete them"
+        info "login directories kept (your login survives); pass --purge to delete them"
     fi
 
     rm -f "$(manifest_path)" && ok "removed $(manifest_path)"
@@ -1076,6 +2081,7 @@ main() {
     : "${SRC_DIR:=$SRC_DIR_DEFAULT}"
     parse_args "$@"
     IMAGE="$IMAGE_BASENAME-$(sandbox_user)"
+    resolve_nested
     resolve_apptainer
     case "$MODE" in
         help)      usage ;;
@@ -1089,6 +2095,13 @@ main() {
 # ---- agent hooks (default no-ops; agents override after the include) ------
 
 # Each is a no-op unless the agent section below replaces it.
+# agent_install_files runs for every runtime, before any image is built;
+# agent_pre_build and agent_post_build are Docker's, around `docker build`;
+# agent_apptainer_post_build follows an Apptainer image.
+# shellcheck disable=SC2317
+agent_install_files()  { :; }
+# shellcheck disable=SC2317
+agent_apptainer_post_build() { :; }
 # shellcheck disable=SC2317
 agent_pre_build()      { :; }
 # shellcheck disable=SC2317

@@ -1,0 +1,1116 @@
+#!/usr/bin/env bats
+# The installers and the Apptainer runtime, against a fake apptainer.
+#
+# Two things are tested here. The first is the larger one: a Docker user must
+# see no change (APPTAINER-PLAN.md, D15 to D17 and section 5.10). No --runtime
+# means Docker, on every machine; the installer never sets up Apptainer
+# unasked, never rebuilds an Apptainer image on a plain upgrade, and on a
+# machine with no Apptainer says exactly what v1.8.1 said. The second is what
+# `--runtime apptainer` does: the checks it makes of a machine before it
+# installs anything, the image build, the directories that take the place of
+# Docker's volumes, the manifest, and --check, --uninstall and --purge.
+#
+# The fake apptainer is a command that is not there until a test sets
+# FAKE_APPTAINER=1, so every other test file runs on a machine without one.
+
+load '../helper'
+
+setup() {
+    common_setup
+    # Apptainer is refused anywhere but Linux, so these are about Linux
+    # wherever the suite runs. The tests of the refusal say Darwin themselves.
+    export SANDBOX_FAKE_UNAME_S=Linux
+}
+teardown() { common_teardown; }
+
+STATE() { printf '%s/.local/share/agent-sandbox/apptainer' "$HOME"; }
+SIF() { printf '%s/%s.sif' "$(STATE)" "${1:-claude}"; }
+DEF() { printf '%s/%s-sandbox/%s.def' "$HOME" "${1:-claude}" "${1:-claude}"; }
+DF() { printf '%s/claude-sandbox/Dockerfile' "$HOME"; }
+LAUNCHER() { printf '%s/.local/bin/claude-sandbox' "$HOME"; }
+MANIFEST() { printf '%s/.local/share/agent-sandbox/%s.manifest' "$HOME" "${1:-claude}"; }
+BUILD_DIR() { printf '%s/agent-sandbox-build-%s-%s' "$SANDBOX_APPTAINER_TMPDIR" "$(id -u)" "${1:-claude}"; }
+manifest_value() { sed -n "s/^$1=//p" "$(MANIFEST "${2:-claude}")"; }
+
+# Nothing of an install is on this machine: not for Docker, not for Apptainer.
+assert_nothing_installed() {
+    assert_file_missing "$(MANIFEST)"
+    assert_file_missing "$(LAUNCHER)"
+    assert_file_missing "$(DEF)"
+    assert_file_missing "$(DF)"
+    [ ! -e "$(STATE)" ] || fail_with "the Apptainer state directory was created: $(STATE)"
+    [ ! -e "$(BUILD_DIR)" ] || fail_with "the build directory was left behind: $(BUILD_DIR)"
+}
+
+# How many images the fake apptainer was asked to build that were not the
+# installer's two-line trial.
+real_builds() { grep -c "apptainer build .*\.sif\.new\." "$FAKE_APPTAINER_LOG" || true; }
+trial_builds() { grep -c "apptainer build .*/trial\.sif " "$FAKE_APPTAINER_LOG" || true; }
+
+# The v1.8.1 installer, as released.
+old_installer() { printf '%s/tests/fixtures/v1.8.1/%s.sh' "$REPO_ROOT" "${1:-claude}"; }
+
+# ---------------------------------------------------------------------------
+# No --runtime means Docker, and the installer never turns to Apptainer (D15)
+# ---------------------------------------------------------------------------
+
+@test "no flag: with Apptainer here and no docker, the error is Docker's, then a pointer, and nothing else happens" {
+    FAKE_APPTAINER=1 PATH="$(path_without docker)" run bash "$(installer claude)"
+    assert_status 10
+    assert_output_contains 'Docker is not installed'
+    assert_output_contains 'apt-get install -y docker.io'
+    # The pointer: the installer command with the runtime in it, the launch
+    # flag, the variable, and that it is a separate set of logins.
+    assert_output_contains 'Apptainer 1.4.5 is installed on this machine. To use it instead:'
+    assert_output_contains '/install/claude.sh | bash -s -- --runtime apptainer'
+    assert_output_contains 'claude-sandbox --sandbox-runtime=apptainer'
+    assert_output_contains 'export SANDBOX_RUNTIME=apptainer'
+    assert_output_contains "It keeps its own logins and memory, separate from Docker's."
+    # A cheap look, and no more: nothing was started and nothing was built.
+    [ "$(apptainer_log)" = 'apptainer --version' ] || fail_with "apptainer was asked more than its version: $(apptainer_log)"
+    assert_nothing_installed
+}
+
+@test "no flag: the pointer comes after Docker's own message, which is v1.8.1's word for word" {
+    PATH="$(path_without docker)" run bash "$(old_installer)"
+    local was=$output
+    assert_status 10
+    FAKE_APPTAINER=1 PATH="$(path_without docker)" run bash "$(installer claude)"
+    assert_status 10
+    case "$output" in
+        "$was"*) ;;
+        *) fail_with "the output does not begin with v1.8.1's message" ;;
+    esac
+    [ "${output#"$was"}" = '
+
+Apptainer 1.4.5 is installed on this machine. To use it instead:
+  curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.sh | bash -s -- --runtime apptainer
+and then start sessions with
+  claude-sandbox --sandbox-runtime=apptainer
+or put `export SANDBOX_RUNTIME=apptainer` in your shell profile.
+It keeps its own logins and memory, separate from Docker'"'"'s.' ] || fail_with "what follows Docker's message is not the pointer"
+}
+
+@test "no flag: with Apptainer here and the docker daemon down, exit 11 and the same pointer" {
+    FAKE_APPTAINER=1 FAKE_DOCKER_INFO_RC=1 run_install claude
+    assert_status 11
+    assert_output_contains 'the daemon is not running'
+    assert_output_contains 'Apptainer 1.4.5 is installed on this machine. To use it instead:'
+    assert_output_contains '| bash -s -- --runtime apptainer'
+    [ "$(apptainer_log)" = 'apptainer --version' ]
+    assert_nothing_installed
+}
+
+@test "no flag: on a machine with no Apptainer, every Docker failure reads exactly as it did in v1.8.1" {
+    # Compared whole, both streams together, for each way Docker fails and on
+    # each platform. The fake apptainer is on PATH and is not an Apptainer.
+    local kind was
+    for kind in Linux Darwin; do
+        SANDBOX_FAKE_UNAME_S=$kind PATH="$(path_without docker)" run bash "$(old_installer)"
+        was="$status:$output"
+        SANDBOX_FAKE_UNAME_S=$kind PATH="$(path_without docker)" run bash "$(installer claude)"
+        [ "$status:$output" = "$was" ] || fail_with "docker missing on $kind does not read as in v1.8.1"
+
+        SANDBOX_FAKE_UNAME_S=$kind FAKE_DOCKER_INFO_RC=1 run bash "$(old_installer)"
+        was="$status:$output"
+        SANDBOX_FAKE_UNAME_S=$kind FAKE_DOCKER_INFO_RC=1 run bash "$(installer claude)"
+        [ "$status:$output" = "$was" ] || fail_with "a stopped daemon on $kind does not read as in v1.8.1"
+
+        SANDBOX_FAKE_UNAME_S=$kind FAKE_DOCKER_INFO_RC=1 FAKE_DOCKER_INFO_OUT='permission denied while trying to connect' run bash "$(old_installer)"
+        was="$status:$output"
+        SANDBOX_FAKE_UNAME_S=$kind FAKE_DOCKER_INFO_RC=1 FAKE_DOCKER_INFO_OUT='permission denied while trying to connect' run bash "$(installer claude)"
+        [ "$status:$output" = "$was" ] || fail_with "a refused socket on $kind does not read as in v1.8.1"
+    done
+    # And with not even the file on PATH.
+    PATH="$(path_without docker)" run bash "$(old_installer codex)"
+    was="$status:$output"
+    PATH="$(path_without docker apptainer singularity)" run bash "$(installer codex)"
+    [ "$status:$output" = "$was" ] || fail_with "docker missing, for Codex, does not read as in v1.8.1"
+    assert_apptainer_untouched
+}
+
+@test "no flag: on macOS there is no pointer, whatever is on PATH" {
+    SANDBOX_FAKE_UNAME_S=Darwin PATH="$(path_without docker)" run bash "$(old_installer)"
+    local was="$status:$output"
+    FAKE_APPTAINER=1 SANDBOX_FAKE_UNAME_S=Darwin PATH="$(path_without docker)" run bash "$(installer claude)"
+    [ "$status:$output" = "$was" ] || fail_with "the macOS error changed because an apptainer command exists"
+    assert_apptainer_untouched
+}
+
+@test "no flag: with Docker and Apptainer both usable, Docker is set up and Apptainer is not so much as asked" {
+    FAKE_APPTAINER=1 run_install claude
+    assert_success
+    assert_docker_ran 'build'
+    assert_apptainer_untouched
+    refute_output_contains 'Apptainer'
+    refute_output_contains 'apptainer'
+    assert_file_exists "$(DF)"
+    assert_file_missing "$(DEF)"
+    [ ! -e "$(STATE)" ]
+    [ "$(manifest_value runtimes)" = docker ]
+}
+
+@test "no flag: SANDBOX_RUNTIME in the environment is the launcher's, and changes nothing here" {
+    FAKE_APPTAINER=1 SANDBOX_RUNTIME=apptainer run_install claude
+    assert_success
+    assert_docker_ran 'build'
+    assert_apptainer_untouched
+    [ "$(manifest_value runtimes)" = docker ]
+}
+
+@test "no flag: an Apptainer too old to use is named as that, with no commands offered" {
+    FAKE_APPTAINER=1 FAKE_APPTAINER_VERSION=1.1.9 PATH="$(path_without docker)" run bash "$(installer claude)"
+    assert_status 10
+    assert_output_contains 'Docker is not installed'
+    assert_output_contains 'Apptainer 1.1.9 is installed on this machine, but the sandbox needs 1.2 or later'
+    refute_output_contains '--runtime apptainer'
+    refute_output_contains 'SANDBOX_RUNTIME'
+}
+
+@test "no flag: SingularityCE is named as that, with no commands offered" {
+    FAKE_SINGULARITY=1 PATH="$(path_without docker)" run bash "$(installer claude)"
+    assert_status 10
+    assert_output_contains 'Docker is not installed'
+    assert_output_contains 'SingularityCE is installed on this machine (singularity-ce version 4.1.0)'
+    assert_output_contains 'does not support it'
+    refute_output_contains '--runtime apptainer'
+    refute_output_contains 'SANDBOX_RUNTIME'
+    assert_nothing_installed
+}
+
+# ---------------------------------------------------------------------------
+# A runtime that was named and cannot be used is an error, never a fallback
+# ---------------------------------------------------------------------------
+
+@test "--runtime apptainer: not installed is exit 10, says how to get it, and installs nothing" {
+    PATH="$(path_without apptainer singularity)" run bash "$(installer claude)" --runtime apptainer
+    assert_status 10
+    assert_output_contains 'Apptainer is not installed (no `apptainer` on PATH).'
+    assert_output_contains 'module load apptainer'
+    assert_output_contains 're-run this installer with --runtime apptainer'
+    # Docker works on this machine, and the user is told the plain command
+    # uses it. It was not set up: they asked for Apptainer.
+    assert_output_contains 'Docker is available on this machine, and the installer uses it when no'
+    assert_output_contains '/install/claude.sh | bash'
+    refute_docker_ran 'build'
+    assert_nothing_installed
+}
+
+@test "--runtime apptainer: with no Docker either, the error is about Apptainer alone" {
+    PATH="$(path_without docker apptainer singularity)" run bash "$(installer claude)" --runtime apptainer
+    assert_status 10
+    assert_output_contains 'Apptainer is not installed'
+    refute_output_contains 'Docker'
+    assert_nothing_installed
+}
+
+@test "--runtime apptainer: an apptainer command that does not run is exit 11" {
+    # On PATH, and answering nothing: installed, and not usable.
+    run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains '`apptainer --version` fails'
+    assert_nothing_installed
+}
+
+@test "--runtime apptainer: a version below 1.2 is exit 11, and says why that version" {
+    FAKE_APPTAINER=1 FAKE_APPTAINER_VERSION=1.1.9 run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'Apptainer 1.1.9 is too old: the sandbox needs 1.2 or later.'
+    [ "$(apptainer_log)" = 'apptainer --version' ]
+    assert_nothing_installed
+    # 1.2 itself, and versions written the way packages write them, pass.
+    FAKE_APPTAINER=1 FAKE_APPTAINER_VERSION=1.2.0 run_install claude --runtime apptainer --no-build
+    assert_success
+    FAKE_APPTAINER=1 FAKE_APPTAINER_VERSION=1.10.0-1.el9 run_install claude --runtime apptainer --no-build
+    assert_success
+}
+
+@test "--runtime apptainer: SingularityCE is refused by name, and nothing is built or run with it" {
+    FAKE_SINGULARITY=1 PATH="$(path_without apptainer)" run bash "$(installer claude)" --runtime apptainer
+    assert_status 10
+    assert_output_contains 'SingularityCE was found here (singularity-ce version 4.1.0), and it is not supported.'
+    refute_output_contains 'Apptainer is not installed'
+    assert_apptainer_untouched
+    assert_nothing_installed
+}
+
+@test "--runtime apptainer: a machine with both commands is an Apptainer machine" {
+    FAKE_APPTAINER=1 FAKE_SINGULARITY=1 run_install claude --runtime apptainer
+    assert_success
+    refute_output_contains 'SingularityCE'
+    assert_file_exists "$(SIF)"
+}
+
+@test "--runtime apptainer: refused on macOS, however usable the command looks" {
+    FAKE_APPTAINER=1 SANDBOX_FAKE_UNAME_S=Darwin run_install claude --runtime apptainer
+    assert_status 10
+    assert_output_contains 'The Apptainer runtime needs Linux.'
+    assert_output_contains 'Leave --runtime out'
+    assert_apptainer_untouched
+    assert_nothing_installed
+    FAKE_APPTAINER=1 SANDBOX_FAKE_UNAME_S=Darwin run_install claude --runtime all
+    assert_status 10
+    assert_nothing_installed
+}
+
+@test "--runtime apptainer: a machine with no seccomp profile for it is refused" {
+    FAKE_APPTAINER=1 SANDBOX_FAKE_UNAME_M=riscv64 run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'not available on this kind of machine (riscv64)'
+    assert_nothing_installed
+}
+
+@test "--runtime docker: is the same as no flag, when Docker works and when it does not" {
+    run_install claude --runtime docker
+    assert_success
+    assert_docker_ran 'build'
+    [ "$(manifest_value runtimes)" = docker ]
+    assert_file_missing "$(DEF)"
+    PATH="$(path_without docker)" run bash "$(installer claude)" --runtime=docker
+    assert_status 10
+    assert_output_contains 'Docker is not installed'
+    FAKE_DOCKER_INFO_RC=1 run_install claude --runtime docker
+    assert_status 11
+}
+
+@test "--runtime all: both must be usable, and with either one not, nothing is set up for the other" {
+    # Docker missing: its message, the pointer to Apptainer alone, exit 10.
+    FAKE_APPTAINER=1 PATH="$(path_without docker)" run bash "$(installer claude)" --runtime all
+    assert_status 10
+    assert_output_contains 'Docker is not installed'
+    assert_output_contains '| bash -s -- --runtime apptainer'
+    [ "$(real_builds)" -eq 0 ] && [ "$(trial_builds)" -eq 0 ]
+    assert_nothing_installed
+    # Apptainer missing: its message, and that Docker alone would work.
+    run_install claude --runtime all
+    assert_status 11
+    assert_output_contains '`apptainer --version` fails'
+    assert_output_contains 'Docker is usable on this machine: --runtime docker, or no --runtime at all'
+    refute_docker_ran 'build'
+    assert_nothing_installed
+    # Both missing: both said, and neither offered.
+    PATH="$(path_without docker apptainer singularity)" run bash "$(installer claude)" --runtime all
+    assert_status 10
+    assert_output_contains 'Docker is not installed'
+    assert_output_contains 'Apptainer is not installed'
+    refute_output_contains 'To use it instead'
+    refute_output_contains 'Docker is usable'
+    # An Apptainer that fails its real test stops Docker being set up too.
+    FAKE_APPTAINER=1 FAKE_APPTAINER_PROBE_SECCOMP=0 run_install claude --runtime all
+    assert_status 11
+    refute_docker_ran 'build'
+    assert_nothing_installed
+}
+
+@test "--runtime all: sets up both, and records both" {
+    FAKE_APPTAINER=1 run_install claude --runtime all
+    assert_success
+    assert_docker_ran 'build'
+    [ "$(real_builds)" -eq 1 ]
+    assert_file_exists "$(DF)"
+    assert_file_exists "$(DEF)"
+    assert_file_exists "$(SIF)"
+    [ "$(manifest_value runtimes)" = 'docker apptainer' ]
+    [ "$(manifest_value dockerfile)" = "$(DF)" ]
+    [ "$(manifest_value def)" = "$(DEF)" ]
+}
+
+@test "--runtime: a value it does not know, or none, changes nothing" {
+    run_install claude --runtime podman
+    assert_status 64
+    assert_output_contains 'unknown runtime: podman'
+    assert_output_contains '--runtime takes docker, apptainer or all.'
+    run_install claude --runtime=
+    assert_success
+    rm -rf "$HOME/claude-sandbox" "$HOME/.local"
+    run_install claude --runtime
+    assert_failure
+    assert_output_contains '--runtime needs docker, apptainer or all'
+    assert_file_missing "$(MANIFEST)"
+}
+
+@test "--help documents --runtime, and there is no way to import an image" {
+    run_install claude --help
+    assert_success
+    assert_output_contains '--runtime NAME'
+    assert_output_contains 'docker (the default)'
+    assert_output_contains '--sandbox-runtime=apptainer'
+    # Images are built on the machine that runs them (D10).
+    refute_output_contains 'import'
+    ! grep -q -e '--import-sif' "$(installer claude)" "$(installer codex)"
+}
+
+# ---------------------------------------------------------------------------
+# What a machine's Apptainer must be seen to do before anything is installed
+# ---------------------------------------------------------------------------
+
+@test "a machine that can run containers and cannot build one is told so, before any real build" {
+    FAKE_APPTAINER=1 FAKE_APPTAINER_NO_BUILD=1 run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'Apptainer is installed, but this account cannot build an image with it.'
+    # Nothing in the machine's settings explains it, so nothing is guessed:
+    # the trial is named and Apptainer's own error is shown.
+    assert_output_contains 'A trial build of a two-line image failed.'
+    assert_output_contains 'mount namespace requires privileges'
+    # The real image was never attempted, and no way round is offered (D10).
+    [ "$(trial_builds)" -eq 1 ] && [ "$(real_builds)" -eq 0 ]
+    refute_output_contains 'import'
+    refute_output_contains 'copy'
+    assert_nothing_installed
+}
+
+@test "cannot build: user namespaces turned off is named, with the setting an administrator would change" {
+    printf '0\n' > "$SANDBOX_FAKE_PROC_SYS/user/max_user_namespaces"
+    FAKE_APPTAINER=1 FAKE_APPTAINER_NO_BUILD=1 run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'cannot build an image'
+    assert_output_contains 'Unprivileged user namespaces are turned off on this machine'
+    assert_output_contains 'sysctl -w user.max_user_namespaces=15000'
+    refute_output_contains 'A trial build of a two-line image failed.'
+
+    printf '63000\n' > "$SANDBOX_FAKE_PROC_SYS/user/max_user_namespaces"
+    printf '0\n' > "$SANDBOX_FAKE_PROC_SYS/kernel/unprivileged_userns_clone"
+    FAKE_APPTAINER=1 FAKE_APPTAINER_NO_BUILD=1 run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'sysctl -w kernel.unprivileged_userns_clone=1'
+    assert_nothing_installed
+}
+
+@test "cannot build: AppArmor restricting user namespaces, with no profile for Apptainer, is named" {
+    # Ubuntu 23.10 and later with Ubuntu's own apptainer package.
+    printf '1\n' > "$SANDBOX_FAKE_PROC_SYS/kernel/apparmor_restrict_unprivileged_userns"
+    FAKE_APPTAINER=1 FAKE_APPTAINER_NO_BUILD=1 run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'kernel.apparmor_restrict_unprivileged_userns is 1'
+    assert_output_contains 'there is no profile for Apptainer in /etc/apparmor.d'
+    assert_output_contains 'https://apptainer.org/docs/admin/latest/installation.html'
+    assert_nothing_installed
+}
+
+@test "the machine is read to explain a failure, never to predict one" {
+    # The same settings on a machine whose Apptainer builds and runs: nothing
+    # is refused. Only a real attempt says whether it works here.
+    printf '1\n' > "$SANDBOX_FAKE_PROC_SYS/kernel/apparmor_restrict_unprivileged_userns"
+    printf '0\n' > "$SANDBOX_FAKE_PROC_SYS/kernel/unprivileged_userns_clone"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    assert_file_exists "$(SIF)"
+    refute_output_contains 'AppArmor'
+    refute_output_contains 'user namespaces'
+    # And a profile that is there is not blamed for a failure.
+    rm -rf "$HOME/claude-sandbox" "$HOME/.local"
+    printf '63000\n' > "$SANDBOX_FAKE_PROC_SYS/kernel/unprivileged_userns_clone"
+    : > "$SANDBOX_FAKE_APPARMOR_D/apptainer"
+    FAKE_APPTAINER=1 FAKE_APPTAINER_NO_BUILD=1 run_install claude --runtime apptainer
+    assert_status 11
+    refute_output_contains 'there is no profile for Apptainer'
+    assert_output_contains 'A trial build of a two-line image failed.'
+}
+
+@test "a machine where no container starts is refused, with the reason when one can be read" {
+    FAKE_APPTAINER=1 FAKE_APPTAINER_RUN_ERR='container creation failed: Operation not permitted' \
+        run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'Apptainer is installed but cannot start a container on this machine.'
+    assert_output_contains 'container creation failed: Operation not permitted'
+    [ "$(real_builds)" -eq 0 ]
+    assert_nothing_installed
+
+    printf '1\n' > "$SANDBOX_FAKE_PROC_SYS/kernel/apparmor_restrict_unprivileged_userns"
+    FAKE_APPTAINER=1 FAKE_APPTAINER_RUN_ERR='container creation failed: Operation not permitted' \
+        run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'cannot start a container on this machine'
+    assert_output_contains 'there is no profile for Apptainer in /etc/apparmor.d'
+}
+
+@test "a machine whose Apptainer will not cut a container off from the network is refused" {
+    FAKE_APPTAINER=1 FAKE_APPTAINER_NO_NETNS=1 run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains "This machine's Apptainer will not start a container without a network."
+    assert_output_contains 'a session is never started without it'
+    # It was not tried again without the option.
+    [ "$(real_builds)" -eq 0 ]
+    assert_nothing_installed
+}
+
+@test "a machine whose Apptainer will not apply a system-call filter is refused" {
+    FAKE_APPTAINER=1 FAKE_APPTAINER_NO_SECCOMP=1 run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains "This machine's Apptainer will not apply a system-call filter."
+    assert_output_contains 'seccomp requested but not enabled'
+    [ "$(real_builds)" -eq 0 ]
+    assert_nothing_installed
+}
+
+@test "a container that comes up without the filter, with a capability, with privileges or with a network is refused by name" {
+    # One protection missing at a time. Each is exit 11, says which, and
+    # builds and installs nothing.
+    FAKE_APPTAINER=1 FAKE_APPTAINER_PROBE_SECCOMP=0 run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'runs without the system-call filter (Seccomp: 0, expected 2)'
+    assert_output_contains 'Nothing was installed.'
+    [ "$(real_builds)" -eq 0 ]
+    assert_nothing_installed
+
+    FAKE_APPTAINER=1 FAKE_APPTAINER_PROBE_CAPS=1 run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'holds capabilities (CapEff: 000001ffffffffff, expected none)'
+    assert_nothing_installed
+
+    FAKE_APPTAINER=1 FAKE_APPTAINER_PROBE_PRIVS=1 run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'can gain privileges (NoNewPrivs: 0, expected 1)'
+    assert_nothing_installed
+
+    FAKE_APPTAINER=1 FAKE_APPTAINER_PROBE_NET=1 run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'has a network of its own although it was started without one (interfaces: lo eth0 )'
+    [ "$(real_builds)" -eq 0 ]
+    assert_nothing_installed
+}
+
+@test "with all of them in order it goes on to build, having asked under a session's own options" {
+    FAKE_APPTAINER_ARGV="$TESTDIR/argv" FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    assert_output_contains 'this account can build an image'
+    assert_output_contains 'a container gets the system-call filter, no privileges and no network of its own'
+    # The container that was asked had the flags a session has: without one
+    # of them the answer would be about some other kind of container.
+    local probe
+    probe=$(grep 'sandbox-probe' "$FAKE_APPTAINER_LOG")
+    local flag
+    for flag in ' exec --containall --no-eval --no-privs --no-mount bind-paths ' ' --net --network=none ' " --security seccomp:$(BUILD_DIR)/seccomp.json "; do
+        case "$probe" in *"$flag"*) ;; *) fail_with "the probe container was started without$flag" ;; esac
+    done
+    # Order: the trial build, the probe, and only then the image.
+    [ "$(grep -n -e '/trial.sif ' -e 'sandbox-probe' -e '\.sif\.new\.' "$FAKE_APPTAINER_LOG" | cut -d: -f2 | cut -d' ' -f2 | tr '\n' ' ')" = 'build exec build exec ' ] \
+        || fail_with "not: trial build, probe, build, self-test: $(apptainer_log)"
+}
+
+# ---------------------------------------------------------------------------
+# A fresh install
+# ---------------------------------------------------------------------------
+
+@test "fresh install: the definition file, the launcher, the image and its record, and nothing of Docker's" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    assert_file_exists "$(DEF)"
+    assert_executable "$(LAUNCHER)"
+    assert_file_exists "$(SIF)"
+    assert_file_exists "$(MANIFEST)"
+    # Docker was not asked anything, and has no Dockerfile here.
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run: $(docker_log)"
+    assert_file_missing "$(DF)"
+    # The definition file is the generated one, as shipped.
+    cmp -s "$(DEF)" "$REPO_ROOT/install/claude.def" || fail_with "the definition file is not install/claude.def"
+    # Beside the image, what it was built from: read without apptainer.
+    [ "$(sed -n 's/^def_sha=//p' "$(SIF).labels")" = "$(file_sha "$(DEF)")" ]
+    grep -q "^installer_version=$(tr -d ' \r\n' < "$REPO_ROOT/VERSION")\$" "$(SIF).labels"
+    grep -q '^apptainer=$' "$(SIF).labels"
+    assert_file_mode 644 "$(SIF)"
+}
+
+@test "fresh install: the image is built with the two flags, where the installer says, from a clean environment" {
+    # What a module system on a cluster leaves in a shell.
+    FAKE_APPTAINER_ENV="$TESTDIR/env" FAKE_APPTAINER=1 \
+        APPTAINER_BIND=/scratch,/proj APPTAINER_CACHEDIR=/site/cache APPTAINERENV_LEAK=1 SINGULARITY_BINDPATH=/x \
+        run_install claude --runtime apptainer
+    assert_success
+    assert_apptainer_ran "apptainer build --fakeroot --ignore-fakeroot-command $(SIF).new."
+    grep -q "apptainer build --fakeroot --ignore-fakeroot-command $(SIF)\.new\.[0-9]* $(DEF)\$" "$FAKE_APPTAINER_LOG" \
+        || fail_with "the image was not built from the installed definition file"
+    # None of the shell's own settings reached a container or a build. (The
+    # first invocation is `apptainer --version`, which is only asked a number.)
+    awk '/^--- invocation ---$/ { n++ } n > 1' "$TESTDIR/env" > "$TESTDIR/env.rest"
+    [ "$(grep -c '^--- invocation ---$' "$TESTDIR/env.rest")" -eq 4 ] || fail_with "expected a trial build, a probe, a build and a self-test"
+    ! grep -q -e 'APPTAINER_BIND' -e 'APPTAINERENV_LEAK' -e 'SINGULARITY' -e '/site/cache' "$TESTDIR/env.rest" \
+        || fail_with "the caller's APPTAINER*/SINGULARITY* variables reached apptainer: $(sort -u "$TESTDIR/env.rest")"
+    # The build unpacks under the build directory, not the home directory,
+    # and keeps what it downloads where the next build finds it.
+    [ "$(grep -c "^APPTAINER_TMPDIR=$(BUILD_DIR)/tmp\$" "$TESTDIR/env.rest")" -eq 4 ]
+    [ "$(grep -c "^APPTAINER_CACHEDIR=$HOME/.cache/agent-sandbox/apptainer\$" "$TESTDIR/env.rest")" -eq 4 ]
+    # And the build directory, which is also the lock, is gone afterwards.
+    [ ! -e "$(BUILD_DIR)" ] || fail_with "the build directory was left behind"
+}
+
+@test "fresh install: the directories that hold logins are private, and so is the one the image is in" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    local d
+    for d in "$(STATE)" "$(STATE)/claude-config" "$(STATE)/claude-local"; do
+        [ -d "$d" ] || fail_with "missing: $d"
+        assert_file_mode 700 "$d"
+    done
+    # Claude's directories, not Codex's.
+    [ ! -e "$(STATE)/codex-config" ]
+    # No docker volume was made for it.
+    refute_docker_ran 'volume create'
+}
+
+@test "fresh install: the seccomp profiles are on the host, for this machine's architecture" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    cmp -s "$(STATE)/seccomp-amd64.json" "$REPO_ROOT/src/assets/seccomp-apptainer-amd64.json" \
+        || fail_with "the session profile is not the generated one"
+    cmp -s "$(STATE)/seccomp-nested-amd64.json" "$REPO_ROOT/src/assets/seccomp-apptainer-nested-amd64.json" \
+        || fail_with "the nested profile is not the generated one"
+    [ ! -e "$(STATE)/seccomp-arm64.json" ]
+
+    rm -rf "$HOME/claude-sandbox" "$HOME/.local"
+    FAKE_APPTAINER=1 SANDBOX_FAKE_UNAME_M=aarch64 run_install claude --runtime apptainer
+    assert_success
+    cmp -s "$(STATE)/seccomp-arm64.json" "$REPO_ROOT/src/assets/seccomp-apptainer-arm64.json" \
+        || fail_with "an arm64 machine did not get the arm64 profile"
+    cmp -s "$(STATE)/seccomp-nested-arm64.json" "$REPO_ROOT/src/assets/seccomp-apptainer-nested-arm64.json"
+    [ ! -e "$(STATE)/seccomp-amd64.json" ]
+}
+
+@test "fresh install: the manifest records Apptainer, and nothing it did not set up" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    [ "$(manifest_value runtimes)" = apptainer ]
+    [ "$(manifest_value def)" = "$(DEF)" ]
+    [ "$(manifest_value def_sha)" = "$(file_sha "$(DEF)")" ]
+    [ "$(manifest_value sif_dir)" = "$(STATE)" ]
+    [ "$(manifest_value apptainer_nested)" = '' ]
+    [ "$(manifest_value dockerfile)" = '' ]
+    [ "$(manifest_value dockerfile_sha)" = '' ]
+    [ "$(manifest_value launcher_sha)" = "$(file_sha "$(LAUNCHER)")" ]
+}
+
+@test "fresh install: it ends by saying how to start a session under Apptainer, and edits no rc file to do it" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    assert_output_contains 'A session uses Docker unless it is told otherwise. To start one under Apptainer:'
+    assert_output_contains 'claude-sandbox --sandbox-runtime=apptainer'
+    assert_output_contains 'export SANDBOX_RUNTIME=apptainer'
+    assert_output_contains "It keeps its own logins and memory, separate from Docker's."
+    # Where the login is kept is a directory here, not a volume.
+    assert_output_contains "the token persists in $(STATE)/claude-config"
+    refute_output_contains 'claude-config-testuser'
+    ! grep -q 'SANDBOX_RUNTIME' "$HOME/.bashrc" "$HOME/.profile" 2>/dev/null \
+        || fail_with "the installer wrote SANDBOX_RUNTIME into an rc file"
+}
+
+@test "fresh install: stdout is still the PATH line and nothing else" {
+    FAKE_APPTAINER=1 FAKE_APPTAINER_BUILD_OUT='a line from the build' \
+        bash "$(installer claude)" --runtime apptainer > "$TESTDIR/out" 2> "$TESTDIR/err"
+    [ "$(cat "$TESTDIR/out")" = 'export PATH="$HOME/.local/bin:$PATH"' ] \
+        || fail_with "stdout carries more than the PATH line: $(cat "$TESTDIR/out")"
+    grep -q 'a line from the build' "$TESTDIR/err" || fail_with "the build's output did not go to stderr"
+}
+
+@test "--quiet: the build's output is kept out of the terminal, and a failure still shows it" {
+    FAKE_APPTAINER=1 FAKE_APPTAINER_BUILD_OUT='a line from the build' run_install claude --runtime apptainer --quiet
+    assert_success
+    refute_output_contains 'a line from the build'
+    refute_output_contains 'Under Apptainer'
+}
+
+@test "--no-build: the files are written, and no image is built and no container started" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer --no-build
+    assert_success
+    assert_output_contains '--no-build given; skipping apptainer build'
+    assert_file_exists "$(DEF)"
+    assert_executable "$(LAUNCHER)"
+    assert_file_missing "$(SIF)"
+    [ "$(apptainer_log)" = 'apptainer --version' ]
+    [ "$(manifest_value runtimes)" = apptainer ]
+    assert_file_mode 700 "$(STATE)/claude-config"
+}
+
+# ---------------------------------------------------------------------------
+# Running it again
+# ---------------------------------------------------------------------------
+
+@test "re-running builds nothing, and checks the machine against the image that is there" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    : > "$FAKE_APPTAINER_LOG"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    assert_output_contains "image $(SIF) is up to date"
+    [ "$(real_builds)" -eq 0 ] && [ "$(trial_builds)" -eq 0 ]
+    # The protections are looked at on every run, from the installed image.
+    grep -q "exec .* $(SIF) sh -c echo sandbox-probe" "$FAKE_APPTAINER_LOG" \
+        || fail_with "the installed image was not used for the check: $(apptainer_log)"
+    refute_output_contains 'Next steps'
+}
+
+@test "re-running on a machine that has stopped protecting a session is refused, and the install is left as it was" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    local before
+    before=$(file_sha "$(SIF)")
+    FAKE_APPTAINER=1 FAKE_APPTAINER_PROBE_SECCOMP=0 run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'runs without the system-call filter'
+    [ "$(file_sha "$(SIF)")" = "$before" ]
+    assert_file_exists "$(MANIFEST)"
+}
+
+@test "--force rebuilds, by way of a trial build first" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    : > "$FAKE_APPTAINER_LOG"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer --force
+    assert_success
+    assert_output_contains "rebuilding $(SIF) (--force)"
+    [ "$(trial_builds)" -eq 1 ] && [ "$(real_builds)" -eq 1 ]
+}
+
+@test "an image built from another definition file is rebuilt, and says why" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    # As an older release left it: the record names a definition that is not
+    # the one this installer carries.
+    sed 's/^def_sha=.*/def_sha=0000/' "$(SIF).labels" > "$TESTDIR/l" && cp "$TESTDIR/l" "$(SIF).labels"
+    : > "$FAKE_APPTAINER_LOG"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    assert_output_contains "rebuilding $(SIF): the definition file changed"
+    [ "$(real_builds)" -eq 1 ]
+    [ "$(sed -n 's/^def_sha=//p' "$(SIF).labels")" = "$(file_sha "$(DEF)")" ]
+}
+
+@test "a hand-edited definition file is backed up, never silently discarded" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    printf '\n# my own step\n' >> "$(DEF)"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    assert_output_contains 'was modified locally'
+    ls "$HOME/claude-sandbox"/claude.def.bak.* >/dev/null 2>&1 || fail_with "no backup of the edited definition file"
+    grep -q '# my own step' "$HOME/claude-sandbox"/claude.def.bak.*
+    cmp -s "$(DEF)" "$REPO_ROOT/install/claude.def"
+}
+
+@test "--with-apptainer turns one line of the definition on, builds it in, and records the choice" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer --with-apptainer
+    assert_success
+    # Exactly the one line differs from the shipped file.
+    [ "$(diff "$REPO_ROOT/install/claude.def" "$(DEF)" | grep -c '^[<>]')" -eq 2 ]
+    grep -q -x '    export WITH_APPTAINER="1"' "$(DEF)"
+    ! grep -q -x '    export WITH_APPTAINER=""' "$(DEF)"
+    grep -q '^apptainer=1$' "$(SIF).labels"
+    [ "$(manifest_value apptainer_nested)" = 1 ]
+    # The new image was asked for its Apptainer before it was installed.
+    grep -q "exec .* $(SIF)\.new\.[0-9]* apptainer --version" "$FAKE_APPTAINER_LOG" \
+        || fail_with "Apptainer was not run from the new image"
+}
+
+@test "the choice of Apptainer in the image outlives the run that made it, and can be taken back" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer --with-apptainer
+    : > "$FAKE_APPTAINER_LOG"
+    # No flag: kept, and nothing rebuilt.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    [ "$(real_builds)" -eq 0 ]
+    grep -q -x '    export WITH_APPTAINER="1"' "$(DEF)"
+    [ "$(manifest_value apptainer_nested)" = 1 ]
+    # Taken back out: rebuilt, and that is remembered too.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer --without-apptainer
+    assert_success
+    assert_output_contains "rebuilding $(SIF): removing Apptainer"
+    cmp -s "$(DEF)" "$REPO_ROOT/install/claude.def"
+    grep -q '^apptainer=$' "$(SIF).labels"
+    [ "$(manifest_value apptainer_nested)" = '' ]
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer --with-apptainer
+    assert_output_contains "rebuilding $(SIF): adding Apptainer"
+}
+
+@test "Apptainer in the Docker image and Apptainer in the Apptainer image are two choices" {
+    # --with-apptainer goes to the runtime the run is for.
+    run_install claude --with-apptainer
+    assert_success
+    [ "$(manifest_value apptainer)" = 1 ]
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    [ "$(manifest_value apptainer)" = 1 ]
+    [ "$(manifest_value apptainer_nested)" = '' ]
+    cmp -s "$(DEF)" "$REPO_ROOT/install/claude.def"
+    # And a later plain run still builds it into the Docker image.
+    : > "$FAKE_DOCKER_LOG"
+    run_install claude --force
+    assert_docker_ran 'WITH_APPTAINER=1'
+}
+
+# ---------------------------------------------------------------------------
+# A build that fails, and two installs at once
+# ---------------------------------------------------------------------------
+
+@test "a failed build exits 1, shows the log's end, and leaves the old image and no debris" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    local before
+    before=$(file_sha "$(SIF)")
+    FAKE_APPTAINER=1 FAKE_APPTAINER_BUILD_RC=255 run_install claude --runtime apptainer --force
+    assert_status 1
+    assert_output_contains 'apptainer build failed (exit 255)'
+    assert_output_contains 'last 20 lines of the build log'
+    assert_output_contains 'fake build: failing on purpose'
+    [ "$(file_sha "$(SIF)")" = "$before" ] || fail_with "the installed image was touched by a failed build"
+    ! ls "$(SIF)".new.* >/dev/null 2>&1 || fail_with "a half-made image was left behind"
+    [ ! -e "$(BUILD_DIR)" ] || fail_with "the build directory, which is the lock, was left behind"
+}
+
+@test "a first build that fails records no install, and leaves its files for a cheap retry" {
+    FAKE_APPTAINER=1 FAKE_APPTAINER_BUILD_RC=1 run_install claude --runtime apptainer
+    assert_status 1
+    assert_file_missing "$(MANIFEST)"
+    assert_file_missing "$(SIF)"
+    assert_file_exists "$(DEF)"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    assert_file_exists "$(SIF)"
+}
+
+@test "an image that builds and does not run is not installed over a good one" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    local before
+    before=$(file_sha "$(SIF)")
+    FAKE_APPTAINER=1 FAKE_APPTAINER_SELFTEST_RC=127 run_install claude --runtime apptainer --force
+    assert_status 1
+    assert_output_contains 'The image was built, but `claude --version` does not run from it.'
+    assert_output_contains 'claude: not found'
+    [ "$(file_sha "$(SIF)")" = "$before" ]
+    ! ls "$(SIF)".new.* >/dev/null 2>&1 || fail_with "the image that does not run was left behind"
+}
+
+@test "a second install while one is building is turned away, and does not disturb it" {
+    mkdir -p "$(BUILD_DIR)/tmp"
+    printf '%s\n' "$$" > "$(BUILD_DIR)/pid"     # this test's own shell: alive
+    : > "$(BUILD_DIR)/tmp/in-progress"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_status 1
+    assert_output_contains "Another install of the Claude Code sandbox is building an image (process $$)."
+    [ -f "$(BUILD_DIR)/tmp/in-progress" ] || fail_with "the running build's files were removed"
+    [ "$(real_builds)" -eq 0 ]
+    # Codex has a directory of its own, and is not held up.
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    assert_success
+}
+
+@test "what a build that was killed left behind is cleared, and the build goes ahead" {
+    mkdir -p "$(BUILD_DIR)/tmp/build-temp-123/rootfs"
+    printf '999999999\n' > "$(BUILD_DIR)/pid"   # nobody
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    assert_output_contains "clearing what an earlier build left in $(BUILD_DIR)"
+    assert_file_exists "$(SIF)"
+    [ ! -e "$(BUILD_DIR)" ]
+}
+
+@test "a build directory that is somebody else's file is not built in" {
+    # The name can be guessed by anyone who can write to /tmp.
+    mkdir -p "$TESTDIR/elsewhere"
+    ln -s "$TESTDIR/elsewhere" "$(BUILD_DIR)"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_status 1
+    assert_output_contains 'exists and is not a directory of yours'
+    [ -z "$(ls -A "$TESTDIR/elsewhere")" ] || fail_with "something was written through the link"
+    assert_file_missing "$(MANIFEST)"
+}
+
+# ---------------------------------------------------------------------------
+# One machine, both runtimes: an upgrade means Docker (D17)
+# ---------------------------------------------------------------------------
+
+@test "a v1.8.1 manifest, which names no runtime, is a Docker install and upgrades as one" {
+    run bash "$(old_installer)"
+    assert_success
+    ! grep -q '^runtimes=' "$(MANIFEST)" || fail_with "the v1.8.1 fixture already writes runtimes="
+    : > "$FAKE_DOCKER_LOG"
+    FAKE_APPTAINER=1 run_install claude
+    assert_success
+    assert_docker_ran 'build'
+    assert_apptainer_untouched
+    [ "$(manifest_value runtimes)" = docker ]
+    [ "$(manifest_value def)" = '' ]
+    [ ! -e "$(STATE)" ]
+    # And --check on it, before the upgrade, reports Docker and no Apptainer.
+    rm -rf "$HOME/claude-sandbox" "$HOME/.local" "$FAKE_DOCKER_STATE"; mkdir -p "$FAKE_DOCKER_STATE"
+    run bash "$(old_installer)"
+    FAKE_APPTAINER=1 PATH="$HOME/.local/bin:$PATH" run_install claude --check
+    assert_output_contains '  docker              ok'
+    refute_output_contains 'definition file'
+    refute_output_contains 'Apptainer runtime'
+}
+
+@test "adding Apptainer to a Docker install keeps everything recorded about Docker" {
+    run_install claude
+    local df_sha
+    df_sha=$(manifest_value dockerfile_sha)
+    : > "$FAKE_DOCKER_LOG"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    [ "$(manifest_value runtimes)" = 'docker apptainer' ]
+    [ "$(manifest_value dockerfile)" = "$(DF)" ]
+    [ "$(manifest_value dockerfile_sha)" = "$df_sha" ]
+    [ "$(manifest_value image_uid)" = 4242 ]
+    # Docker's image and volumes were not touched by a run that was for Apptainer.
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run: $(docker_log)"
+    assert_file_exists "$(DF)"
+}
+
+@test "a plain upgrade on a machine with both rebuilds Docker's image and never Apptainer's" {
+    FAKE_APPTAINER=1 run_install claude --runtime all
+    local def_sha sif_sha
+    def_sha=$(manifest_value def_sha); sif_sha=$(file_sha "$(SIF)")
+    # A release later: the Apptainer image is from the old one.
+    sed 's/^def_sha=.*/def_sha=0000/' "$(SIF).labels" > "$TESTDIR/l" && cp "$TESTDIR/l" "$(SIF).labels"
+    : > "$FAKE_APPTAINER_LOG"; : > "$FAKE_DOCKER_LOG"
+    FAKE_APPTAINER=1 run_install claude --force
+    assert_success
+    assert_docker_ran 'build'
+    # Not built, not probed, not asked its version.
+    assert_apptainer_untouched
+    refute_output_contains 'apptainer'
+    refute_output_contains 'Under Apptainer'
+    [ "$(file_sha "$(SIF)")" = "$sif_sha" ]
+    # And the manifest still knows there is an Apptainer install, and what
+    # it was built from.
+    [ "$(manifest_value runtimes)" = 'docker apptainer' ]
+    [ "$(manifest_value def_sha)" = "$def_sha" ]
+    [ "$(manifest_value sif_dir)" = "$(STATE)" ]
+}
+
+# ---------------------------------------------------------------------------
+# --check
+# ---------------------------------------------------------------------------
+
+@test "--check on an Apptainer install reports the image, the profiles and the directories, and no Docker" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    FAKE_APPTAINER=1 PATH="$HOME/.local/bin:$PATH" run_install claude --check
+    assert_success
+    assert_output_contains "  definition file     current ($(DEF))"
+    assert_output_contains '  apptainer           1.4.5'
+    assert_output_contains "  image               current ($(SIF))"
+    assert_output_contains '  Apptainer inside    not in the image (--with-apptainer adds it)'
+    assert_output_contains "  seccomp profile     current ($(STATE)/seccomp-amd64.json)"
+    assert_output_contains "  seccomp profile     current ($(STATE)/seccomp-nested-amd64.json)"
+    assert_output_contains "  directory           private ($(STATE))"
+    assert_output_contains "  directory           private ($(STATE)/claude-config)"
+    assert_output_contains "  directory           private ($(STATE)/claude-local)"
+    # Nothing about a runtime that was never set up, and docker never run.
+    refute_output_contains 'Dockerfile'
+    refute_output_contains '  docker  '
+    refute_output_contains 'volume'
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "--check ran docker on an Apptainer-only install"
+    # It starts no container and builds nothing.
+    : > "$FAKE_APPTAINER_LOG"
+    FAKE_APPTAINER=1 PATH="$HOME/.local/bin:$PATH" run_install claude --check
+    [ "$(sort -u "$FAKE_APPTAINER_LOG")" = 'apptainer --version' ] || fail_with "--check did more than ask the version: $(apptainer_log)"
+}
+
+@test "--check on a Docker install says nothing of Apptainer, whether or not it is on the machine" {
+    run_install claude
+    PATH="$HOME/.local/bin:$PATH" run_install claude --check
+    assert_success
+    local plain=$output
+    : > "$FAKE_APPTAINER_LOG"
+    FAKE_APPTAINER=1 PATH="$HOME/.local/bin:$PATH" run_install claude --check
+    assert_success
+    [ "$output" = "$plain" ] || fail_with "--check reads differently when an Apptainer is on the machine"
+    assert_apptainer_untouched
+    refute_output_contains 'definition file'
+    refute_output_contains 'seccomp'
+}
+
+@test "--check notices a directory that has been opened to other users, and an image they could replace" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    chmod 755 "$(STATE)/claude-config"
+    FAKE_APPTAINER=1 PATH="$HOME/.local/bin:$PATH" run_install claude --check
+    assert_status 1
+    assert_output_contains "  directory           open to other users, mode 755 ($(STATE)/claude-config)"
+    assert_output_contains '| bash -s -- --runtime apptainer'
+    # Running the installer again closes it.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_output_contains "$(STATE)/claude-config was open to other users (mode 755); it is private again"
+    assert_file_mode 700 "$(STATE)/claude-config"
+
+    chmod 666 "$(SIF)"
+    FAKE_APPTAINER=1 PATH="$HOME/.local/bin:$PATH" run_install claude --check
+    assert_status 1
+    assert_output_contains "  image               other users can write to it ($(SIF))"
+}
+
+@test "--check after a plain upgrade says the Apptainer half is behind, and gives the command that names it" {
+    FAKE_APPTAINER=1 run_install claude --runtime all
+    # The definition file on disk is no longer this installer's, as after an
+    # upgrade that named no runtime; the manifest still has its hash.
+    printf '# an older release\n' >> "$(DEF)"
+    sed "s/^def_sha=.*/def_sha=$(file_sha "$(DEF)")/" "$(MANIFEST)" > "$TESTDIR/m" && cp "$TESTDIR/m" "$(MANIFEST)"
+    FAKE_APPTAINER=1 PATH="$HOME/.local/bin:$PATH" run_install claude --check
+    assert_status 1
+    assert_output_contains '  Dockerfile          current'
+    assert_output_contains '  definition file     stale — re-run the installer with --runtime apptainer to upgrade'
+    assert_output_contains '  image               needs rebuild'
+    # One command, the one with the runtime: Docker's half is current.
+    [ "$(printf '%s\n' "$output" | grep -c 'install/claude.sh | bash')" -eq 1 ]
+    assert_output_contains '/install/claude.sh | bash -s -- --runtime apptainer'
+}
+
+@test "--check with Docker gone still reports the Apptainer half of an install that has both" {
+    FAKE_APPTAINER=1 run_install claude --runtime all
+    FAKE_APPTAINER=1 FAKE_DOCKER_INFO_RC=1 PATH="$HOME/.local/bin:$PATH" run_install claude --check
+    assert_status 1
+    assert_output_contains '  docker              installed but unreachable'
+    assert_output_contains "  image               current ($(SIF))"
+    # A Docker-only install stops at that line, as it always has.
+    rm -rf "$HOME/claude-sandbox" "$HOME/.local"
+    run_install claude
+    FAKE_DOCKER_INFO_RC=1 PATH="$HOME/.local/bin:$PATH" run_install claude --check
+    assert_status 1
+    [ "$(printf '%s\n' "$output" | tail -1)" = '  docker              installed but unreachable' ]
+}
+
+@test "--check --runtime apptainer on a Docker install says Apptainer is not set up, and how to" {
+    run_install claude
+    FAKE_APPTAINER=1 PATH="$HOME/.local/bin:$PATH" run_install claude --check --runtime apptainer
+    assert_status 1
+    assert_output_contains '  Apptainer runtime   not set up'
+    assert_output_contains '/install/claude.sh | bash -s -- --runtime apptainer'
+    # On a clean machine, the install command is the one for what was asked.
+    rm -rf "$HOME/claude-sandbox" "$HOME/.local"
+    run_install claude --check --runtime apptainer
+    assert_status 1
+    assert_output_contains 'not installed'
+    assert_output_contains '| bash -s -- --runtime apptainer'
+}
+
+@test "--check lists the login profiles kept as directories" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    mkdir -m 700 "$(STATE)/claude-profile-work" "$(STATE)/claude-profile-bad-name" "$(STATE)/codex-profile-work"
+    FAKE_APPTAINER=1 PATH="$HOME/.local/bin:$PATH" run_install claude --check
+    assert_success
+    assert_output_contains '  login profile       claude-profile-work'
+    refute_output_contains 'claude-profile-bad-name'
+    refute_output_contains 'codex-profile-work'
+}
+
+# ---------------------------------------------------------------------------
+# --uninstall and --purge
+# ---------------------------------------------------------------------------
+
+@test "--uninstall removes the image and the definition file, and keeps the logins" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    : > "$(STATE)/claude-config/.credentials.json"
+    FAKE_APPTAINER=1 run_install claude --uninstall
+    assert_success
+    assert_file_missing "$(SIF)"
+    assert_file_missing "$(SIF).labels"
+    assert_file_missing "$(DEF)"
+    assert_file_missing "$(LAUNCHER)"
+    assert_file_missing "$(MANIFEST)"
+    assert_file_missing "$(STATE)/seccomp-amd64.json"
+    [ ! -d "$HOME/claude-sandbox" ]
+    assert_output_contains 'login directories kept (your login survives); pass --purge to delete them'
+    assert_file_exists "$(STATE)/claude-config/.credentials.json"
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run to uninstall an Apptainer-only install"
+}
+
+@test "--uninstall --purge --yes deletes the login directories, the profiles among them, and the download cache" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    mkdir -m 700 "$(STATE)/claude-profile-work"
+    : > "$(STATE)/claude-profile-work/.credentials.json"
+    mkdir -p "$HOME/.cache/agent-sandbox/apptainer/blob"
+    # Left read-only by a session, as cargo and git leave things.
+    mkdir "$(STATE)/claude-local/ro" && : > "$(STATE)/claude-local/ro/f" && chmod 500 "$(STATE)/claude-local/ro"
+    FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes
+    assert_success
+    assert_output_contains "--purge will delete these directories, including your Claude Code login under Apptainer:"
+    assert_output_contains "    $(STATE)/claude-config"
+    assert_output_contains "    $(STATE)/claude-profile-work"
+    [ ! -e "$(STATE)" ] || fail_with "something is left under $(STATE): $(ls -A "$(STATE)")"
+    [ ! -e "$HOME/.cache/agent-sandbox/apptainer" ]
+    refute_output_contains 'volumes'
+}
+
+@test "--purge without a tty and without --yes keeps the login directories" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    : > "$(STATE)/claude-config/.credentials.json"
+    FAKE_APPTAINER=1 run_install claude --uninstall --purge
+    assert_output_contains 'Directories kept.'
+    assert_file_exists "$(STATE)/claude-config/.credentials.json"
+}
+
+@test "--purge deletes this agent's logins and leaves the other agent's, and its image, alone" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    mkdir -m 700 "$(STATE)/codex-profile-work"
+    FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes
+    assert_success
+    assert_file_missing "$(SIF)"
+    [ ! -e "$(STATE)/claude-config" ]
+    # Codex is still installed and still has what it needs to run.
+    assert_file_exists "$(SIF codex)"
+    assert_file_exists "$(STATE)/seccomp-amd64.json"
+    [ -d "$(STATE)/codex-config" ] && [ -d "$(STATE)/codex-profile-work" ]
+    FAKE_APPTAINER=1 PATH="$HOME/.local/bin:$PATH" run_install codex --check
+    assert_success
+}
+
+@test "--uninstall on a machine with both removes both, and --purge names volumes and directories" {
+    FAKE_APPTAINER=1 run_install claude --runtime all
+    FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes
+    assert_success
+    assert_docker_ran 'image rm claude-sandbox-testuser'
+    assert_docker_ran 'volume rm claude-config-testuser'
+    assert_file_missing "$(SIF)"
+    assert_file_missing "$(DF)"
+    assert_file_missing "$(DEF)"
+    assert_output_contains '--purge will delete these volumes, including your Claude Code login:'
+    assert_output_contains '--purge will delete these directories, including your Claude Code login under Apptainer:'
+    [ ! -e "$(STATE)" ]
+}
+
+@test "--uninstall of a Docker install reads as it always did" {
+    run bash "$(old_installer)"
+    run bash "$(old_installer)" --uninstall --purge --yes
+    local was=$output
+    run_install claude
+    FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes
+    [ "$output" = "$was" ] || fail_with "uninstalling a Docker install does not read as in v1.8.1"
+    assert_apptainer_untouched
+}
+
+# ---------------------------------------------------------------------------
+# Codex
+# ---------------------------------------------------------------------------
+
+@test "codex: the image is built without Codex in it, and checked by what it does have" {
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    assert_success
+    assert_file_exists "$(SIF codex)"
+    cmp -s "$(DEF codex)" "$REPO_ROOT/install/codex.def"
+    # node is what the image carries; Codex is the launcher's to install.
+    grep -q "exec .* $(SIF codex)\.new\.[0-9]* node --version" "$FAKE_APPTAINER_LOG" \
+        || fail_with "the new image was not checked with node --version"
+    refute_apptainer_ran 'codex --version'
+    # Nothing of Docker's: no build, no registry lookup to pin a version for one.
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run: $(docker_log)"
+    refute_output_contains 'pinning Codex'
+    assert_file_mode 700 "$(STATE)/codex-config"
+    [ ! -e "$(STATE)/claude-config" ]
+}
+
+@test "codex: config.toml is seeded into the login's directory with a plain copy, and then left alone" {
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    assert_success
+    assert_output_contains "seeded config.toml into $(STATE)/codex-config"
+    cmp -s "$(STATE)/codex-config/config.toml" "$HOME/codex-sandbox/config.toml"
+    grep -q 'approval_policy = "never"' "$(STATE)/codex-config/config.toml"
+    # The user's own edit, in the login, survives a re-run and an upgrade.
+    printf 'model = "mine"\n' >> "$(STATE)/codex-config/config.toml"
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    assert_output_contains "config.toml already present in $(STATE)/codex-config"
+    grep -q 'model = "mine"' "$(STATE)/codex-config/config.toml"
+}
+
+@test "codex: under Docker the order of what is said and done is as it was" {
+    run bash "$(old_installer codex)"
+    assert_success
+    # Paths and wording only: the two releases' own version numbers differ.
+    local was
+    was=$(printf '%s\n' "$output" | sed 's/v[0-9][0-9.]*//g')
+    rm -rf "$HOME/codex-sandbox" "$HOME/.local" "$HOME/.bashrc" "$HOME/.profile" "$FAKE_DOCKER_STATE"; mkdir -p "$FAKE_DOCKER_STATE"
+    run_install codex
+    assert_success
+    [ "$(printf '%s\n' "$output" | sed 's/v[0-9][0-9.]*//g')" = "$was" ] || fail_with "a Codex install under Docker does not read as in v1.8.1"
+}

@@ -18,17 +18,24 @@ LAUNCHER_NAME=claude-sandbox
 IMAGE_BASENAME=claude-sandbox
 SRC_DIR_DEFAULT="$HOME/claude-sandbox"
 VOLUME_BASENAMES="claude-config claude-local"
+# What is run from a new Apptainer image before it replaces the old one.
+SIF_SELFTEST="claude --version"
 
 # @include lib/common.sh
 
 # @embed assets/claude.Dockerfile AS ASSET_DOCKERFILE
 # @embed assets/claude-sandbox AS ASSET_LAUNCHER
+# @embed install/claude.def AS ASSET_DEF
 
 print_next_steps() {
     say ""
     say "${C_BOLD}Next steps${C_RESET}"
     print_path_step
-    say "  1. Log in once — the token persists in claude-config-$(sandbox_user):"
+    if wants_docker; then
+        say "  1. Log in once — the token persists in claude-config-$(sandbox_user):"
+    else
+        say "  1. Log in once — the token persists in $(apptainer_state_dir)/claude-config:"
+    fi
     say "       cd ~/some-project && claude-sandbox"
     say "     On a headless server, open the printed URL in a browser anywhere,"
     say "     sign in, and paste the code back at the prompt."

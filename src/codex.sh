@@ -18,20 +18,28 @@ LAUNCHER_NAME=codex-sandbox
 IMAGE_BASENAME=codex-sandbox
 SRC_DIR_DEFAULT="$HOME/codex-sandbox"
 VOLUME_BASENAMES="codex-config"
+# What is run from a new Apptainer image before it replaces the old one. Not
+# Codex: under Apptainer the launcher keeps that outside the image.
+SIF_SELFTEST="node --version"
 
 # @include lib/common.sh
 
 # @embed assets/codex.Dockerfile AS ASSET_DOCKERFILE
 # @embed assets/codex-sandbox AS ASSET_LAUNCHER
+# @embed install/codex.def AS ASSET_DEF
 # @embed assets/codex.config.toml AS ASSET_CONFIG_TOML
+
+# The config.toml that is seeded into a login, whichever runtime holds it.
+agent_install_files() {
+    install_asset_if_absent "$SRC_DIR/config.toml" 644 "$ASSET_CONFIG_TOML"
+    EXTRA_SHA=$(sha256_file "$SRC_DIR/config.toml")
+}
 
 # Bake the current Codex release into the first build, so the very first
 # launch does not immediately rebuild. A registry that will not answer is not
 # fatal: the Dockerfile defaults to `latest`.
 agent_pre_build() {
     local latest
-    install_asset_if_absent "$SRC_DIR/config.toml" 644 "$ASSET_CONFIG_TOML"
-    EXTRA_SHA=$(sha256_file "$SRC_DIR/config.toml")
 
     latest=$(download https://registry.npmjs.org/@openai/codex/latest 10 \
         | { jq -r .version 2>/dev/null || grep -o '"version":"[^"]*"' | head -1 | cut -d'"' -f4; } \
@@ -95,6 +103,22 @@ agent_post_build() {
         ok "volume contents owned by $(host_uid):$(host_gid)"
     else
         warn "could not set ownership on $vol; see the troubleshooting notes in MANUAL.md"
+    fi
+}
+
+# Under Apptainer the login is a directory of the host, so seeding it is a
+# copy. Nothing here can be left root-owned: no step runs as anyone else.
+agent_apptainer_post_build() {
+    local dir
+    dir="$(apptainer_state_dir)/codex-config"
+    if [ -f "$dir/config.toml" ] && [ -z "${FORCE:-}" ]; then
+        info "config.toml already present in $dir — left alone"
+        return 0
+    fi
+    if cp "$SRC_DIR/config.toml" "$dir/config.toml"; then
+        ok "seeded config.toml into $dir"
+    else
+        warn "could not seed config.toml into $dir — Codex may prompt for approvals"
     fi
 }
 

@@ -136,6 +136,10 @@ From: node:24-slim
     # outside it, on the host's network, and the relay inside it, between
     # 127.0.0.1:3128 and the proxy's socket at /egress/e.sock. The launcher
     # starts the first and %runscript the second.
+    #
+    # No step above is certain to have made the directory: in the Codex image
+    # the only one that did is Docker's.
+    mkdir -p /opt/agent-sandbox || exit 1
     cat > /opt/agent-sandbox/egress-proxy.js <<'SANDBOX_FILE_END' || exit 1
 // egress-proxy.js: the one way out of a session under the Apptainer runtime.
 //

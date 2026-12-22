@@ -693,6 +693,11 @@ EOF_DF
             cmp -s "$TESTDIR/$f" "$REPO_ROOT/src/assets/$f" || fail_with "$def does not carry $f as it is in src/assets"
         done
         assert_file_contains "$def" 'mkdir -p /home/agent /egress || exit 1'
+        # The directory is made by the lines that write into it. In the Codex
+        # image no shared step makes it, and a real build stopped there.
+        [ "$(grep -n -x '    mkdir -p /opt/agent-sandbox || exit 1' "$def" | cut -d: -f1)" -lt \
+          "$(grep -n -F 'cat > /opt/agent-sandbox/egress-proxy.js' "$def" | cut -d: -f1)" ] \
+            || fail_with "$def writes the proxy before /opt/agent-sandbox is sure to exist"
         assert_file_contains "$def" 'chmod -R a+rX /opt/agent-sandbox || exit 1'
     done
 }

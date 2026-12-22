@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+#
+# A scriptable stand-in for apptainer, as the fake docker beside it is for
+# docker: the installers' Apptainer path can be driven end to end on a machine
+# that has none, and the machines that are awkward to stage for real (one that
+# cannot build, one whose containers come up without a protection) become one
+# line of test setup.
+#
+# OPT-IN. Unless FAKE_APPTAINER=1 it answers as a command that is not there
+# (exit 127, nothing printed). This directory is first on PATH in every test,
+# so without that rule every test of "Docker is missing" would find an
+# Apptainer, and on a developer's machine it also hides a real one.
+#
+# Driven by:
+#   FAKE_APPTAINER=1              be an Apptainer at all
+#   FAKE_APPTAINER_VERSION        what --version reports        (default 1.4.5)
+#   FAKE_APPTAINER_LOG            file every invocation is appended to
+#   FAKE_APPTAINER_ARGV           the same, one argument a line
+#   FAKE_APPTAINER_ENV            every APPTAINER*/SINGULARITY* variable each
+#                                 invocation was started with, NAME=value
+#   FAKE_APPTAINER_NO_BUILD       non-empty: no image can be built from a
+#                                 definition file here ("can run, cannot build")
+#   FAKE_APPTAINER_BUILD_RC       exit code for a build that is not the
+#                                 installer's trial build        (default 0)
+#   FAKE_APPTAINER_BUILD_OUT      extra text printed during a build
+#   FAKE_APPTAINER_RUN_ERR        non-empty: no container starts; this is the
+#                                 error text
+#   FAKE_APPTAINER_NO_NETNS       non-empty: --net --network=none is refused
+#   FAKE_APPTAINER_NO_SECCOMP     non-empty: --security seccomp: is refused
+#   FAKE_APPTAINER_PROBE_SECCOMP  what a container reports for Seccomp when it
+#                                 was given a profile            (default 2)
+#   FAKE_APPTAINER_PROBE_CAPS     non-empty: it holds capabilities
+#   FAKE_APPTAINER_PROBE_PRIVS    non-empty: it may gain privileges
+#   FAKE_APPTAINER_PROBE_NET      non-empty: it has a route out although it
+#                                 was started with --net --network=none
+#   FAKE_APPTAINER_SELFTEST_RC    exit code for the agent's own --version
+#                                 run from a new image           (default 0)
+#   FAKE_APPTAINER_SUID           non-empty: buildcfg reports a setuid install
+#
+# An image is a small text file: what the fake build wrote, which records
+# whether the definition it was built from had Apptainer turned on.
+set -u
+
+[ "${FAKE_APPTAINER:-}" = 1 ] || exit 127
+
+if [ -n "${FAKE_APPTAINER_LOG:-}" ]; then
+    # One line an invocation, whatever is in its arguments.
+    printf 'apptainer %s\n' "$(printf '%s' "$*" | tr '\n' ' ')" >> "$FAKE_APPTAINER_LOG"
+fi
+if [ -n "${FAKE_APPTAINER_ARGV:-}" ]; then
+    printf -- '--- invocation ---\n' >> "$FAKE_APPTAINER_ARGV"
+    for _a in "$@"; do printf '%s\n' "$_a" >> "$FAKE_APPTAINER_ARGV"; done
+fi
+if [ -n "${FAKE_APPTAINER_ENV:-}" ]; then
+    printf -- '--- invocation ---\n' >> "$FAKE_APPTAINER_ENV"
+    env | grep -E '^(APPTAINER|SINGULARITY)[A-Za-z0-9_]*=' | sort >> "$FAKE_APPTAINER_ENV"
+fi
+
+fatal() { printf 'FATAL:   %s\n' "$*" >&2; exit 255; }
+
+cmd=${1:-}; shift || true
+
+case "$cmd" in
+--version|version)
+    printf 'apptainer version %s\n' "${FAKE_APPTAINER_VERSION:-1.4.5}"
+    exit 0
+    ;;
+
+buildcfg)
+    printf 'PACKAGE_NAME=apptainer\nLIBEXECDIR=/usr/libexec\nAPPTAINER_CONF_FILE=/etc/apptainer/apptainer.conf\n'
+    if [ -n "${FAKE_APPTAINER_SUID:-}" ]; then printf 'APPTAINER_SUID_INSTALL=1\n'
+    else printf 'APPTAINER_SUID_INSTALL=0\n'; fi
+    exit 0
+    ;;
+
+build)
+    fakeroot=''; ignore=''; out=''; def=''
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --fakeroot) fakeroot=1 ;;
+            --ignore-fakeroot-command) ignore=1 ;;
+            --force|-F) ;;
+            -*) ;;
+            *) if [ -z "$out" ]; then out=$1; else def=$1; fi ;;
+        esac
+        shift
+    done
+    if [ -z "$out" ] || [ -z "$def" ]; then fatal "fake build: needs an image path and a definition file"; fi
+    [ -f "$def" ] || fatal "Unable to build from $def: unable to open file $def: no such file or directory"
+    printf 'INFO:    Starting build...\n'
+    [ -z "${FAKE_APPTAINER_BUILD_OUT:-}" ] || printf '%s\n' "$FAKE_APPTAINER_BUILD_OUT"
+    # The two flags are how an account with no subordinate IDs builds at all,
+    # and how the host's own fakeroot is kept out of it. A build without them
+    # is one that fails on some real machine.
+    if [ -z "$fakeroot" ] || [ -z "$ignore" ]; then
+        fatal "fake build: not started with --fakeroot --ignore-fakeroot-command"
+    fi
+    [ -n "${APPTAINER_TMPDIR:-}" ] || fatal "fake build: APPTAINER_TMPDIR is not set, so this would build under the default temporary directory"
+    [ -d "$APPTAINER_TMPDIR" ] || fatal "fake build: APPTAINER_TMPDIR ($APPTAINER_TMPDIR) is not a directory"
+    if [ -n "${FAKE_APPTAINER_NO_BUILD:-}" ]; then
+        printf 'INFO:    Running post scriptlet\n'
+        fatal "While performing build: while running engine: while running %post section: failed to create mount namespace: mount namespace requires privileges, check Apptainer installation"
+    fi
+    if grep -q 'sandbox trial build' "$def"; then :
+    else
+        rc=${FAKE_APPTAINER_BUILD_RC:-0}
+        if [ "$rc" -ne 0 ]; then
+            printf 'fake build: failing on purpose (rc=%s)\n' "$rc" >&2
+            exit "$rc"
+        fi
+    fi
+    nested=0
+    if grep -q -x '    export WITH_APPTAINER="1"' "$def"; then nested=1; fi
+    {
+        printf 'fake-sif\n'
+        printf 'nested=%s\n' "$nested"
+        printf 'def=%s\n' "$def"
+        printf 'from=%s\n' "$(sed -n 's/^From: //p' "$def" | head -1)"
+    } > "$out" || fatal "fake build: cannot write $out"
+    printf 'INFO:    Build complete: %s\n' "$out"
+    exit 0
+    ;;
+
+exec|run)
+    net=''; network=''; security=''; containall=''; sif=''
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --containall|-C) containall=1 ;;
+            --net) net=1 ;;
+            --network=*) network=${1#--network=} ;;
+            --network) shift; network=${1:-} ;;
+            --security=*) security=${1#--security=} ;;
+            --security) shift; security=${1:-} ;;
+            --bind|-B|--mount|--workdir|-W|--home|-H|--pwd|--env) shift ;;
+            --no-mount) shift ;;
+            -*) ;;
+            *) sif=$1; shift; break ;;
+        esac
+        shift
+    done
+    [ -n "$sif" ] || fatal "fake $cmd: no image given"
+    if [ -n "${FAKE_APPTAINER_RUN_ERR:-}" ]; then
+        printf 'FATAL:   %s\n' "$FAKE_APPTAINER_RUN_ERR" >&2
+        exit 255
+    fi
+    if [ ! -f "$sif" ] || [ "$(head -1 "$sif" 2>/dev/null)" != fake-sif ]; then
+        fatal "could not open image $sif: failed to retrieve path for $sif: no such file or directory"
+    fi
+    # Apptainer's defaults bring the host's home, environment and site binds
+    # into a container. Nothing the sandbox starts may be without this.
+    [ -n "$containall" ] || fatal "fake $cmd: started without --containall"
+    if [ -n "$net" ] && [ -n "${FAKE_APPTAINER_NO_NETNS:-}" ]; then
+        fatal "container creation failed: network requires root or a suid installation with /etc/subuid --fakeroot; non-root users can only use --network=none unless permitted by the administrator"
+    fi
+    profile=''
+    case "$security" in
+        seccomp:*)
+            profile=${security#seccomp:}
+            [ -z "${FAKE_APPTAINER_NO_SECCOMP:-}" ] || fatal "container creation failed: seccomp requested but not enabled, seccomp library is missing or too old"
+            # Read on the host, before any container exists; never skipped.
+            [ -r "$profile" ] || fatal "container creation failed: open $profile: no such file or directory"
+            ;;
+    esac
+
+    what="$*"
+    case "$what" in
+        *sandbox-probe*)
+            # The installer's look at a container from inside. Each answer
+            # follows from the flags it was started with, unless a test says
+            # this machine does not honour one.
+            printf 'sandbox-probe\n'
+            if [ -n "$profile" ]; then printf 'seccomp=%s\n' "${FAKE_APPTAINER_PROBE_SECCOMP:-2}"
+            else printf 'seccomp=0\n'; fi
+            if [ -n "${FAKE_APPTAINER_PROBE_PRIVS:-}" ]; then printf 'nonewprivs=0\n'; else printf 'nonewprivs=1\n'; fi
+            if [ -n "${FAKE_APPTAINER_PROBE_CAPS:-}" ]; then printf 'capeff=000001ffffffffff\n'; else printf 'capeff=0000000000000000\n'; fi
+            if [ -n "$net" ] && [ "$network" = none ] && [ -z "${FAKE_APPTAINER_PROBE_NET:-}" ]; then
+                printf 'interfaces=lo \nroute=none\n'
+            else
+                printf 'interfaces=lo eth0 \nroute=open\n'
+            fi
+            exit 0 ;;
+        'claude --version'|'codex --version')
+            rc=${FAKE_APPTAINER_SELFTEST_RC:-0}
+            [ "$rc" -eq 0 ] || { printf 'sh: 1: %s: not found\n' "${what%% *}" >&2; exit "$rc"; }
+            printf '9.9.9 (fake)\n'; exit 0 ;;
+        'node --version')
+            rc=${FAKE_APPTAINER_SELFTEST_RC:-0}
+            [ "$rc" -eq 0 ] || { printf 'sh: 1: node: not found\n' >&2; exit "$rc"; }
+            printf 'v24.0.0\n'; exit 0 ;;
+        'apptainer --version')
+            if grep -q -x 'nested=1' "$sif"; then printf 'apptainer version 1.6.0\n'; exit 0; fi
+            printf 'sh: 1: apptainer: not found\n' >&2; exit 127 ;;
+    esac
+    exit 0
+    ;;
+esac
+exit 0

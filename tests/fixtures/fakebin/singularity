@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+#
+# A stand-in for SingularityCE, which the sandbox refuses by name: it is a
+# different program from Apptainer, and none of the flags a session is
+# started with has been measured on it.
+#
+# OPT-IN, like the fake apptainer beside it: unless FAKE_SINGULARITY=1 it
+# answers as a command that is not there. It only has to exist and say what
+# it is. (A real Apptainer installs a `singularity` command too, as a link to
+# itself; a machine with both is an Apptainer machine.)
+set -u
+
+[ "${FAKE_SINGULARITY:-}" = 1 ] || exit 127
+
+case "${1:-}" in
+    --version|version) printf 'singularity-ce version %s\n' "${FAKE_SINGULARITY_VERSION:-4.1.0}" ;;
+esac
+exit 0
