@@ -385,6 +385,30 @@ It keeps its own logins and memory, separate from Docker'"'"'s.' ] || fail_with 
     assert_output_contains 'there is no profile for Apptainer in /etc/apparmor.d'
     assert_output_contains 'https://apptainer.org/docs/admin/latest/installation.html'
     assert_nothing_installed
+    # The owner approved this text as it stands (D34). It is held whole, so
+    # that it changes only on purpose.
+    [ "$output" = '==> Checking what Apptainer 1.4.5 can do on this machine
+error: Apptainer is installed, but this account cannot build an image with it.
+
+This system lets a program create a user namespace only if an AppArmor
+profile allows it (kernel.apparmor_restrict_unprivileged_userns is 1), and
+there is no profile for Apptainer in /etc/apparmor.d. Apptainer builds and
+runs its containers inside one. Ubuntu'"'"'s own `apptainer` package, on
+Ubuntu 23.10 and later, is installed without that profile.
+
+How to fix:
+  1. Install Apptainer from the Apptainer project'"'"'s own packages, which include
+  2.    the profile, where they are available for your release:
+  3.    https://apptainer.org/docs/admin/latest/installation.html
+  4. Or ask an administrator to load an AppArmor profile that allows Apptainer
+  5.    to create user namespaces.
+  6. Then re-run this installer with --runtime apptainer.
+
+
+Docker is available on this machine, and the installer uses it when no
+runtime is named:
+  curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.sh | bash' ] \
+        || fail_with "the approved message has changed"
 }
 
 @test "the machine is read to explain a failure, never to predict one" {

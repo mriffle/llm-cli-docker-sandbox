@@ -114,11 +114,12 @@
 >   `/opt/agent-sandbox` to write the proxy into, and the proxy said it was
 >   ready before it held its lifeline (§5.7, §10).
 > - **Waiting on the owner**, none of it blocking M2 (§7 has each in full):
->   the wording of what a machine like stock Ubuntu 26.04 is told; what
->   `--uninstall` means when no runtime is named; and the upstream report
+>   what `--uninstall` means when no runtime is named; and the upstream report
 >   (D23), for which **an open issue by someone else already exists**
 >   (apptainer/apptainer#3971), so what is drafted is a comment on it
->   (Appendix E). Nothing has been posted.
+>   (Appendix E). Nothing has been posted. The wording of what a machine
+>   like stock Ubuntu 26.04 is told was the third, and he has approved it as
+>   built (D34).
 > - **What was run** is at the end of §7's M1 entry, with what was not. In
 >   short: the whole suite here, against real Docker and a real Apptainer
 >   1.4.5, and CI started by hand, where all six jobs pass, the new
@@ -210,6 +211,8 @@ decision owed: GPU passthrough (§5.6) and login profiles (§5.3).
 | D31 | **That importing an image is not supported is said in the README, not in the "cannot build" error** (§5.3). | Owner's choice, over saying nothing anywhere and over a line in the error. The error stays about the remedy; the README answers the "can I do it another way" question honestly, without advertising a workaround nobody tests. |
 | D32 | **Under Apptainer, `--sandbox-no-gpu` is an error on an installation that gives every container the GPU** (a site's `always use nv`). Found by a test container, and only when the setting is given (§5.6). | Owner's choice, over a warning and over leaving it to `--sandbox-doctor`. The user indicated one thing and would silently have got another, which is the pattern D15, D29 and D30 rule out. |
 | D33 | **`SANDBOX_WORKDIR=/opt` is refused**, with the same message as a value inside `/opt/agent-sandbox`, under both runtimes and in the PowerShell launcher (§5.1). Decided 2026-12-22, after M0 was built that way. | Owner's choice, over leaving it accepted as this plan literally said. `/opt` is the parent of the directory the image keeps the sandbox's own files in, so a project mounted there hides the entrypoint and the session cannot start. Measured: docker's answer is a long runc error ending in `exec: "/opt/agent-sandbox/entrypoint": stat /opt/agent-sandbox/entrypoint: no such file or directory`, and the Codex image fails inside node. In v1.8.1 the value worked; nothing makes it work now, so the choice was between a refusal that says why and a failure that does not. Every other value is still used as given (§5.10 rule 3). |
+
+| D34 | **The message for a machine whose Apptainer is stopped by AppArmor is approved as built** (`explain_userns` in `src/lib/common.sh`; §5.3). It names the sysctl and the missing profile, says that Ubuntu's own `apptainer` package comes without one, and gives two remedies: the Apptainer project's packages "where they are available for your release", and an administrator loading a profile. Decided 2026-12-22, after M1 was built with it. | Owner's approval of the text as shown to him: "That text is fine." This is the case of §8.1, stock Ubuntu 23.10 and later, and will be the commonest refusal. What was put to him: it names the cause, promises no fix that may not exist for a release (the PPA does not serve 26.04 yet), and prints no `sudo` command. `tests/integration/apptainer-install.bats` holds the text whole, so that it changes only on purpose. |
 
 ### 2.3 Settled by the implementer, not by the owner
 
@@ -1952,12 +1955,8 @@ to be the longest milestone by a wide margin.
     `tests/e2e-apptainer/`, and the profiles are four files (§2.3).
   - **Waiting on the owner.** None of it holds up M2:
     1. *The wording for a machine whose Apptainer cannot create a user
-       namespace because of AppArmor* (stock Ubuntu 26.04, §8.1). What is
-       in the installer now is a draft (`explain_userns`): it names the
-       sysctl and the missing profile, says that Ubuntu's own package comes
-       without it, and gives two remedies, the Apptainer project's packages
-       "where they are available for your release" and an administrator
-       loading a profile. His to approve or reword.
+       namespace because of AppArmor* (stock Ubuntu 26.04, §8.1).
+       **Answered: approved as built (D34).**
     2. *What `--uninstall` means with no runtime named.* As built it
        removes the sandbox under every runtime the manifest records, and
        `--purge` deletes Docker's volumes and Apptainer's directories
