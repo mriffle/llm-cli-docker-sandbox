@@ -113,13 +113,12 @@
 >   real build found that no fake could: the Codex image had no
 >   `/opt/agent-sandbox` to write the proxy into, and the proxy said it was
 >   ready before it held its lifeline (§5.7, §10).
-> - **Waiting on the owner**, none of it blocking M2 (§7 has each in full):
->   the upstream report
->   (D23), for which **an open issue by someone else already exists**
->   (apptainer/apptainer#3971), so what is drafted is a comment on it
->   (Appendix E). Nothing has been posted. The wording of what a machine
->   like stock Ubuntu 26.04 is told, and what `--uninstall` means with no
->   runtime named, were the other two, and he has answered both (D34, D35).
+> - **Three things were put to the owner at the end of M1, and he answered
+>   all three:** the wording of what a machine like stock Ubuntu 26.04 is
+>   told is approved as built (D34); `--uninstall` removes the sandbox under
+>   every runtime (D35); and the upstream report (D23) went out as a comment
+>   on an issue someone else had already opened, apptainer/apptainer#3971,
+>   posted from his account when he said to (Appendix E).
 > - **What was run** is at the end of §7's M1 entry, with what was not. In
 >   short: the whole suite here, against real Docker and a real Apptainer
 >   1.4.5, and CI started by hand, where all six jobs pass, the new
@@ -1960,18 +1959,18 @@ to be the longest milestone by a wide margin.
   - **Built, 2026-12-22.** Everything above exists except that the tests
     went into `tests/integration/apptainer-install.bats` and a new
     `tests/e2e-apptainer/`, and the profiles are four files (§2.3).
-  - **Waiting on the owner.** None of it holds up M2:
+  - **What was put to the owner at the end of M1, and his answers.** All
+    three are answered; item 4 is not a question, only something he may
+    want a say in:
     1. *The wording for a machine whose Apptainer cannot create a user
        namespace because of AppArmor* (stock Ubuntu 26.04, §8.1).
        **Answered: approved as built (D34).**
     2. *What `--uninstall` means with no runtime named.* **Answered: it
        removes the sandbox under every runtime (D35), as built.**
-    3. *The upstream report (D23).* Apptainer's `main` was re-read
-       (d26b60a, 2026-12-22): the loader is unchanged. **An open issue
-       already reports it**, apptainer/apptainer#3971, opened 2026-12-01 by
-       someone else, with no reply yet. A second issue would be a
-       duplicate, so what is drafted is a comment on that one (Appendix E).
-       Whether to post it, and from which account, is his. Not posted.
+    3. *The upstream report (D23).* An open issue by someone else already
+       reported the limitation, apptainer/apptainer#3971, so a comment on
+       it was drafted in place of a second issue. **Answered: he read it and
+       said to post it, and it was posted from his account** (Appendix E).
     4. *Two smaller things he may want a say in:* the name of the one new
        setting, `SANDBOX_APPTAINER_TMPDIR`; and the entrypoint still saying
        "claude-local volume" under Apptainer (§5.1).
@@ -2900,7 +2899,7 @@ int main(void) {
 }
 ```
 
-## Appendix E: the upstream report about `errnoRet` (D23), drafted, not posted
+## Appendix E: the upstream report about `errnoRet` (D23), posted 2026-12-22
 
 **Status, 2026-12-22.** Apptainer's loader was re-read on `main` at d26b60a
 (`internal/pkg/security/seccomp/seccomp_supported.go`): `LoadSeccompConfig`
@@ -2915,6 +2914,17 @@ all, which is the form this project met, nor what that does to `clone3`.
 So what follows is drafted as a comment on that issue, not as a new one.
 **The owner reads it; it is posted by him, or from his account only when he
 then says so** (D23). It names no machine, account or path.
+
+**Posted, 2026-12-22.** The owner was shown the text below and the three
+choices (post it himself, have it posted from his account, or post
+nothing) and said "Go ahead and post it". It was posted from his account
+as written, with the paragraphs' line breaks removed and nothing else
+changed:
+https://github.com/apptainer/apptainer/issues/3971#issuecomment-7968754966
+The last sentence offers to test a patch. If the Apptainer project
+answers, that is his to follow up; nothing in this project waits on it,
+and the TRACE workaround stays for as long as older versions are in use
+(§6).
 
 The three results in it were measured again for this draft, on Apptainer
 1.4.5, with the profile of Appendix B changed one rule at a time.
