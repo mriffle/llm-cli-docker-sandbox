@@ -379,6 +379,36 @@ function Install-AssetIfAbsent {
 
 # ---- build ----------------------------------------------------------------
 
+# -Runtime names the container runtime to set up. The bash installer has
+# three (docker, apptainer, all); Apptainer does not run on Windows, so here
+# `docker` is the same as leaving the option out, and the other two stop
+# before anything is installed and say where Apptainer can be used. Without
+# the option at all, someone following the README from PowerShell would get
+# "A parameter cannot be found that matches parameter name 'Runtime'", which
+# reads like a broken installer.
+function Assert-Runtime {
+    param([string]$Name)
+    if (-not $Name -or $Name -ceq 'docker') { return }
+    if ($Name -ceq 'apptainer' -or $Name -ceq 'all') {
+        Oops "The Apptainer runtime needs Linux or WSL2: -Runtime $Name cannot be used from PowerShell."
+        Say ''
+        Say 'Apptainer does not run on native Windows. Under WSL2 it does: install the'
+        Say 'sandbox there with the bash installer (see WINDOWS.md):'
+        Say "  curl -fsSL $script:RawBase/install/$script:Agent.sh | bash -s -- --runtime $Name"
+        Say ''
+        Say 'That is not -WithApptainer, which is for this installer: it puts Apptainer'
+        Say 'inside the Docker image, so that the agent can run it in a session.'
+        Say ''
+        Say 'Nothing was installed. Leave -Runtime out to set the sandbox up with Docker here.'
+        # As the bash installer answers a runtime that is not installed.
+        exit 10
+    }
+    Oops "unknown runtime: $Name"
+    Say '-Runtime takes docker, which is the only runtime on native Windows.'
+    Say '(apptainer and all are for the bash installer, on Linux or under WSL2.)'
+    exit 64
+}
+
 # Apptainer is an opt-in part of the image (-WithApptainer). Re-running the
 # installer is the upgrade path and is normally done with no switches at all,
 # so the choice has to outlive the run that made it: a switch wins, and without
@@ -541,6 +571,8 @@ Options
   -Prefix DIR    Directory for the launcher (default: <home>\bin)
   -SrcDir DIR    Directory for the Dockerfile (default: <home>\$script:Agent-sandbox)
   -NoBuild       Install the files but skip the docker build
+  -Runtime NAME  The container runtime: docker, the only one on native
+                 Windows. (apptainer is for Linux and WSL2: see WINDOWS.md)
   -WithApptainer     Put Apptainer in the image, for --sandbox-apptainer
                      (about 200 MB; remembered on later runs)
   -WithoutApptainer  Take it back out

@@ -839,6 +839,10 @@ function Show-Doctor {
     } else {
         Write-Host "  project mount       $(Get-HostWorkdir) -> $(Get-ContainerWorkdir)"
     }
+    # A setting that belongs to the Apptainer runtime stops a launch. Here it
+    # is reported, and the report goes on.
+    $refused = @(Get-RuntimeRefusal)
+    if ($refused.Count -gt 0) { Write-Host "  settings            REFUSED — $($refused[0])" }
     # What --sandbox-ro or --sandbox-rw would mount, or why it would refuse.
     # Reported, never fatal.
     foreach ($m in @(@{ Mode = 'ro'; Label = 'read-only mount '; Paths = $script:ReadOnlyPaths },
@@ -1034,6 +1038,7 @@ which are only recognised in first position:
   --sandbox-ro PATH [args...]        also mount PATH read-only, repeatable (see below)
   --sandbox-rw PATH [args...]        also mount PATH read-write, repeatable (see below)
   --sandbox-profile NAME [args...]   use the login called NAME, not the default (see below)
+  --sandbox-runtime docker [args...] the container runtime; on Windows there is one (see below)
   --sandbox-list-profiles            list the logins, and who each is logged in as
   --sandbox-delete-profile NAME      delete a profile and the login in it (asks; --yes to skip)
   --sandbox-doctor                   report on image, volumes and versions
@@ -1102,6 +1107,14 @@ the sandbox from WSL instead (see WINDOWS.md, Route A). Nor is there a
 /mnt/c/... paths, so bind mounts made inside the session would be empty. That
 route works from WSL2 too.
 
+--sandbox-runtime names the container runtime. The sandbox has a second one,
+Apptainer, for Linux machines where Docker is not allowed; it does not run on
+Windows, so here --sandbox-runtime docker is accepted and changes nothing,
+and --sandbox-runtime apptainer (or SANDBOX_RUNTIME=apptainer) is an error.
+To use Apptainer, run the sandbox from WSL2 (see WINDOWS.md).
+--sandbox-host-services belongs to that runtime and is refused here too. It is
+not --sandbox-apptainer, which lets the agent run Apptainer inside a session.
+
 The project is mounted inside the container at the same path it has on the
 host (C:\Users\you\repo becomes /mnt/c/Users/you/repo), so each project keeps
 its own agent memory, session history and approvals. SANDBOX_WORKDIR overrides
@@ -1124,6 +1137,49 @@ Environment:
 "@
 }
 
+# Why this launch cannot go ahead, one line of text per element, or nothing.
+#
+# The sandbox has a second runtime, Apptainer, for Linux machines where Docker
+# is not allowed. It does not run on Windows, so here the only runtime is
+# Docker: naming it changes nothing, and naming Apptainer is an error, by the
+# flag and by the variable alike. Nothing is ever started under a runtime
+# other than the one that was named. --sandbox-host-services belongs to the
+# Apptainer runtime and is refused for the same reason. A setting that came
+# from the environment is named as the variable, so that whoever has it in a
+# profile knows what to remove.
+function Get-RuntimeRefusal {
+    $rt = $script:SandboxRuntime
+    $how = if ($script:RuntimeFromFlag) { '--sandbox-runtime' } else { 'SANDBOX_RUNTIME' }
+    if ($rt -and $rt -cne 'docker' -and $rt -cne 'apptainer') {
+        return @("$how names `"$rt`", which is not a runtime: it is docker or apptainer")
+    }
+    if ($rt -ceq 'apptainer') {
+        if ($script:RuntimeFromFlag) {
+            return @(
+                '--sandbox-runtime=apptainer: the Apptainer runtime needs Linux, and this is native Windows.',
+                '  Apptainer works under WSL2: install the sandbox there with the bash installer and',
+                '  --runtime apptainer (see WINDOWS.md). Leave the flag out to use Docker here.')
+        }
+        return @(
+            'SANDBOX_RUNTIME is set to apptainer, and the Apptainer runtime needs Linux: this is native Windows.',
+            '  Apptainer works under WSL2: install the sandbox there with the bash installer and',
+            '  --runtime apptainer (see WINDOWS.md). Remove the variable to use Docker here.')
+    }
+    if ($script:HostServices) {
+        if ($script:HostServicesFromFlag) {
+            return @(
+                '--sandbox-host-services applies only to the Apptainer runtime, which needs Linux or WSL2.',
+                '  A Docker session is not restricted that way: it needs nothing to reach services',
+                '  on this machine.')
+        }
+        return @(
+            'SANDBOX_HOST_SERVICES is set, and applies only to the Apptainer runtime, which needs Linux',
+            '  or WSL2. A Docker session is not restricted that way: it needs nothing to reach',
+            '  services on this machine. Remove the variable to start one.')
+    }
+    return @()
+}
+
 function Invoke-LauncherMain {
     $rest = @($args)
     # Consumed before the dispatch below, so the flags compose in any order and
@@ -1136,9 +1192,24 @@ function Invoke-LauncherMain {
     $script:ReadOnlyPaths = @()
     $script:ReadWritePaths = @()
     $script:SandboxProfile = "$env:SANDBOX_PROFILE"
+    $script:SandboxRuntime = "$env:SANDBOX_RUNTIME"
+    $script:RuntimeFromFlag = $false
+    $script:HostServices = [bool]$env:SANDBOX_HOST_SERVICES
+    $script:HostServicesFromFlag = $false
     while ($rest.Count -gt 0) {
         $a = $rest[0]
-        if ($a -eq '--sandbox-git') {
+        if ($a -eq '--sandbox-runtime') {
+            if ($rest.Count -lt 2 -or -not $rest[1]) { Stop-Launcher "--sandbox-runtime needs a name: docker or apptainer" }
+            $script:SandboxRuntime = "$($rest[1])"; $script:RuntimeFromFlag = $true
+            $rest = @($rest | Select-Object -Skip 2)
+        } elseif ($a -like '--sandbox-runtime=*') {
+            if ($a.Length -le 18) { Stop-Launcher "--sandbox-runtime needs a name: docker or apptainer" }
+            $script:SandboxRuntime = $a.Substring(18); $script:RuntimeFromFlag = $true
+            $rest = @($rest | Select-Object -Skip 1)
+        } elseif ($a -eq '--sandbox-host-services') {
+            $script:HostServices = $true; $script:HostServicesFromFlag = $true
+            $rest = @($rest | Select-Object -Skip 1)
+        } elseif ($a -eq '--sandbox-git') {
             $script:SandboxGit = $true
             $rest = @($rest | Select-Object -Skip 1)
         } elseif ($a -eq '--sandbox-gpu') {
@@ -1210,6 +1281,15 @@ function Invoke-LauncherMain {
     Set-AgentVolumes
 
     $first = if ($rest.Count -gt 0) { $rest[0] } else { '' }
+    # Before any docker command. Help, the version and an upgrade are not
+    # held up by it, and doctor reports it and goes on.
+    if ($first -notin @('--sandbox-help', '--sandbox-version', '--sandbox-doctor', '--sandbox-upgrade')) {
+        $refused = @(Get-RuntimeRefusal)
+        if ($refused.Count -gt 0) {
+            foreach ($line in $refused) { Write-Note $line }
+            exit 1
+        }
+    }
     switch ($first) {
         '--sandbox-help'    { Show-LauncherUsage; exit 0 }
         '--sandbox-version' { Write-Host $SandboxVersion; exit 0 }

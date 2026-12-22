@@ -19,7 +19,8 @@ param(
     [switch]$Version,
     [switch]$Help,
     [string]$Prefix,
-    [string]$SrcDir
+    [string]$SrcDir,
+    [string]$Runtime
 )
 $ErrorActionPreference = 'Stop'
 
@@ -140,6 +141,7 @@ function Show-NextSteps {
 function Invoke-Main {
     if ($Help)    { Show-Usage; exit 0 }
     if ($Version) { Write-Host $script:InstallerVersion; exit 0 }
+    Assert-Runtime $Runtime
 
     $script:Force      = [bool]$Force
     $script:Yes        = [bool]$Yes

@@ -1401,3 +1401,136 @@ ps_profile_setup() {
             || fail_with "SANDBOX_WORKDIR=$v was not used as given; argv was: $(cat "$FAKE_DOCKER_ARGV")"
     done
 }
+
+# --- the second runtime ------------------------------------------------------
+# Apptainer is for Linux and WSL2. From PowerShell the only runtime is Docker:
+# naming it changes nothing, and naming Apptainer is refused, in the installer
+# and in the launcher, by the flag and by the variable. Nothing is ever started
+# under a runtime other than the one that was named.
+
+@test "ps: -Runtime docker installs exactly as no option does" {
+    ps_install claude -Yes
+    assert_success
+    sed 's/^installed_at=.*//' "$MANIFEST" > "$TESTDIR/manifest.plain"
+    cut -d' ' -f1-3 "$FAKE_DOCKER_LOG" > "$TESTDIR/docker.plain"
+    ps_install claude -Uninstall -Purge -Yes
+    assert_success
+    : > "$FAKE_DOCKER_LOG"
+    ps_install claude -Yes -Runtime docker
+    assert_success
+    sed 's/^installed_at=.*//' "$MANIFEST" > "$TESTDIR/manifest.named"
+    cut -d' ' -f1-3 "$FAKE_DOCKER_LOG" > "$TESTDIR/docker.named"
+    diff "$TESTDIR/manifest.plain" "$TESTDIR/manifest.named" >&2 || fail_with "-Runtime docker recorded something else"
+    diff "$TESTDIR/docker.plain" "$TESTDIR/docker.named" >&2 || fail_with "-Runtime docker asked docker for something else"
+    assert_file_exists "$LAUNCHER"
+}
+
+@test "ps: -Runtime apptainer and -Runtime all stop with where Apptainer can be used, and install nothing" {
+    local rt
+    for rt in apptainer all; do
+        : > "$FAKE_DOCKER_LOG"
+        ps_install claude -Runtime "$rt"
+        assert_status 10
+        assert_output_contains "The Apptainer runtime needs Linux or WSL2: -Runtime $rt cannot be used from PowerShell."
+        assert_output_contains 'WINDOWS.md'
+        assert_output_contains "install/claude.sh | bash -s -- --runtime $rt"
+        # The other thing with Apptainer in its name.
+        assert_output_contains 'That is not -WithApptainer, which is for this installer'
+        assert_output_contains 'Nothing was installed.'
+        [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run: $(docker_log)"
+        assert_file_missing "$MANIFEST"
+        assert_file_missing "$LAUNCHER"
+    done
+    ps_install codex -Runtime apptainer -Check
+    assert_status 10
+}
+
+@test "ps: a -Runtime that is no runtime is refused with the one that is accepted" {
+    ps_install claude -Runtime podman
+    assert_status 64
+    assert_output_contains 'unknown runtime: podman'
+    assert_output_contains '-Runtime takes docker'
+    [ ! -s "$FAKE_DOCKER_LOG" ]
+    assert_file_missing "$MANIFEST"
+    ps_install claude -Help
+    assert_success
+    assert_output_contains '-Runtime NAME'
+}
+
+@test "ps launcher: --sandbox-runtime docker starts the session it always did" {
+    ps_install claude
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    sed -E 's/^(claude-testuser-.*)-[0-9]{9,}$/\1-TIME/' "$FAKE_DOCKER_ARGV" > "$TESTDIR/argv.plain"
+    local form
+    for form in '--sandbox-runtime docker' '--sandbox-runtime=docker'; do
+        : > "$FAKE_DOCKER_ARGV"
+        # shellcheck disable=SC2086  # one flag, or a flag and its value
+        run "$PWSH" -NoProfile -File "$LAUNCHER" $form
+        assert_success
+        sed -E 's/^(claude-testuser-.*)-[0-9]{9,}$/\1-TIME/' "$FAKE_DOCKER_ARGV" > "$TESTDIR/argv.named"
+        diff "$TESTDIR/argv.plain" "$TESTDIR/argv.named" >&2 || fail_with "$form changed what docker was asked"
+    done
+    : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_RUNTIME=docker run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    assert_session_flag --init claude-sandbox-testuser
+}
+
+@test "ps launcher: the Apptainer runtime is refused by the flag and by the variable, each named, and docker is not run" {
+    ps_install claude
+    : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'sandbox: --sandbox-runtime=apptainer: the Apptainer runtime needs Linux, and this is native Windows.'
+    assert_output_contains 'WSL2'
+    assert_output_contains 'Leave the flag out to use Docker here.'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-runtime apptainer --sandbox-git
+    assert_status 1
+    SANDBOX_RUNTIME=apptainer run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_status 1
+    assert_output_contains 'sandbox: SANDBOX_RUNTIME is set to apptainer, and the Apptainer runtime needs Linux: this is native Windows.'
+    assert_output_contains 'Remove the variable to use Docker here.'
+    SANDBOX_RUNTIME=apptainer run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-list-profiles
+    assert_status 1
+    # The flag still wins over the variable.
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run: $(docker_log)"
+    SANDBOX_RUNTIME=apptainer run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-runtime=docker
+    assert_success
+    assert_docker_ran 'run -it'
+}
+
+@test "ps launcher: a runtime that is not one, and --sandbox-host-services in both forms, are refused before docker is asked anything" {
+    ps_install claude
+    : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-runtime=podman
+    assert_status 1
+    assert_output_contains '--sandbox-runtime names "podman", which is not a runtime: it is docker or apptainer'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-runtime
+    assert_status 1
+    assert_output_contains '--sandbox-runtime needs a name'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-host-services
+    assert_status 1
+    assert_output_contains 'sandbox: --sandbox-host-services applies only to the Apptainer runtime, which needs Linux or WSL2.'
+    assert_output_contains 'A Docker session is not restricted that way'
+    SANDBOX_HOST_SERVICES=1 run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_status 1
+    assert_output_contains 'sandbox: SANDBOX_HOST_SERVICES is set, and applies only to the Apptainer runtime'
+    assert_output_contains 'Remove the variable to start one.'
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run: $(docker_log)"
+}
+
+@test "ps launcher: help and the version are not held up by one, and doctor reports it and goes on" {
+    ps_install claude
+    SANDBOX_RUNTIME=apptainer run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-help
+    assert_success
+    assert_output_contains '--sandbox-runtime docker [args...]'
+    assert_output_contains 'To use Apptainer, run the sandbox from WSL2'
+    SANDBOX_RUNTIME=apptainer run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-version
+    assert_success
+    SANDBOX_RUNTIME=apptainer run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_success
+    assert_output_contains '  settings            REFUSED — SANDBOX_RUNTIME is set to apptainer'
+    assert_output_contains '  docker '
+}

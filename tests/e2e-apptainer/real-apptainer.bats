@@ -101,6 +101,9 @@ assert_success() { [ "$status" -eq 0 ] || fail_with "expected success, got $stat
 assert_status() { [ "$status" -eq "$1" ] || fail_with "expected exit $1, got $status"; }
 assert_output_contains() { case "$output" in *"$1"*) return 0 ;; *) fail_with "expected output to contain: $1" ;; esac; }
 refute_output_contains() { case "$output" in *"$1"*) fail_with "expected output NOT to contain: $1" ;; *) return 0 ;; esac; }
+# This tier runs on Linux only, and these are written as the rest of the
+# suite writes them all the same.
+mode_of() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
 
 # stand_in SCRIPT — from here on `claude` in a session is this shell script.
 stand_in() {
@@ -433,7 +436,7 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
     refute_output_contains 'creds: secret'
     refute_output_contains 'settings.json'
     assert_output_contains 'file-history paste-cache plans projects'
-    [ "$(stat -c %a "$STATE/claude-profile-work")" = 700 ]
+    [ "$(mode_of "$STATE/claude-profile-work")" = 700 ]
     [ -f "$STATE/claude-config/projects/p/from-work" ] || fail_with "what the profile recorded is not in the shared store"
     run "$LAUNCH" --sandbox-list-profiles
     assert_success
