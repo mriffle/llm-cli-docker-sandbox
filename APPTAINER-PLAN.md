@@ -1177,13 +1177,23 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
   in the commit message with the reason, and add it to the list above if a
   user could notice. Expected in M0: the tests that name the seed's path or
   the image's layout, and nothing else.
-- **A new e2e test for the upgrade every existing user will make**: build
-  the image from the v1.8.1 Dockerfile (`git show v1.8.1:src/assets/…`),
-  create the volumes by running it, log nothing in, then install the new
-  version over it and start a session on the same volumes. Claude Code
-  starts from the volume without a download, the config volume is still
-  the agent's to write, and a profile's shared directories still mount.
-  Codex likewise. The npm-era-volume test is the model.
+- **An e2e test for the upgrade every existing user will make**
+  (`tests/e2e/upgrade.bats`, written before M0 changed the image and
+  passing on the unchanged tree). It runs v1.8.1's own installers, kept
+  byte for byte in `tests/fixtures/v1.8.1/`, so the image, the launcher,
+  the manifest and the volumes are the ones a user has; a tag is not
+  enough, because CI checks out without tags. It starts sessions under
+  v1.8.1, logs nothing in, then installs this tree over it and starts
+  sessions on the same volumes. Claude Code starts from the volume without
+  a download, the config volume is still the agent's to write, a login
+  made under v1.8.1 still gets the shared directories, and a volume that
+  v1.8.1's entrypoint installed into is not installed into again. Codex
+  likewise. It also covers rule 9 directly (this tree's launcher against
+  the v1.8.1 image) and rule 6 (who owns each mount point, old image
+  against new).
+  - The sessions are the launchers' own. `docker run -it` wants a
+    terminal and bats has none, so `script(1)` lends one. The older e2e
+    file avoids the launcher for that reason; this one does not have to.
 - New integration tests in §9 for rules 1 to 5 and 10.
 
 ## 6. Security parity
