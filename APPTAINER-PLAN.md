@@ -155,9 +155,14 @@
 >   short: the whole suite here, against real Docker and a real Apptainer
 >   1.4.5, and CI started by hand, where all six jobs pass, the launcher's
 >   sessions on Apptainer 1.6.1 among them.
-> - **Not done, and said plainly:** a logged-in session. It needs an
->   account. §8.3 has what the owner runs on the cluster before release,
->   the login included.
+> - **Not done by the implementer, and said plainly:** a logged-in
+>   session. It needs an account. §8.3 has what the owner runs on the
+>   cluster before release, the login included.
+> - **The owner ran §8.3 on his cluster on 2026-12-23, and the result is in
+>   §8.4:** the real-Apptainer tier passed whole with its state on the home
+>   filesystem, doctor found every protection on, and the steps by hand,
+>   the login among them, worked by his report. With that, everything in
+>   §11 holds except the release.
 > - **Put to the owner at the end of M2** (§7): where a session's files are
 >   kept on the host, which he answered (D36: `$TMPDIR` when set, else
 >   `/tmp`); and a read of the new wording, which is still the implementer's
@@ -2430,16 +2435,15 @@ to be the longest milestone by a wide margin.
       session script in `MANUAL.md` (it is a test now); the tier with
       `SANDBOX_E2E_HOME` set.
   - **Not run, or not reachable from here:**
-    - **A logged-in session** (§8 item 5). It needs an account. The owner's
-      own credentials are on this machine and were not copied into a
-      sandbox: a token refreshed there could end his other sessions. What
-      has been seen is everything up to the login: the screen, the API
-      answering, and the same hosts and HTTP stack a login uses. §8.3 has
-      the commands for him.
-    - **Anything but this machine and CI's runner**, with the launcher: an
-      Enterprise Linux kernel, a setuid install, NFS, Lustre, arm64, a
-      native-Linux GPU, a node behind a site proxy. The cluster (§8.2) has
-      run the spike's harness, not this launcher: §8.3.
+    - **A logged-in session** (§8 item 5), by the implementer. It needs an
+      account. The owner's own credentials are on this machine and were not
+      copied into a sandbox: a token refreshed there could end his other
+      sessions. **The owner has since done it himself, on the cluster
+      (§8.4, 2026-12-23).**
+    - **Anything but this machine, CI's runner and, since §8.4, the owner's
+      cluster**, with the launcher: an Enterprise Linux kernel, a setuid
+      install, NFS, Lustre, arm64, a native-Linux GPU, a node behind a site
+      proxy.
     - **A machine where a session is refused for real** (no
       `--network=none`, no seccomp support, a site that forces the GPU).
       Each is staged through the fake.
@@ -2476,6 +2480,8 @@ Items 1 to 9 are the original list, with what the spike found. Each answer is
    response and Claude Code's interactive screen through the proxy are
    unmeasured. They use the same hosts and the same HTTP stack, so the risk
    is low, but it is the first thing to do with the M2 launcher.
+   **Done since (§8.4):** the owner logged a session in and used it, with
+   the M2 launcher, on his cluster.
 6. *Minimum version.* **1.2** for the launch flags (measured 1.2.5; 1.1.9
    fails two checks, 1.0.3 lacks `--no-eval`). **Setuid installs:
    measured once (§8.1)**, Apptainer 1.6.1 with `apptainer-suid` on Ubuntu
@@ -2718,6 +2724,52 @@ codex-sandbox --sandbox-runtime=apptainer login --device-auth
   install work from a session, and what `--sandbox-doctor` says.
 - Doctor's report and the tests' output hold the node's name and paths. They
   are his to read before passing on, as with the first report (§8.2).
+
+### 8.4 The cluster run of the finished launcher (2026-12-23)
+
+The owner ran §8.3 himself, on a node of his cluster, in a job under its
+scheduler, from a clone of the branch at its head, and reported back. As
+with §8.2, the host's name, the account and its paths are left out of this
+file on purpose.
+
+**The machine**, as `--sandbox-doctor` reported it: Apptainer 1.6.1,
+unprivileged; the site's configuration has the stock two binds and
+`always use nv = no`; no GPU on the node. That is §8.2's description, and
+§8.2 has the rest (Ubuntu 22.04, no subordinate ID range for the account,
+the home on GPFS).
+
+**What he reported:**
+- **The real-Apptainer tier, whole, with `SANDBOX_E2E_HOME` set to his
+  home: every test passed.** That is both files: the installer's builds,
+  and every session the launcher starts, with the images, the logins and
+  Codex on the home filesystem and each session's own files under the
+  scheduler's `TMPDIR`. He passed on the tier's summary line and not its
+  log; the tier is 44 tests at that commit, one of which skips without a
+  GPU.
+- **Doctor, from an install of the branch's own installer:** the
+  system-call filter on, no privileges and none to be gained, no network of
+  its own, the agent's API reached through the proxy, the host's own
+  addresses refused, nesting available, both login directories private.
+- **D36 at work:** doctor's "session files" line named a directory under
+  the job's own `TMPDIR`, which the scheduler had put under `/tmp`, and not
+  `/tmp` itself.
+- **The steps by hand, the login among them: "all the hands on tests seem
+  to work."** Those are §8.3's: `/login` and a prompt in a session, a
+  command and an install run from inside one, `--sandbox-tmux`, listing
+  the logins, and Codex with a device login. He did not report on them one
+  by one, and none was said to have failed.
+
+**What it answers:**
+- §8 item 5's open half. A session has now been logged in and used through
+  the proxy, by the owner, on a machine that is neither WSL2 nor a GitHub
+  runner.
+- §11's "run on something that is not WSL2", for the finished launcher.
+- §8.2 measured this filesystem and this account with the spike's harness.
+  The installer and the launcher themselves have now run there.
+
+**What it leaves unmeasured** is §8.2's list, unchanged: an Enterprise
+Linux kernel, a setuid install on a cluster, NFS and Lustre, a GPU on
+native Linux, and a node with no direct route to the internet.
 
 ## 9. Testing
 
@@ -3058,10 +3110,11 @@ codex-sandbox --sandbox-runtime=apptainer login --device-auth
 - The docs describe the runtime choice, the proxy-only egress and the residual
   differences.
 
-**Where this stands after M2 (2026-12-22).** Every line above holds but two.
-The finished launcher has not been run on anything but WSL2 and GitHub's
-Ubuntu 24.04 runner: the cluster run is the owner's (§8.3). And nothing is
-released. The second line's "tests that existed at v1.8.1 pass unmodified"
+**Where this stands after M2 (2026-12-23).** Every line above holds, and
+nothing is released: that is the owner's to say. The finished launcher was
+run on his cluster on 2026-12-23 (§8.4), the last of these to be met. Still
+open with him, and not a line of this section: his read of the new wording
+(§7). The second line's "tests that existed at v1.8.1 pass unmodified"
 is true of every test file but `docker-parity.bats`, which did not exist at
 v1.8.1 and from which M2 moved the scenarios of §5.10's three intended
 differences.
