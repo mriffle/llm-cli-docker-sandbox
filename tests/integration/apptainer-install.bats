@@ -1191,6 +1191,44 @@ runtime is named:
     grep -q 'model = "mine"' "$(STATE)/codex-config/config.toml"
 }
 
+@test "codex: seeding never writes through a config.toml that a session has made a link" {
+    # The login's directory is the session's to write. A link planted there
+    # sent the copy to wherever it pointed, on the host.
+    local cfg victim="$TESTDIR/victim"
+    cfg="$(STATE)/codex-config/config.toml"
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    assert_success
+
+    # To a file of the user's: --force is what made the copy go ahead.
+    printf 'mine\n' > "$victim"
+    rm -f "$cfg"; ln -s "$victim" "$cfg"
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer --force
+    assert_success
+    [ "$(cat "$victim")" = mine ] || fail_with "the copy went through the link: $(cat "$victim")"
+    [ ! -L "$cfg" ] || fail_with "config.toml is still a link"
+    cmp -s "$cfg" "$HOME/codex-sandbox/config.toml"
+
+    # To a directory: a copy "to" it would be a copy into it.
+    mkdir "$TESTDIR/somewhere"
+    rm -f "$cfg"; ln -s "$TESTDIR/somewhere" "$cfg"
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer --force
+    assert_success
+    [ -z "$(ls -A "$TESTDIR/somewhere")" ] || fail_with "something was written into the link's directory: $(ls -A "$TESTDIR/somewhere")"
+    [ ! -L "$cfg" ]
+    cmp -s "$cfg" "$HOME/codex-sandbox/config.toml"
+
+    # To nothing yet: the file must not be created at the other end.
+    rm -f "$cfg"; ln -s "$TESTDIR/not-yet" "$cfg"
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    assert_success
+    [ ! -e "$TESTDIR/not-yet" ] || fail_with "the copy was made at the far end of a dangling link"
+    [ ! -L "$cfg" ]
+    cmp -s "$cfg" "$HOME/codex-sandbox/config.toml"
+
+    # Nothing of the copy is left beside the login.
+    [ -z "$(ls -A "$(STATE)" | grep '^\.codex-config')" ] || fail_with "a temporary file was left in $(STATE)"
+}
+
 @test "codex: under Docker the order of what is said and done is as it was" {
     run bash "$(old_installer codex)"
     assert_success

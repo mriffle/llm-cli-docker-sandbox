@@ -8201,18 +8201,32 @@ agent_post_build() {
 
 # Under Apptainer the login is a directory of the host, so seeding it is a
 # copy. Nothing here can be left root-owned: no step runs as anyone else.
+#
+# But the directory is one every Codex session can write, so a name in it is
+# not to be written through. A config.toml that a session had made a link
+# would send a plain `cp` wherever it pointed, on the host and as the user:
+# under Docker the same copy runs in a container and can reach nothing. So
+# the copy is made beside the directory, where no session reaches, and is
+# given its name with link(2), which fails on a name that is taken, whatever
+# has taken it. `ln -n`, or a link to a directory would be entered.
 agent_apptainer_post_build() {
-    local dir
-    dir="$(apptainer_state_dir)/codex-config"
-    if [ -f "$dir/config.toml" ] && [ -z "${FORCE:-}" ]; then
+    local state dir dest tmp
+    state=$(apptainer_state_dir)
+    dir="$state/codex-config"
+    dest="$dir/config.toml"
+    if [ -f "$dest" ] && [ -z "${FORCE:-}" ]; then
         info "config.toml already present in $dir — left alone"
         return 0
     fi
-    if cp "$SRC_DIR/config.toml" "$dir/config.toml"; then
+    tmp="$state/.codex-config.toml.$$"
+    if cp "$SRC_DIR/config.toml" "$tmp" 2>/dev/null \
+        && rm -f "$dest" 2>/dev/null \
+        && ln -n "$tmp" "$dest" 2>/dev/null; then
         ok "seeded config.toml into $dir"
     else
         warn "could not seed config.toml into $dir — Codex may prompt for approvals"
     fi
+    rm -f "$tmp"
 }
 
 # Under Apptainer, Codex is not in the image: the launcher installs it beside
