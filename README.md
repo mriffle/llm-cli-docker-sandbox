@@ -43,6 +43,8 @@ Install either agent, or both — they share nothing but the `PATH` entry. See [
 
 **Docker is the only prerequisite,** and you don't have to work out how to get it: if it's missing or unreachable, the installer stops and prints the exact commands for your system — `apt-get`/`dnf`/`pacman` with the docker-group step on Linux, `brew install --cask docker` (or colima, or OrbStack) on macOS, `winget install Docker.DockerDesktop` on Windows, and the Docker Desktop WSL-integration toggle inside WSL. It also tells apart "not installed", "daemon not running" and "you're not in the docker group", because the fix differs.
 
+**Not allowed to run Docker?** On a cluster or a shared server that offers [Apptainer](https://apptainer.org/) instead, add `--runtime apptainer` to the install command and `--sandbox-runtime=apptainer` to each launch — see [Running under Apptainer instead of Docker](#running-under-apptainer-instead-of-docker). It is never chosen for you: an install or a launch that names no runtime means Docker.
+
 ### First run
 
 ```bash
@@ -96,6 +98,8 @@ Everything else you pass is handed to the agent untouched. The launcher recognis
 | `--sandbox-ro PATH` | also mount a host directory or file read-only; repeatable — see [Sharing read-only data](#sharing-read-only-data) |
 | `--sandbox-rw PATH` | also mount a host directory or file read-write; repeatable — see [Sharing writable directories](#sharing-writable-directories) |
 | `--sandbox-profile NAME` | run under a second login instead of the default one — see [Multiple logins](#multiple-logins) |
+| `--sandbox-runtime NAME` | run under `docker` (the default) or `apptainer` — see [Running under Apptainer](#running-under-apptainer-instead-of-docker) |
+| `--sandbox-host-services` | under Apptainer only: let the session reach services on this machine's own addresses — see [the network](#the-network-is-a-proxy) |
 | `--sandbox-list-profiles` / `--sandbox-delete-profile NAME` | list the logins and who each is, or delete one |
 | `--sandbox-tmux` / `--sandbox-tmux-detached` | run inside a tmux session for this project |
 | `--sandbox-doctor` | report on image, volumes, UIDs, versions — start here when something's wrong |
@@ -446,6 +450,81 @@ those four things:
 The dropped capabilities and `no-new-privileges` stay. See
 [Security notes](#security-notes) for what all this costs.
 
+## Running under Apptainer instead of Docker
+
+Many clusters and shared servers do not let users run Docker, because access to the Docker daemon is as good as root. They often do offer [Apptainer](https://apptainer.org/), which needs no daemon and no root. The sandbox can run under it: the same agents, the same toolchains, the same flags, and a host locked away as tightly as under Docker. It needs Linux (or WSL2) and Apptainer 1.2 or later, and nothing else.
+
+Two things with similar names, so that they are not confused:
+
+- `--sandbox-runtime=apptainer` is what the *session itself* runs under, in place of Docker. This section.
+- `--sandbox-apptainer` lets the *agent* run Apptainer containers inside its session, under either runtime. [The section above.](#apptainer-inside-the-sandbox)
+
+**1. Install it, naming the runtime.** On a cluster, load Apptainer first if it is a module (`module load apptainer`).
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.sh | bash -s -- --runtime apptainer
+curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.sh  | bash -s -- --runtime apptainer
+```
+
+The image is built on this machine, as you, without root: about a minute, and it needs a few GB free under `/tmp` while it builds (`SANDBOX_APPTAINER_TMPDIR` names another local directory). Before anything is installed, the installer starts a test container under a session's own options and checks from inside that the protections are really on: the system-call filter, no privileges, no network of its own. A machine that fails one is refused, with the reason. A machine where your account cannot build an image is told so, and what an administrator would change. Images are built on the machine that runs them; copying one in from another machine is not supported in this release.
+
+`--runtime all` sets up Docker and Apptainer both. `--runtime docker` is the same as naming none.
+
+**2. Start sessions with the runtime named**, on each launch or once in your shell profile:
+
+```bash
+claude-sandbox --sandbox-runtime=apptainer --dangerously-skip-permissions
+
+export SANDBOX_RUNTIME=apptainer      # in ~/.bashrc or ~/.bash_profile, once
+claude-sandbox --dangerously-skip-permissions
+```
+
+**Nothing ever picks Apptainer for you.** A launch that names no runtime uses Docker, on every machine, and fails where Docker cannot be used; an install that names none sets up Docker, and fails the same way. When Apptainer is on the machine, that error says so and gives the commands above. The other way round is the same: a launch that names Apptainer never falls back to Docker.
+
+Everything in this README works the same under it — `--sandbox-git`, `--sandbox-ro`, `--sandbox-rw`, `--sandbox-profile` with its shared project memory, `--sandbox-tmux`, `--sandbox-gpu`, `--sandbox-apptainer`, `--sandbox-doctor` — except `--sandbox-docker`, which is refused: there is no Docker to hand over. `--sandbox-doctor` checks the protections again, on the spot, and is the first thing to run when something is wrong.
+
+### The network is a proxy
+
+This is the one thing that behaves differently, and the agent will notice it.
+
+Without root, Apptainer can give a container the host's whole network or none at all. The whole network would include every service listening on the machine's loopback, so a session gets **none**, and reaches the internet through a small proxy that the launcher runs beside it for as long as the session lasts. Inside the session the usual variables point at it (`HTTPS_PROXY` and friends, at `http://127.0.0.1:3128`), and `SANDBOX_NETWORK=proxy` says what kind of network this is.
+
+- **https works** for everything that honours those variables, which is nearly everything: both agents, git over https, npm, pip, cargo, curl, Python, Node.
+- **Plain `http://` URLs are refused**, with a message saying so. A package index or an internal mirror served only over http cannot be used.
+- **There is no DNS, UDP or ping in the session**, and a program that ignores the proxy variables and opens its own connection gets nowhere. Names are resolved by the proxy.
+- **This machine itself is out of reach**: its loopback, always, and by default every other address the machine has. A database, a model server or a mirror you run on the same machine is one of those. `--sandbox-host-services` (or `SANDBOX_HOST_SERVICES=1`) allows the machine's own addresses for that session; loopback stays closed either way, as it is under Docker. Under Docker the flag is an error, because a Docker session is not restricted this way.
+- Other machines on your network, private addresses included, are reachable, as they are from a Docker container.
+
+It is not a filter on what the agent may talk to: like Docker's network, it is open to the internet. It exists to keep the host's own services out of the session.
+
+Worth a line in a project's `CLAUDE.md` or `AGENTS.md`, so that an autonomous session does not find all this out by trial and error:
+
+```markdown
+## Network (when SANDBOX_NETWORK=proxy)
+- Outbound access is https only, through the proxy in HTTPS_PROXY. Plain http:// URLs,
+  ping, nslookup and ssh do not work; use https:// URLs for everything, git remotes included.
+- Services on this machine (localhost, or its own address) are not reachable.
+- The system directories are read-only: install tools into the project, never with apt or
+  into /usr/local (so `rustup target add` and `rustup update` do not work).
+```
+
+### What else is different
+
+- **Logins and memory are separate from Docker's.** Someone who uses both runtimes on one machine logs in to each. Under Apptainer they are directories in your home, readable by you alone, where Docker keeps volumes: see [What persists where](#what-persists-where).
+- **The image is read-only.** Under Docker a session can change the container's system directories for as long as it lasts; here it cannot. The session's home directory and `/tmp` are writable and, as under Docker, discarded when it ends. They are kept under `/tmp` on the host meanwhile; `SANDBOX_SESSION_DIR` names another local directory.
+- **Codex is installed beside the image, not in it.** An Apptainer image cannot be rebuilt a layer at a time, so the launcher installs each Codex release into its own directory (a few seconds, at the launch after a release) and the session gets the current one read-only.
+- **Upgrading names the runtime.** `claude-sandbox --sandbox-upgrade` from an Apptainer session upgrades the Apptainer image; the plain install command upgrades Docker's and leaves the Apptainer image alone. The launcher tells you when its image was built by an older release, with the command to rebuild it.
+- **A GPU is passed through** the same way, found by a test container (Apptainer's `--nv`). On a site whose Apptainer gives *every* container the GPU, `--sandbox-no-gpu` cannot be honoured and is an error, not a quiet no-op.
+- **`--sandbox-apptainer` inside it** works as under Docker, with no AppArmor profile to load. Inside the session, `apptainer build` needs `--ignore-fakeroot-command`.
+- **If you customise the image**, change `~/claude-sandbox/claude.def` as well as the Dockerfile beside it. The two are kept in step where they are made, not on your machine; the Dockerfile's steps marked `# @docker-only` are the ones with no counterpart in the `.def`.
+- **32-bit programs do not run** in a session: under Apptainer's filter a 32-bit system call ends the program. Nothing in the image is 32-bit.
+
+### Where it has and has not been run
+
+Measured: Ubuntu 22.04 and 24.04, x86-64 and arm64, WSL2, Apptainer 1.4.5 and 1.6.1, an account with and without a subordinate ID range, a home directory on GPFS, and a GPU under WSL2. Not yet measured, and allowed all the same because the installer and `--sandbox-doctor` check the protections on the machine itself: an Enterprise Linux kernel, a cluster's setuid installation of Apptainer, home directories on NFS or Lustre, and a GPU on native Linux. A node that reaches the internet only through the site's own HTTP proxy will not work: the sandbox's proxy connects out directly.
+
+SingularityCE is a different program and is refused by name. Ubuntu 23.10 and later with Ubuntu's own `apptainer` package cannot start a container at all until an AppArmor profile for it is installed, which the Apptainer project's packages bring; the installer says so when it meets one.
+
 ## Sharing read-only data
 
 Some work needs more than the project: a dataset next to it, a reference
@@ -566,6 +645,8 @@ Once a day, at most, a launcher checks whether a newer sandbox has been publishe
 
 Claude Code itself doesn't need any of this — it self-updates inside the container, into a volume that survives rebuilds. (Before v1.3.2 those updates were silently lost at session exit. The first launch after upgrading moves Claude Code into the volume once, and says so.) Codex has no updater, so its launcher checks the npm registry and rebuilds when a new release ships (a no-op when you're current).
 
+Under the [Apptainer runtime](#running-under-apptainer-instead-of-docker), `--sandbox-upgrade` hands that runtime to the installer, so it is the Apptainer image that is rebuilt; re-running the install command yourself needs `--runtime apptainer` for that, because without it the installer means Docker.
+
 If you've edited an installed file yourself, an upgrade backs your version up to `<file>.bak.<timestamp>` before replacing it, and says so. A Codex `config.toml` you've changed is left alone entirely.
 
 ## Checking and removing
@@ -576,7 +657,7 @@ curl -fsSL .../install/claude.sh | bash -s -- --uninstall   # remove files and i
 curl -fsSL .../install/claude.sh | bash -s -- --uninstall --purge   # also delete the volumes
 ```
 
-`--uninstall` deliberately leaves the named volumes alone, so uninstalling doesn't log you out. `--purge` deletes them, every [login profile](#multiple-logins) included, and asks first. Other flags: `--force`, `--prefix DIR`, `--src-dir DIR`, `--no-build`, `--no-path-edit`, `--yes`, `--quiet`, `--help`, and `--with-apptainer` / `--without-apptainer` (see [Apptainer](#apptainer-inside-the-sandbox)). In PowerShell they're `-Check`, `-Uninstall`, `-Purge`, `-Force`, `-Prefix`, `-PrintPath`, `-WithApptainer`, and so on; because a piped script can't take arguments, use:
+`--uninstall` deliberately leaves the named volumes alone, so uninstalling doesn't log you out. `--purge` deletes them, every [login profile](#multiple-logins) included, and asks first. Both cover every runtime the sandbox was set up for here: the Apptainer image goes with Docker's, and with `--purge` so do its login directories. Other flags: `--force`, `--prefix DIR`, `--src-dir DIR`, `--no-build`, `--no-path-edit`, `--yes`, `--quiet`, `--help`, `--runtime docker|apptainer|all` (see [Running under Apptainer](#running-under-apptainer-instead-of-docker)), and `--with-apptainer` / `--without-apptainer` (see [Apptainer](#apptainer-inside-the-sandbox)). In PowerShell they're `-Check`, `-Uninstall`, `-Purge`, `-Force`, `-Prefix`, `-PrintPath`, `-WithApptainer`, and so on (`-Runtime` takes `docker` only: Apptainer needs Linux or WSL2); because a piped script can't take arguments, use:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.ps1))) -Check
@@ -592,6 +673,19 @@ curl -fsSL .../install/claude.sh | bash -s -- --uninstall --purge   # also delet
 ~/.local/bin/codex-sandbox                launcher
 ~/.local/share/agent-sandbox/*.manifest   what was installed, and its hashes
 ```
+
+With `--runtime apptainer`, in place of the Dockerfile and the image in Docker's own storage:
+
+```
+~/claude-sandbox/claude.def                         image definition
+~/codex-sandbox/codex.def                           image definition
+~/.local/share/agent-sandbox/apptainer/claude.sif   the image, and claude.sif.labels beside it
+~/.local/share/agent-sandbox/apptainer/codex.sif
+~/.local/share/agent-sandbox/apptainer/seccomp-*.json   the system-call filter a session runs under
+~/.local/share/agent-sandbox/apptainer/codex-bin/   Codex itself, one directory a release
+```
+
+The login directories listed under [What persists where](#what-persists-where) are beside them. The launchers are the same files under both runtimes.
 
 On native Windows the launchers land in `%USERPROFILE%\bin` as a `.ps1` plus a `.cmd` shim (so they work from `cmd.exe` and never trip PowerShell's execution policy), and the manifest lives under `%LOCALAPPDATA%\agent-sandbox`.
 
@@ -617,6 +711,19 @@ Nothing outside these paths is touched, except one guarded two-line block append
 | everything else (`~/.cargo`, `~/.npm-global`, …) | container layer | discarded at session exit |
 
 Plugins installed via `/plugin install` live in the config volume, so they persist and are shared across all of that user's projects.
+
+Under the Apptainer runtime the same things are kept, in directories instead of volumes. They are under `~/.local/share/agent-sandbox/apptainer/` (or `$XDG_DATA_HOME`), mode `0700`, and they are a separate set from Docker's: a login made under one runtime is not seen by the other.
+
+| Path in session | Backing | Lifetime |
+| --- | --- | --- |
+| `~/.claude` | `claude-config/` | auth, settings, plugins, session history — permanent |
+| `~/.claude`, under `--sandbox-profile NAME` | `claude-profile-NAME/` | that login's auth, settings and plugins — permanent |
+| `~/.claude/projects`, `file-history`, `plans`, `paste-cache`, under a profile | those directories of `claude-config/` | project memory and session history, shared by every Claude login — permanent |
+| `~/.local` | `claude-local/` | auto-updated Claude binary — permanent |
+| `~/.codex` | `codex-config/`, or `codex-profile-NAME/` | auth, `config.toml`, state DB — permanent |
+| `/opt/agent-sandbox/codex` | the current release in `codex-bin/`, read-only | replaced when Codex ships a release |
+| the rest of the home directory, and `/tmp` | a directory under `/tmp/agent-sandbox-<uid>/` on the host | discarded at session exit |
+| everything else | the image, read-only | changes only when the image is rebuilt |
 
 ### Why the project keeps its own path inside the container
 
@@ -685,7 +792,14 @@ If something looks wrong, `claude-sandbox --sandbox-doctor` (or `codex-sandbox -
 - **The Docker socket is a conscious opt-in, and it ends the sandbox.** By default no socket is mounted and no privileged flags are passed; the Docker CLI that ships in the image has no daemon to reach. `--sandbox-docker` changes that for one session, and with it an autonomous agent can start a sibling container that mounts any host path — that is a sandbox escape by design, not a bug in it. It escalates nothing you did not already hold (docker access without `sudo` is root-equivalent on a rootful daemon), but it delegates that to a session that can be prompt-injected. Use [rootless Docker](https://docs.docker.com/engine/security/rootless/) if you use the flag routinely, and see [Docker inside the sandbox](#docker-inside-the-sandbox). Mounting the socket `:ro` is not a mitigation — it restricts the mount, not the API.
 - **A GPU is passed through by default, and it is a smaller grant than it looks, but not none.** When docker can supply an NVIDIA GPU, the session gets it (see [GPUs](#gpus)). The NVIDIA toolkit adds the device nodes and bind-mounts the driver's libraries read-only; the hardening stays on, and the agent runs as your UID, so it gains a device and no way out of the container. What does change: the agent can reach the NVIDIA kernel driver, a large surface whose bugs are fixed in driver updates, so keep the driver current. It can also use GPU time and memory that other work on the machine wanted, which matters on a shared server. `SANDBOX_NO_GPU=1` turns it off for good.
 - **`--sandbox-apptainer` keeps the boundary but widens the kernel surface.** With it the agent can create user namespaces and become root *inside one*. That root maps to nothing outside the namespace, the capabilities stay dropped, and no host path or socket is added, so unlike `--sandbox-docker` the container remains the boundary. What changes is how much of the host's kernel a session can reach: namespace and mount code that an unprivileged container normally cannot call, which is where container escapes have historically been found and why Ubuntu restricts it. The seccomp filter stays on, as Docker's default plus those calls only. The flag also stops Docker hiding parts of `/proc` and `/sys`, because the kernel will not give a nested container its own `/proc` otherwise. The agent is not root and holds no capabilities, so this lets it read things Docker normally hides, such as `/proc/interrupts` and the names (not the contents) of your keyring entries in `/proc/keys`; the files that matter most there, like `/proc/kcore` and `/proc/sysrq-trigger`, are restricted to root by their own permissions. Opt-in per launch, and announced every time. On Ubuntu 23.10 and later the AppArmor profile it needs is one you load yourself, as root; it is unconfined apart from allowing user namespaces, and only containers started with the flag run under it.
-- **Non-root inside the container** (`agent` user) is required by Claude Code's bypass flag and is good hygiene for both agents regardless.
+- **Under the Apptainer runtime the boundary is as tight, built from different parts, and a few things differ.** There is no daemon and no root anywhere: the session runs as you, with no capabilities and no way to gain any, under Docker's own default system-call filter, in an image it cannot write. It sees your project, the paths you mount, and its own login directory; nothing of your home, your environment or the machine's other processes. What differs from a Docker session:
+  - *Egress goes through a proxy* ([above](#the-network-is-a-proxy)). It is still open to the internet, so everything this section says about exfiltration applies. It is stricter than Docker in one way, on purpose: the machine's own addresses are out of reach unless you pass `--sandbox-host-services`.
+  - *Logins are files in your home directory*, in directories only you can read, where Docker keeps volumes that only root can. The launcher refuses a project directory or a `--sandbox-ro`/`--sandbox-rw` path that would take those directories in, and puts a directory back to private if it finds one opened.
+  - *The filter is the same list, held up by two rules where Docker has one.* Apptainer cannot make one system call answer "not implemented" the way Docker does for `clone3`, so the profile gets the same answer another way and closes the one route round it. The visible effect: a debugger that asks for system-call filter events (`strace --seccomp-bpf`) fails; an ordinary `strace` or `gdb` works.
+  - *The hostname and `/sys` are the host's*, and the session can read the host paths of its image and its mounts. It cannot reach either.
+  - *On a site whose Apptainer gives every container the GPU*, `--sandbox-no-gpu` is refused, since it could not be honoured.
+  - *A state database on a network filesystem* (Codex keeps one, in SQLite) is only as reliable as that filesystem's locking. A home on GPFS was measured to work; NFS and Lustre were not measured.
+- **Non-root inside the container** (`agent` user) is required by Claude Code's bypass flag and is good hygiene for both agents regardless. Under Apptainer the session's user is you, under your own name.
 - **About `curl … | bash`.** It's the same delivery Claude Code itself uses, and it deserves the same scrutiny as any other. The scripts are plain, readable, and at a stable URL, so you can look first:
 
   ```bash
@@ -708,9 +822,9 @@ tools/test.sh                      # build + lint + unit + integration (+ e2e if
 
 A single-file script can't `source` a sibling, so `tools/build.sh` inlines the shared library and embeds the Dockerfiles and launchers via two comment directives, `# @include` and `# @embed`. CI checks that the committed `install/` matches a fresh build.
 
-The suite runs in tiers: shellcheck and PSScriptAnalyzer plus a portability guard that parses the generated installers with a real `bash:3.2` image; unit tests of the shared library; integration tests that drive the built installers and launchers against a scripted fake `docker` (covering upgrades, hand-edited files, dead daemons, wrong UIDs, failed builds, truncated downloads); and an end-to-end tier that builds real images and checks real UIDs, mounts and volumes. See `tests/`.
+The suite runs in tiers: shellcheck and PSScriptAnalyzer plus a portability guard that parses the generated installers with a real `bash:3.2` image; unit tests of the shared library; integration tests that drive the built installers and launchers against a scripted fake `docker` (covering upgrades, hand-edited files, dead daemons, wrong UIDs, failed builds, truncated downloads); and an end-to-end tier that builds real images and checks real UIDs, mounts and volumes. The Apptainer runtime has the same pair: a scripted fake `apptainer` in the integration tier, and a tier of its own (`tools/test.sh e2e-apptainer`) that builds real images and starts real sessions through the real proxy. See `tests/`.
 
-CI runs on every push to `main` and on pull requests: the freshness check above, lint plus unit and integration on Linux, the same suite on macOS under **bash 3.2** and BSD userland, real-Docker end-to-end, and a Windows job that exercises the PowerShell installers on a real Windows runner.
+CI runs on every push to `main` and on pull requests: the freshness check above, lint plus unit and integration on Linux, the same suite on macOS under **bash 3.2** and BSD userland, real-Docker end-to-end, real-Apptainer end-to-end, and a Windows job that exercises the PowerShell installers on a real Windows runner.
 
 `CLAUDE.md` has the constraints worth knowing before changing anything — chiefly that bash 3.2 cannot parse a here-document inside `$( )`, and that the tests must not assume a Linux host.
 

@@ -460,3 +460,174 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
     grep -qF 'claude auth status --text' "$REPO_ROOT/install/claude.sh"
     grep -qF 'codex login status' "$REPO_ROOT/install/codex.sh"
 }
+
+# --- the Apptainer runtime -----------------------------------------------------
+
+@test "the installer flag and the launcher flags of the second runtime are documented, and exist" {
+    local f="$REPO_ROOT/README.md"
+    assert_file_contains "$f" '--runtime apptainer'
+    assert_file_contains "$f" '--runtime all'
+    grep -qE -- '[[:space:]]--runtime[|)]' "$REPO_ROOT/install/claude.sh" || fail_with "the installer has no --runtime"
+    # A literal case arm each, in both launchers: a flag the README names
+    # and the launcher hands to the agent would be worse than no flag.
+    local agent flag
+    for agent in claude codex; do
+        for flag in '--sandbox-runtime)' '--sandbox-runtime=\*)' '--sandbox-host-services)'; do
+            grep -q -- "^[[:space:]]*$flag" "$REPO_ROOT/install/$agent.sh" \
+                || fail_with "install/$agent.sh has no case arm $flag"
+        done
+    done
+    assert_file_contains "$f" 'SANDBOX_RUNTIME=apptainer'
+    assert_file_contains "$f" 'SANDBOX_HOST_SERVICES=1'
+    assert_file_contains "$f" 'SANDBOX_SESSION_DIR'
+    assert_file_contains "$f" 'SANDBOX_APPTAINER_TMPDIR'
+    grep -q 'SANDBOX_SESSION_DIR' "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+    grep -q 'SANDBOX_APPTAINER_TMPDIR' "$REPO_ROOT/src/lib/common.sh"
+}
+
+@test "the README says which of the two Apptainer flags is which, and that neither runtime is ever picked for you" {
+    local f="$REPO_ROOT/README.md"
+    assert_file_contains "$f" '`--sandbox-runtime=apptainer` is what the *session itself* runs under'
+    assert_file_contains "$f" '`--sandbox-apptainer` lets the *agent* run Apptainer containers inside its session'
+    assert_file_contains "$f" 'Nothing ever picks Apptainer for you'
+    assert_file_contains "$f" 'never falls back to Docker'
+    # And the launcher's own help says the same two things.
+    assert_file_contains "$REPO_ROOT/src/assets/launcher-common.sh" 'It is not --sandbox-apptainer'
+    assert_file_contains "$REPO_ROOT/src/assets/launcher-common.sh" 'Nothing picks it for you'
+}
+
+@test "the README describes the proxy as the proxy behaves" {
+    local f="$REPO_ROOT/README.md" proxy="$REPO_ROOT/src/assets/egress-proxy.js"
+    # The address and the variable are the launcher's.
+    assert_file_contains "$f" 'http://127.0.0.1:3128'
+    assert_file_contains "$f" 'SANDBOX_NETWORK=proxy'
+    grep -q 'local p=http://127.0.0.1:3128' "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+    grep -q 'session_env_add SANDBOX_NETWORK proxy' "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+    # What it refuses is what the proxy's own rules are called.
+    assert_file_contains "$f" 'Plain `http://` URLs are refused'
+    grep -q "'Allow: CONNECT'\|Allow: CONNECT" "$proxy"
+    assert_file_contains "$f" 'loopback stays closed either way'
+    grep -q "own-address" "$proxy" && grep -q "loopback" "$proxy"
+    assert_file_contains "$f" 'copying one in from another machine is not supported in this release'
+}
+
+@test "the residual differences of the Apptainer runtime are in the README's security notes" {
+    local f="$REPO_ROOT/README.md" phrase
+    for phrase in 'Egress goes through a proxy' 'Logins are files in your home directory' \
+                  'held up by two rules where Docker has one' 'strace --seccomp-bpf' \
+                  'The hostname and `/sys` are the host' '`--sandbox-no-gpu` is refused' \
+                  '32-bit programs do not run' 'The image is read-only' 'Logins and memory are separate from Docker' \
+                  'SingularityCE is a different program and is refused by name'; do
+        assert_file_contains "$f" "$phrase"
+    done
+    # What is said to be untested is said so.
+    assert_file_contains "$f" 'Not yet measured'
+    assert_file_contains "$f" "a cluster's setuid installation of Apptainer"
+    assert_file_contains "$f" 'a GPU on native Linux'
+}
+
+@test "the persistence table names the directories the Apptainer runtime actually uses" {
+    local f="$REPO_ROOT/README.md" dir
+    for dir in 'claude-config/' 'claude-local/' 'codex-config/' 'claude-profile-NAME/' 'codex-profile-NAME/' 'codex-bin/'; do
+        assert_file_contains "$f" "\`$dir\`"
+    done
+    assert_file_contains "$f" '~/.local/share/agent-sandbox/apptainer/'
+    # The installer makes the first three from the same list as the volumes,
+    # and both sides spell the rest alike.
+    grep -q 'for name in $VOLUME_BASENAMES; do private_dir "$state/$name"; done' "$REPO_ROOT/src/lib/common.sh"
+    grep -q 'apptainer_state_dir() { printf '"'"'%s/apptainer'"'"' "$(manifest_dir)"; }' "$REPO_ROOT/src/lib/common.sh"
+    grep -q 'apptainer_state_dir() { printf '"'"'%s/apptainer'"'"' "$(state_dir)"; }' "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+    grep -q "printf '%s-profile-%s' \"\$AGENT\" \"\$SANDBOX_PROFILE\"" "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+    grep -q 'prefix="$AGENT-profile-"' "$REPO_ROOT/src/lib/common.sh"
+    grep -q "printf '%s/codex-bin'" "$REPO_ROOT/src/assets/codex-sandbox"
+    grep -q "printf '%s/codex-bin'" "$REPO_ROOT/src/codex.sh"
+    assert_file_contains "$f" '/tmp/agent-sandbox-<uid>/'
+    grep -q "printf '%s/agent-sandbox-%s' \"\${SANDBOX_SESSION_DIR:-/tmp}\"" "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+}
+
+@test "the same profile-name rule is written in both launchers and both installers, and for Apptainer's directories too" {
+    # A name the launcher would make and the installer's --purge would not
+    # recognise is a login left behind.
+    local rule="''|_*|*[!abcdefghijklmnopqrstuvwxyz0123456789_]*"
+    [ "$(grep -cF -- "$rule" "$REPO_ROOT/src/assets/launcher-common.sh")" -ge 1 ]
+    [ "$(grep -cF -- "$rule" "$REPO_ROOT/src/lib/common.sh")" -ge 2 ] || fail_with "the installer does not apply the rule to volumes and to directories"
+    # The launcher's directory names go through profile_valid itself.
+    grep -A8 '^apptainer_profile_names() {' "$REPO_ROOT/src/assets/launcher-apptainer.sh" | grep -q 'profile_valid "$name"'
+}
+
+@test "MANUAL.md's Apptainer session is started with the options the launcher uses" {
+    local f="$REPO_ROOT/MANUAL.md" launcher="$REPO_ROOT/src/assets/launcher-apptainer.sh"
+    assert_file_contains "$f" 'BASE=(--containall --no-eval --no-privs --no-mount bind-paths)'
+    grep -qx 'APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount bind-paths)' "$launcher"
+    assert_file_contains "$f" '--net --network=none'
+    grep -q -- '--net --network=none --security "seccomp:\$APT_SECCOMP"' "$launcher"
+    # The proxy's three options, which are fixed by what is in the image.
+    assert_file_contains "$f" 'node /opt/agent-sandbox/egress-proxy.js --socket /egress/e.sock --lifeline /egress-life'
+    grep -q 'opts=(--socket /egress/e.sock --lifeline /egress-life)' "$launcher"
+    grep -q 'node /opt/agent-sandbox/egress-proxy.js "\${opts\[@\]}"' "$launcher"
+    assert_file_contains "$f" '--host-services'
+    # The session's variables.
+    local v
+    for v in HTTPS_PROXY HTTP_PROXY https_proxy http_proxy NO_PROXY NODE_USE_ENV_PROXY; do
+        assert_file_contains "$f" "APPTAINERENV_$v="
+        grep -q "session_env_add $v " "$launcher" || fail_with "MANUAL.md sets $v and the launcher does not"
+    done
+    assert_file_contains "$f" 'exec 9<>"$S/life.fifo"'
+    assert_file_contains "$f" '--bind "$S/sock:/egress:ro"'
+}
+
+@test "MANUAL.md builds the image with the installer's command, from definition files that exist" {
+    local f="$REPO_ROOT/MANUAL.md" agent
+    for agent in claude codex; do
+        assert_file_contains "$f" "$RAW_BASE/install/$agent.def"
+        [ -f "$REPO_ROOT/install/$agent.def" ] || fail_with "MANUAL.md points at install/$agent.def, which is not there"
+        assert_file_contains "$f" "apptainer build --fakeroot --ignore-fakeroot-command $agent.sif $agent.def"
+        # The definition file says the same of itself.
+        assert_file_contains "$REPO_ROOT/install/$agent.def" "apptainer build --fakeroot --ignore-fakeroot-command $agent.sif $agent.def"
+    done
+    grep -q 'apptainer_clean build --fakeroot --ignore-fakeroot-command "$SIF_NEW" "$def"' "$REPO_ROOT/src/lib/common.sh"
+    assert_file_contains "$f" "$RAW_BASE/src/assets/seccomp-apptainer-amd64.json"
+    [ -f "$REPO_ROOT/src/assets/seccomp-apptainer-amd64.json" ]
+    # The markers the manual mentions are in the Dockerfile a user receives.
+    assert_file_contains "$f" '# @docker-only'
+    grep -q '^# @docker-only: ' "$REPO_ROOT/src/assets/claude.Dockerfile"
+}
+
+@test "WINDOWS.md says what each route does with the Apptainer runtime, as the PowerShell side does it" {
+    local f="$REPO_ROOT/WINDOWS.md"
+    assert_file_contains "$f" '--runtime apptainer'
+    assert_file_contains "$f" '-Runtime docker'
+    assert_file_contains "$f" '-Runtime apptainer'
+    assert_file_contains "$f" 'SANDBOX_RUNTIME=apptainer'
+    grep -q '\[string\]\$Runtime' "$REPO_ROOT/install/claude.ps1"
+    grep -q '\[string\]\$Runtime' "$REPO_ROOT/install/codex.ps1"
+    grep -q "'--sandbox-runtime'" "$REPO_ROOT/install/claude.ps1"
+    grep -q "'--sandbox-host-services'" "$REPO_ROOT/install/claude.ps1"
+    # The message that sends someone here names this file.
+    grep -q 'see WINDOWS.md' "$REPO_ROOT/src/ps/lib.ps1"
+    assert_file_contains "$REPO_ROOT/README.md" '`-Runtime` takes `docker` only'
+}
+
+@test "CLAUDE.md says where the Apptainer path lives and how its tests are kept honest" {
+    local f="$REPO_ROOT/CLAUDE.md" t
+    assert_file_contains "$f" 'src/assets/launcher-apptainer.sh'
+    [ -f "$REPO_ROOT/src/assets/launcher-apptainer.sh" ]
+    grep -q '^# @include assets/launcher-apptainer.sh$' "$REPO_ROOT/src/assets/launcher-common.sh"
+    for t in docker-differences.bats same_except SANDBOX_FAKE_KEEP_ENV SANDBOX_SESSION_DIR \
+             SANDBOX_FAKE_WSL_GPU SANDBOX_FAKE_DEV_FUSE real-apptainer.bats; do
+        assert_file_contains "$f" "$t"
+    done
+    [ -f "$REPO_ROOT/tests/integration/docker-differences.bats" ]
+    [ -f "$REPO_ROOT/tests/e2e-apptainer/real-apptainer.bats" ]
+    grep -q '^same_except() {' "$REPO_ROOT/tests/integration/parity-helper.bash"
+    for t in SANDBOX_FAKE_KEEP_ENV SANDBOX_FAKE_WSL_GPU SANDBOX_FAKE_DEV_FUSE; do
+        grep -q "$t" "$REPO_ROOT/src/assets/launcher-apptainer.sh" || fail_with "CLAUDE.md names the seam $t, which the launcher does not have"
+        grep -q "$t" "$REPO_ROOT/tests/helper.bash" || fail_with "common_setup does not pin $t"
+    done
+    # The two findings a real session made, and the mechanisms that answer them.
+    assert_file_contains "$f" 'setsid'
+    grep -q 'pre=(setsid)' "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+    grep -q "process.on('SIGINT'" "$REPO_ROOT/src/assets/egress-relay.js"
+    assert_file_contains "$f" 'export -n'
+    grep -q 'export -n "\${v?}"' "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+}

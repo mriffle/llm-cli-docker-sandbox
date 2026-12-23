@@ -7,8 +7,14 @@ user-facing guide; this file is for anyone changing the code.
 A second runtime, Apptainer, is being added on the branch `apptainer-runtime`
 for machines where Docker is not allowed. `APPTAINER-PLAN.md` is its design
 and its record: read the status block at its top before touching anything
-with "apptainer" in its name. As of M1 the installer can set it up
-(`--runtime apptainer`) and the launcher cannot yet start a session with it.
+with "apptainer" in its name. As of M2 the installer sets it up
+(`--runtime apptainer`) and the launcher starts sessions under it
+(`--sandbox-runtime=apptainer`). It is not released: `main` has none of it.
+
+Neither ever picks Apptainer by itself, and neither falls back from one
+runtime to the other. No runtime named means Docker, on every machine, and
+where Docker cannot be used that is an error which says Apptainer is there,
+when it is.
 
 ## The one rule
 
@@ -34,7 +40,11 @@ shared library and embeds assets with two comment directives:
 
 An embedded asset cannot itself `@embed` (the heredoc delimiters would nest),
 but `@include` works anywhere, including between the lines of a heredoc. That
-is how the launchers carry `src/assets/seccomp-nested.json`. That file is
+is how the launchers carry `src/assets/seccomp-nested.json`, and how
+`launcher-common.sh` takes in `src/assets/launcher-apptainer.sh`, which is
+the whole of what a launch does under the Apptainer runtime. Docker's
+functions are not edited to serve two runtimes: `ensure_runtime` and
+`start_session` choose, and each launcher supplies its own Apptainer hooks. That file is
 generated too: `tools/gen-seccomp.sh` derives it from Docker's default profile
 at a pinned moby tag. Re-run it when bumping the tag; never edit the JSON.
 
@@ -93,7 +103,7 @@ Five tiers, `tools/test.sh [build|lint|unit|intg|e2e|e2e-apptainer]`:
 | `unit` | `src/lib/common.sh` sourced directly; the translator; the proxy's table |
 | `intg` | the built installers and launchers against a scripted fake `docker` and `apptainer` |
 | `e2e` | real Docker — real images, real UIDs, real volumes |
-| `e2e-apptainer` | real Apptainer — real builds, real containers, the proxy on the real network |
+| `e2e-apptainer` | real Apptainer — real builds, sessions started by the launchers themselves, the proxy on the real network |
 
 Two files exist to hold a Docker user's experience still while the code
 around it changes, and both run v1.8.1 itself, from the released installers
@@ -105,6 +115,12 @@ kept in `tests/fixtures/v1.8.1` (never edit those):
   environment, the tmux commands, the output and the exit status. A change
   that is meant gets a test of its own saying what changed, and its scenario
   leaves that file; do not loosen the comparison to let one through.
+  `docker-differences.bats` beside it is where those went for the second
+  runtime (`--sandbox-help`, doctor's one line, a tmux pane's three more
+  settings). It runs both launchers too, takes the one named difference out
+  of this tree's record, insists that it was there, and compares the rest
+  whole (`same_except`). A new intended difference goes there, with a
+  filter that removes exactly it.
 - `tests/e2e/upgrade.bats` installs v1.8.1, uses it, installs this tree over
   it, and starts sessions on the same volumes. It runs the launchers' own
   sessions, with `script(1)` standing in for the terminal `docker run -it`
@@ -118,6 +134,24 @@ Apptainer and gain the pointer to it, and on a machine with a real Apptainer
 the fake is also what hides it. It follows that the product must never take
 `command -v apptainer` for "Apptainer is here": the test is that
 `apptainer --version` answers (`apptainer_version`).
+
+The launcher starts `apptainer` with almost none of its own environment (six
+names survive), and the fake is steered through its environment, so
+`common_setup` sets `SANDBOX_FAKE_KEEP_ENV='FAKE_*'`, a seam that lets those
+names through. It also pins what the launcher would otherwise read off the
+machine running the suite: `SANDBOX_SESSION_DIR` (or sessions would be kept
+in the real `/tmp`), `SANDBOX_FAKE_WSL_GPU`, `SANDBOX_FAKE_DEV_FUSE`, and it
+unsets `XDG_RUNTIME_DIR`. The fake records every invocation one after
+another, so a test that launches twice must look at the last launch alone:
+`launch` in `tests/integration/apptainer-launcher.bats` empties the records
+first and splits them by invocation, and `session_n` and `proxy_n` find the
+two that matter.
+
+To look around inside a session the launcher started, for real
+(`tests/e2e-apptainer/real-apptainer.bats`), the test leaves a script at
+`claude-local/bin/claude`: a session's `PATH` begins with `~/.local/bin`,
+which is that directory, so the launcher's own session runs the script with
+everything else as it is for Claude Code.
 
 The egress proxy's tests (`tests/unit/proxy.bats`) need `node`, which the
 product never asks of a host. Without it they skip; CI sets
@@ -447,6 +481,43 @@ runs under `pwsh` on the Linux runner.
   and off the network is a container asked from inside. `/proc/sys` and
   `/etc/apparmor.d` are read only after one of those has failed, to say why,
   and when they say nothing Apptainer's own error is shown.
+- **Scrub an environment by un-exporting, never by unsetting.** The launcher
+  cuts its environment down in the same shell that then uses its own
+  variables. `unset` on every exported name took away any launcher variable
+  the caller happened to have exported under the same name (`IMAGE`, `AGENT`,
+  anything). `export -n` leaves the shell variable and stops it travelling.
+  And never `env -i NAME=value`: that puts every value, the git token among
+  them, on a command line.
+- **Ctrl-C goes to every process in the terminal's foreground, not to the
+  agent alone.** bash starts a background command in the launcher's own
+  process group, so the proxy died of an interrupt meant for the session,
+  and the session carried on without a network. The proxy is started under
+  `setsid`. The relay inside the session died of the same interrupt, and
+  node resets every signal to its default at startup, so starting it with
+  the signal ignored does nothing: `egress-relay.js` handles SIGINT and
+  SIGQUIT itself. Found by a real session, not by the fake.
+- **bash runs a trap only after the foreground command ends.** A
+  `trap ... TERM` on the launcher would wait for the session to finish
+  before doing anything. So TERM and HUP have no trap: the launcher dies at
+  once, its EXIT trap runs, and that ends the session by the process ID the
+  session's subshell left in its directory. INT and QUIT are trapped to
+  nothing, because those are the session's.
+- **A lock inside the directory it guards cannot be made with the
+  directory.** A sweep that found a new session directory before its lock
+  existed would take the lock and delete a session that was starting. The
+  lock is a file beside the directory (`s.XXXXXXXX` and `s.XXXXXXXX.d`), the
+  sweep goes by lock files alone, and a launcher checks its lock file is
+  still there after locking it.
+- **Apptainer's options split their values.** `--bind` at commas and colons,
+  `--env` at commas, `--home` at a colon, `--security` at commas. Binds go as
+  `--mount type=bind,"source=...","destination=..."`, which is read as a
+  line of CSV (a quote in a path is doubled); variables as
+  `APPTAINERENV_NAME`; the filter is copied into the session directory,
+  whose path the launcher controls and refuses if it has a comma or a colon.
+- **Two empty strings are equal.** `[ "$latest" != "$current" ] || return`
+  skipped the Codex install when the registry could not be reached and
+  nothing was installed yet: both were empty. Test for "nothing installed"
+  before comparing versions.
 - **In pwsh, `"$_"` of a native stderr line is not its text.** An empty stderr
   line comes through `2>&1` as an ErrorRecord that stringifies to
   `System.Management.Automation.RemoteException`. Docker prints one just before

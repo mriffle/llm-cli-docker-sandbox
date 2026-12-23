@@ -498,6 +498,28 @@ these departs from what a section said, that section now says "As built":
   That is D6's requirement, not a side effect.
 - **The installer reports and removes `codex-bin/`** (`--check`, and
   `--uninstall` with or without `--purge`: it is a program, not a login).
+- **`MANUAL.md` points at the generated definition files and does not
+  reprint them** (§9 had "a MANUAL `.def` mirror check"). A definition file
+  carries the proxy and the relay whole, some six hundred lines of
+  JavaScript; a second copy in a manual is a copy to keep current and
+  nobody's to read. The manual gives their address under `RAW_BASE`, the
+  build command, and a session started by hand in thirty lines.
+  `tests/unit/docs.bats` holds that script's options to the launcher's, and
+  `tests/e2e-apptainer/real-apptainer.bats` takes it out of the manual and
+  runs it.
+- **`MANUAL.md`'s Dockerfiles stay without the `# @docker-only` markers**
+  (the question M0 left for this pass). They are the hand-build path for
+  Docker, where the markers mean nothing; the manual's Apptainer section
+  says what they are and that the installed Dockerfile carries them.
+- **The PowerShell installer answers `-Runtime apptainer` and `-Runtime all`
+  with exit 10**, as the bash installer answers Apptainer on macOS, and an
+  unknown value with 64. **The PowerShell launcher's `--sandbox-help` names
+  `--sandbox-runtime`** and says why only `docker` is accepted there, so a
+  Windows user who names no runtime does see that one change (§5.5 said
+  "no change").
+- **`SANDBOX_E2E_HOME`** puts the real-Apptainer session tests' images and
+  logins under a directory of the tester's choosing, so that the tier can be
+  run on the filesystem an install would really be on (§8.3).
 
 ## 3. What was measured (evidence)
 

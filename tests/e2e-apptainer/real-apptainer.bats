@@ -52,7 +52,16 @@ e2e_env() {
 
 setup_file() {
     need_apptainer
-    export E2E_HOME="$BATS_FILE_TMPDIR/home"
+    # SANDBOX_E2E_HOME puts everything the installer and the launcher keep
+    # (the images, the logins, Codex) under a directory of your choosing, for
+    # running this on the filesystem a real install would be on: a cluster's
+    # home directory, say. It is emptied of what this file made at the end.
+    if [ -n "${SANDBOX_E2E_HOME:-}" ]; then
+        E2E_HOME=$(mktemp -d "$SANDBOX_E2E_HOME/sbx-e2e-home.XXXXXX")
+    else
+        E2E_HOME="$BATS_FILE_TMPDIR/home"
+    fi
+    export E2E_HOME
     mkdir -p "$E2E_HOME"
     # Short, and directly under /tmp: a build unpacks an image here, and a
     # session keeps its home here.
@@ -74,6 +83,10 @@ setup_file() {
 }
 
 teardown_file() {
+    if [ -n "${SANDBOX_E2E_HOME:-}" ] && [ -n "${E2E_HOME:-}" ]; then
+        chmod -R u+rwX "$E2E_HOME" 2>/dev/null || true
+        rm -rf "$E2E_HOME"
+    fi
     [ -n "${E2E_TMP:-}" ] || return 0
     chmod -R u+rwX "$E2E_TMP" 2>/dev/null || true
     rm -rf "$E2E_TMP"
@@ -217,6 +230,21 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
     assert_output_contains '  proxy               ok — reached api.openai.com through it'
     assert_output_contains '  codex               '
     nothing_left
+}
+
+@test "session: the session MANUAL.md starts by hand runs, and leaves nothing running" {
+    [ "$(uname -m)" = x86_64 ] || skip "the manual's example names the amd64 filter"
+    unset SANDBOX_RUNTIME
+    awk '/^# One session of Claude Code under Apptainer, by hand\.$/ { on = 1; print "#!/bin/bash" } on && /^```$/ { exit } on' \
+        "$REPO_ROOT/MANUAL.md" > "$BATS_TEST_TMPDIR/byhand.sh"
+    grep -q 'apptainer run' "$BATS_TEST_TMPDIR/byhand.sh" || fail_with "the script was not found in MANUAL.md"
+    run bash "$BATS_TEST_TMPDIR/byhand.sh" --version
+    assert_success
+    assert_output_contains '(Claude Code)'
+    # Its proxy ends with it: nothing of this user's is still listening.
+    local i=0
+    while ps -u "$(id -u)" -o args= | grep -q '[e]gress-proxy.js --socket' && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+    ! ps -u "$(id -u)" -o args= | grep -q '[e]gress-proxy.js --socket' || fail_with "the by-hand session left its proxy running"
 }
 
 # ---------------------------------------------------------------------------

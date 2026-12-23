@@ -732,6 +732,103 @@ equivalent; its memory is tied to its session database.
 
 ---
 
+## Under Apptainer, by hand
+
+Where Docker is not allowed, the same sandbox runs under [Apptainer](https://apptainer.org/), unprivileged. The installers do all of this with `--runtime apptainer` (see [the README](README.md#running-under-apptainer-instead-of-docker)); this is what they do, for anyone who wants to read it first or build it themselves. It needs Linux and Apptainer 1.2 or later.
+
+### Image
+
+An Apptainer image is built from a definition file. The sandbox's are not written by hand: each is the Dockerfile above, translated step for step, with the steps that exist for Docker alone left out (the UID rename, the Docker CLI, the volume mount points) and what only Apptainer needs added (the proxy and relay described below, and a `%runscript`). In the Dockerfiles the installer writes, the Docker-only steps are the ones under a `# @docker-only` comment. The generated files are published beside the installers:
+
+```bash
+mkdir -p ~/.local/share/agent-sandbox/apptainer && cd ~/.local/share/agent-sandbox/apptainer
+chmod 700 .
+curl -fsSLO https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.def
+curl -fsSLO https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.def
+
+apptainer build --fakeroot --ignore-fakeroot-command claude.sif claude.def
+apptainer build --fakeroot --ignore-fakeroot-command codex.sif codex.def
+```
+
+Both flags matter. `--fakeroot` builds as you, in a user namespace, and works for an account with no subordinate ID range as well as for one with. `--ignore-fakeroot-command` keeps Apptainer from binding the *host's* `fakeroot` program into the build, which fails whenever the host's C library is newer than the image's. Build on a local disk: point `APPTAINER_TMPDIR` at a directory under `/tmp` if your home is a network filesystem. Check the result before trusting it (`apptainer exec --containall claude.sif claude --version`): a build has been seen to succeed with nothing in the image, which is why every step in the definition file tests its own exit status.
+
+Codex is not in `codex.sif`. An Apptainer image cannot be rebuilt one layer at a time, and Codex ships several times a week, so it is installed into a directory of the host and bound in read-only at `/opt/agent-sandbox/codex`, where the image's `PATH` expects it.
+
+### The system-call filter
+
+Apptainer applies no system-call filter unless it is given one, and without one a session can create user namespaces and mount inside them. The sandbox uses Docker's own default profile, reshaped into the form Apptainer reads, one file per architecture:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/src/assets/seccomp-apptainer-amd64.json -o seccomp-amd64.json   # or -arm64
+```
+
+Apptainer reads the file on the host, before the container exists, so it cannot be inside the image.
+
+### A session
+
+Apptainer's defaults are the opposite of a sandbox: left alone it gives a container your home directory, your environment and the host's network. Everything below is there to take one of those away.
+
+```bash
+#!/bin/bash
+# One session of Claude Code under Apptainer, by hand.
+STATE=~/.local/share/agent-sandbox/apptainer
+mkdir -p "$STATE/claude-config" "$STATE/claude-local" && chmod 700 "$STATE/claude-config" "$STATE/claude-local"
+S=$(mktemp -d /tmp/sandbox-session.XXXXXX)          # local disk, and private
+mkdir "$S/sock" "$S/work" "$S/home"
+mkfifo "$S/life.fifo"
+exec 9<>"$S/life.fifo"                              # held open for as long as this script lives
+
+# Nothing of the host's home, environment, processes or site binds; no shell
+# evaluation of a variable's value; no capability a site grants.
+BASE=(--containall --no-eval --no-privs --no-mount bind-paths)
+
+# The proxy: the session's only way out. It runs on the host's network, from
+# the same image, and ends when descriptor 9 closes, which is when this script
+# does. It must not inherit that descriptor (9>&-), or it holds its own
+# lifeline open for ever. setsid keeps Ctrl-C in the terminal away from it.
+setsid apptainer exec "${BASE[@]}" \
+    --bind /etc/resolv.conf:/etc/resolv.conf:ro --bind /etc/hosts:/etc/hosts:ro \
+    --bind "$S/sock:/egress" --bind "$S/life.fifo:/egress-life" \
+    "$STATE/claude.sif" \
+    node /opt/agent-sandbox/egress-proxy.js --socket /egress/e.sock --lifeline /egress-life \
+    > "$S/proxy.log" 2>&1 9>&- < /dev/null &
+until [ -e "$S/sock/ready" ]; do sleep 0.1; done
+
+# The session: no network of its own, the filter, a home and a /tmp of its
+# own on disk, the project at its own path, and the proxy's socket read-only.
+# The image's runscript starts a relay on 127.0.0.1:3128 to that socket.
+P=http://127.0.0.1:3128
+APPTAINERENV_HTTPS_PROXY=$P APPTAINERENV_HTTP_PROXY=$P \
+APPTAINERENV_https_proxy=$P APPTAINERENV_http_proxy=$P \
+APPTAINERENV_NO_PROXY=localhost,127.0.0.1,::1 APPTAINERENV_NODE_USE_ENV_PROXY=1 \
+apptainer run "${BASE[@]}" --net --network=none \
+    --security "seccomp:$STATE/seccomp-amd64.json" \
+    --workdir "$S/work" --home "$S/home:/home/agent" \
+    --bind "$STATE/claude-config:/home/agent/.claude" \
+    --bind "$STATE/claude-local:/home/agent/.local" \
+    --bind "$S/sock:/egress:ro" \
+    --bind "$PWD:$PWD" --pwd "$PWD" \
+    "$STATE/claude.sif" claude "$@" 9>&-
+rc=$?
+
+exec 9>&-                                           # the proxy sees its lifeline close, and exits
+chmod -R u+w "$S"; rm -rf "$S"
+exit $rc
+```
+
+What the installed launcher does beyond this, and why it is worth having:
+
+- It starts `apptainer` with **nothing of your shell's environment** but `PATH`, `HOME`, `TERM`, `USER`, `LANG` and `XDG_RUNTIME_DIR`. A module system on a cluster exports `APPTAINER_BIND`, `APPTAINERENV_*` and more, and `--containall` does not keep those out. The script above inherits whatever your shell has.
+- It passes binds as `--mount type=bind,"source=...","destination=..."`, because `--bind` splits a path at its commas and colons, and every variable as `APPTAINERENV_NAME`, never `--env`, which splits a value at its commas.
+- It closes **every** descriptor above 2 for the proxy and for the session, not only the one it opened itself: Apptainer hands whatever it inherits to the container.
+- It forwards the git identity and, with `--sandbox-git`, a credential, exported only in the process that becomes the session and never on a command line.
+- It refuses to start a session at all if the proxy does not come up, and it never retries without `--net --network=none` or without the filter.
+- It removes what a session that was killed left in `/tmp`, by a lock and not by a process ID.
+- It probes for a GPU (`--nv`) and, for `--sandbox-apptainer`, swaps in the second filter and binds `/dev/fuse`.
+- It installs Codex, and each new release of it, into `codex-bin/` beside the image.
+
+The proxy carries `CONNECT` and nothing else: https works, plain `http://` is refused, and so are the host's loopback and, unless it is started with `--host-services`, every address the host itself has. It is in the image (`/opt/agent-sandbox/egress-proxy.js`) and readable there.
+
 ## Per-project toolchains
 
 The images deliberately omit occasional-use toolchains (Java, Go, etc.). Projects self-provision into their own directories — no root needed, persists with the repo via the bind mount. Document the conventions in `CLAUDE.md` (Claude) / `AGENTS.md` (Codex) so autonomous sessions follow them instead of attempting `apt-get`:
@@ -768,6 +865,7 @@ The images deliberately omit occasional-use toolchains (Java, Go, etc.). Project
 - **Egress is unrestricted by default** in these launchers. For defense against exfiltration, adapt the default-deny firewall from Anthropic's [reference devcontainer](https://github.com/anthropics/claude-code/tree/main/.devcontainer) (`init-firewall.sh` + `NET_ADMIN`/`NET_RAW` caps) — and be prepared to maintain a domain allowlist for package registries your projects use.
 - **No Docker socket, no privileged flags.** The images contain no Docker client; if you ever add one, mounting the host Docker socket into an autonomous agent's container is a sandbox escape (root-equivalent on rootful daemons). Keep it out, or make it a conscious opt-in.
 - **Non-root inside the container** (`agent` user) is required by Claude Code's bypass flag and is good hygiene for both agents regardless.
+- **Under Apptainer, nothing is on by default.** Every option in [the session above](#a-session) removes something a plain `apptainer run` would have handed over. Leave one out and the result still runs, and is no longer a sandbox: without `--containall` the agent has your home directory, without `--net --network=none` it has the host's loopback, without `--security seccomp:` it can make itself root in a namespace. Use the installed launcher unless you have a reason not to.
 
 ## References
 
