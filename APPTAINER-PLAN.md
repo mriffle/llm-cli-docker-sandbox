@@ -2404,13 +2404,18 @@ to be the longest milestone by a wide margin.
       with an inner `pull`, `exec --containall` and `build`; the GPU of this
       machine under the session's own filter; the launcher stopped and
       killed; Ctrl-C; doctor.
-    - **CI, started by hand on the branch, twice.** All six jobs pass at
-      `aeb1933`: `generated-files-are-fresh`, `lint-and-test`, `macos` (bash
-      3.2 and BSD userland, 14½ of its 25 minutes), `e2e` (real Docker, the
-      upgrade from v1.8.1), `apptainer` and `windows-smoke`.
+    - **CI, started by hand on the branch.** All six jobs pass at
+      `aa38246`, the last commit that changed code (D36), as they did at
+      `aeb1933` before it: `generated-files-are-fresh`, `lint-and-test`,
+      `macos` (bash 3.2 and BSD userland), `e2e` (real Docker, the upgrade
+      from v1.8.1), `apptainer` and `windows-smoke`.
+      - **The macOS job took 14½ and then 19 of its 25 minutes.** It was 13
+        to 16 at the end of M1, and M2 added some ninety launcher tests to
+        it. It is the job to watch: the next addition of that size wants the
+        limit raised or the file split first.
       - The `apptainer` job is the launcher's first run anywhere but here:
         Ubuntu 24.04, kernel 7.0, Apptainer 1.6.1 from the PPA, AppArmor
-        restricting user namespaces. All 43 tests in 11 minutes, with one
+        restricting user namespaces. All 44 tests in 11 minutes, with one
         skip, the GPU's. Among them the doubled quote in a `--mount`, which
         had only been measured on 1.4.5, and Apptainer inside a session
         (`pull`, `exec --containall`, `build`) on an AppArmor host.
