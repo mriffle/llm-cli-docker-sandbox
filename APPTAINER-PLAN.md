@@ -127,12 +127,40 @@
 >   proxy did not see its lifeline close on macOS, and bash 3.2 needed 38 s
 >   for one substitution.
 >
-> **M2 is being built (2026-12-22, same branch).** The owner said to start
-> it, with a written brief. The launcher can start a session from an
-> Apptainer image. What is built and what it changed in this plan is marked
-> "As built" in §5.5 to §5.9, and the details settled alone are in §2.3
-> ("Settled while building M2"). What is left is listed at the end of §7's
-> M2 entry.
+> **M2 is built (2026-12-22, same branch).** The owner said to start it,
+> with a written brief. `claude-sandbox --sandbox-runtime=apptainer` and
+> `codex-sandbox --sandbox-runtime=apptainer` start sessions, with every
+> `--sandbox-*` flag but `--sandbox-docker`. **Nothing is merged or
+> released: that is the owner's, and has not been said.** In short:
+> - The launcher's Apptainer path is `src/assets/launcher-apptainer.sh`
+>   (§5.5, §5.6): runtime selection that never falls back in either
+>   direction, a directory and a lock per session, the proxy's lifetime, the
+>   scrubbed environment, binds, the GPU, nesting, logins and profiles,
+>   doctor (§5.9). Codex is installed beside the image, through the proxy
+>   (§5.8). PowerShell refuses the runtime, and its installer has `-Runtime`.
+>   The README, MANUAL, WINDOWS and CLAUDE.md describe all of it.
+> - **For a Docker user three things differ from v1.8.1, by intent**, and
+>   each is held by a test that names it (§5.10): `--sandbox-help`, one
+>   line of `--sandbox-doctor` on Linux, and three empty settings on a tmux
+>   pane's command line. Every other scenario of the parity file passes as
+>   it was, and so do the upgrade test and the rest of the real-Docker tier,
+>   unedited.
+> - **What building it changed in this plan** is marked "As built" in §5.5
+>   to §5.9, and the details settled alone are in §2.3 ("Settled while
+>   building M2"). Real sessions found three things the fake could not: an
+>   interrupt at the terminal killed the proxy and the relay, and a closing
+>   terminal cut the launcher's cleanup short. The relay's fix is in the
+>   image; how the image is started is unchanged (§5.7).
+> - **What was run** is at the end of §7's M2 entry, with what was not. In
+>   short: the whole suite here, against real Docker and a real Apptainer
+>   1.4.5, and CI started by hand, where all six jobs pass, the launcher's
+>   sessions on Apptainer 1.6.1 among them.
+> - **Not done, and said plainly:** a logged-in session. It needs an
+>   account. §8.3 has what the owner runs on the cluster before release,
+>   the login included.
+> - **Open with the owner** (§7): where a session's files are kept on the
+>   host, and a read of the new wording. Neither is his decision until he
+>   answers.
 
 ---
 
@@ -2365,6 +2393,20 @@ to be the longest milestone by a wide margin.
       with an inner `pull`, `exec --containall` and `build`; the GPU of this
       machine under the session's own filter; the launcher stopped and
       killed; Ctrl-C; doctor.
+    - **CI, started by hand on the branch, twice.** All six jobs pass at
+      `aeb1933`: `generated-files-are-fresh`, `lint-and-test`, `macos` (bash
+      3.2 and BSD userland, 14½ of its 25 minutes), `e2e` (real Docker, the
+      upgrade from v1.8.1), `apptainer` and `windows-smoke`.
+      - The `apptainer` job is the launcher's first run anywhere but here:
+        Ubuntu 24.04, kernel 7.0, Apptainer 1.6.1 from the PPA, AppArmor
+        restricting user namespaces. All 43 tests in 11 minutes, with one
+        skip, the GPU's. Among them the doubled quote in a `--mount`, which
+        had only been measured on 1.4.5, and Apptainer inside a session
+        (`pull`, `exec --containall`, `build`) on an AppArmor host.
+      - **The first run failed on macOS, in two of the new launcher tests,
+        and both were right to**: a mount was compared with an unresolved
+        path (§10), and a list was sorted by the locale. Every other job
+        passed in that run too.
     - **By hand, not in a test:** Claude Code's interactive first-run screen
       under the launcher with a terminal (`script`), which rendered; closing
       that terminal on it; `--sandbox-tmux-detached` with a real tmux on a
@@ -2965,6 +3007,10 @@ codex-sandbox --sandbox-runtime=apptainer login --device-auth
   a sweep sees the directory and no lock.
 - A lock on a filesystem that nodes share is not certain to be seen from
   another node. Never sweep what another machine made.
+- "Compare paths physically, on both sides" again: the directory a
+  session's files are kept in was resolved only if it existed, and before
+  the first session it does not. Resolve its parent. Linux did not notice;
+  macOS, where every temporary directory is reached through a link, did.
 - `pkill -f` with a pattern that is also in the command line of the shell
   running it kills that shell. In a test, kill by process ID.
 - An exit status of 0 from a version unpacked out of a `.deb` proves less
@@ -2994,6 +3040,14 @@ codex-sandbox --sandbox-runtime=apptainer login --device-auth
   macOS.
 - The docs describe the runtime choice, the proxy-only egress and the residual
   differences.
+
+**Where this stands after M2 (2026-12-22).** Every line above holds but two.
+The finished launcher has not been run on anything but WSL2 and GitHub's
+Ubuntu 24.04 runner: the cluster run is the owner's (§8.3). And nothing is
+released. The second line's "tests that existed at v1.8.1 pass unmodified"
+is true of every test file but `docker-parity.bats`, which did not exist at
+v1.8.1 and from which M2 moved the scenarios of §5.10's three intended
+differences.
 
 ---
 
