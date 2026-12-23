@@ -59,7 +59,7 @@ cluster_check_profile() {
         # has a condition on the request, compared as the 32 bits the kernel
         # reads. A plain "not equal" would be passed by 0x100005412.
         [ "$(rules_for "$f" ioctl)" -eq 35 ] || fail_with "$f does not have 35 ioctl rules"
-        [ "$(grep -A3 '^    "ioctl"$' "$f" | grep -c '"args": \[{"index": 1, "value": [0-9]*, "valueTwo": [0-9]*, "op": "SCMP_CMP_MASKED_EQ"}\]')" -eq 35 ] \
+        [ "$(grep -A3 '^    "ioctl"$' "$f" | grep -c '"args": \[{"index": 1, "value": [0-9]*, "valueTwo": [0-9]*, "op": "SCMP_CMP_MASKED_EQ"}]')" -eq 35 ] \
             || fail_with "$f: an ioctl rule is not a masked comparison of the request"
         [ "$(grep -A3 '^    "ioctl"$' "$f" | grep -c '"action": "SCMP_ACT_ALLOW"')" -eq 35 ]
         # TIOCSTI is 0x5412 and TIOCLINUX 0x541c. They differ in bits 1 to 3

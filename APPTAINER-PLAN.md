@@ -2932,7 +2932,27 @@ shipped definition files are the Dockerfiles apart from the marked steps.
 and not run; the wording of the new messages; macOS's awk; a setuid
 Apptainer, an Enterprise Linux kernel, NFS.
 
-**What was run after the fixes:** see the end of this section.
+**What was run after the fixes** (2026-12-23, WSL2, Docker Desktop,
+Apptainer 1.4.5):
+- `tools/test.sh` whole: build, lint, 158 unit tests, 606 integration
+  tests, 76 against real Docker (the upgrade from v1.8.1 among them, no
+  file of that tier edited) and 46 against real Apptainer. All pass. The
+  Darwin sweep of the unit and integration tiers passes too.
+- Each new test was run against the code as it was and failed there, the
+  two real-Apptainer ones excepted: for those the fault was shown by hand
+  first, through the launcher (the home directory read and written from a
+  profile's session; the two requests reaching the kernel under the old
+  filter).
+- By hand, in sessions the launcher started: under the new filters, on a
+  real terminal, `stty` and the window size as before, and `TIOCSTI`
+  refused there with EPERM. `tools/apptainer-cluster-check.sh` whole, with
+  its four new checks: 70 ok, none failing.
+- CI on the branch: see §7's list of runs.
+- **Not run by anyone:** the injection itself on a kernel that allows it;
+  the new filters on any Apptainer but 1.4.5 here and CI's 1.6.1; any of
+  this on the owner's cluster, whose kernel (5.15) is one the terminal
+  finding applied to.
+
 
 ## 9. Testing
 
