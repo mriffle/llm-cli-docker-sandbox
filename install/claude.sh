@@ -6555,6 +6555,7 @@ tmux_launch() {
     # handed on, since by default it is $TMPDIR, and the pane's TMPDIR is the
     # tmux server's: under a scheduler, perhaps the directory of a job that
     # ended yesterday.
+    # shellcheck disable=SC2034  # read by tmux_env_prefix, by name
     [ "$RUNTIME" != apptainer ] || SANDBOX_SESSION_DIR=$(session_parent)
     self=$(launcher_self)
     # %q keeps arguments with spaces intact through tmux's shell — including
