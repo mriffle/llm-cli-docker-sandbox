@@ -158,6 +158,47 @@ It keeps its own logins and memory, separate from Docker'"'"'s.' ] || fail_with 
     [ "$(manifest_value runtimes)" = docker ]
 }
 
+@test "no flag: RUNTIME in the environment, some other tool's, chooses nothing either" {
+    # The installer keeps the runtime in a variable of this name, and once
+    # took whatever the caller had exported under it for a --runtime flag.
+    FAKE_APPTAINER=1 RUNTIME=apptainer run_install claude
+    assert_success
+    assert_docker_ran 'build'
+    assert_apptainer_untouched
+    [ "$(manifest_value runtimes)" = docker ]
+
+    # A value that is no runtime of ours stopped a Docker user's upgrade
+    # with "unknown runtime", exit 64.
+    : > "$FAKE_DOCKER_LOG"
+    RUNTIME=podman run_install claude
+    assert_success
+    refute_output_contains 'unknown runtime'
+    [ "$(manifest_value runtimes)" = docker ]
+
+    # And any value at all made --uninstall refuse, as if --runtime had
+    # been given with it.
+    RUNTIME=podman run_install claude --uninstall
+    assert_success
+    refute_output_contains 'takes no --runtime'
+    assert_file_missing "$(LAUNCHER)"
+}
+
+@test "--runtime apptainer: a build directory named in the environment is not the installer's to use or to wipe" {
+    # Its own note of where it is building, and of the image half made. From
+    # the environment, the first was built in and then removed whole, and
+    # the second removed.
+    local theirs="$TESTDIR/somebody-elses"
+    mkdir -p "$theirs"
+    : > "$theirs/keep" ; : > "$theirs/image"
+    FAKE_APPTAINER=1 SANDBOX_BUILD_DIR="$theirs" SIF_NEW="$theirs/image" run_install claude --runtime apptainer
+    assert_success
+    assert_file_exists "$(SIF)"
+    assert_file_exists "$theirs/keep"
+    assert_file_exists "$theirs/image"
+    [ -z "$(ls "$theirs" | grep -v -e '^keep$' -e '^image$')" ] \
+        || fail_with "the installer wrote into $theirs: $(ls "$theirs")"
+}
+
 @test "no flag: an Apptainer too old to use is named as that, with no commands offered" {
     FAKE_APPTAINER=1 FAKE_APPTAINER_VERSION=1.1.9 PATH="$(path_without docker)" run bash "$(installer claude)"
     assert_status 10

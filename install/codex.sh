@@ -693,6 +693,16 @@ USAGE
 }
 
 MODE=install
+# Set here, and by a flag or by this script afterwards: never taken from the
+# caller's environment. `RUNTIME` is a name other tools export, and one left
+# over from them would choose a runtime nobody named, which is the one thing
+# the installer never does. The other three are this script's own notes on a
+# build in progress: the directory it wipes when it ends, and the file it
+# removes.
+RUNTIME=''
+SANDBOX_BUILD_DIR=''
+SIF_NEW=''
+APPTAINER_FOUND=''
 parse_args() {
     while [ $# -gt 0 ]; do
         case "$1" in
