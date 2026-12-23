@@ -167,6 +167,20 @@
 >   kept on the host, which he answered (D36: `$TMPDIR` when set, else
 >   `/tmp`); and a read of the new wording, which is still the implementer's
 >   draft until he has read it.
+>
+> **Audited (2026-12-23).** The owner had the whole branch reviewed by a
+> second model before any release, and §8.5 is the record. It found two
+> ways out of an Apptainer session, and both were real: a default session
+> could have a later profile's session given the user's home directory, and
+> a session could type into the user's terminal. It also found the
+> installer taking its runtime from the environment (D15, D16) and writing
+> through a link a session controls. **Those four are fixed, on his word,
+> each with a test** (§8.5, and "Settled after the audit" in §2.3). They
+> changed two things a user of the branch would see: what Claude logins
+> share is kept in `claude-shared/`, and the Apptainer filters have 35 more
+> rules. **What the audit found and nobody has ruled on is listed in §8.5
+> too**: two gaps in the proxy's own-address rule and its handling of cloud
+> metadata addresses, and several in the translator. Nothing is released.
 
 ---
 
@@ -254,6 +268,8 @@ decision owed: GPU passthrough (§5.6) and login profiles (§5.3).
 | D35 | **`--uninstall` removes the sandbox under every runtime it was set up for**, whether or not that is Docker alone: the launcher, each runtime's source file and image, and with `--purge` Docker's volumes and Apptainer's login directories together, listed and confirmed once (§5.3). Decided 2026-12-22, after M1 was built that way. | Owner's choice ("Let's go with option 1"), over reading "no runtime named means Docker" (D15, D17) as reaching `--uninstall`, which would have left an Apptainer-only user's uninstall removing nothing, and over also letting `--runtime` narrow it to one runtime. What was put to him: installing or upgrading the wrong runtime is the surprise worth a strict rule, and an uninstall that quietly leaves an image and its logins behind is the worse surprise the other way. Narrowing can be added later without changing this. |
 
 | D36 | **A session's own files go under `$TMPDIR` when that is set, and under `/tmp` otherwise**, in both cases as `agent-sandbox-<uid>/`; `SANDBOX_SESSION_DIR` still names another place and wins (§5.6). Decided 2026-12-22, at the end of M2, which had been built with `/tmp` always, as §5.6 first said. | Owner's choice, over `/tmp` always. What was put to him: a scheduler gives each job a `TMPDIR` of its own and removes it with the job (§8.2), and a job killed at its time limit kills the launcher before it can clean up, on a node nobody may launch from again, so nothing would ever sweep what it left in `/tmp`. On a desktop `TMPDIR` is normally not set and nothing changes. |
+
+| D37 | **Only the Codex release in use and the one before it are kept** under Apptainer (§5.8). Decided 2026-12-23, after M2 was built that way and the audit (§8.5) asked whether it was acceptable where sessions run for days. | Owner's answer: "keeping only the current and previous codex releases is OK." What was put to him: a session that outlives two Codex releases loses the files it was started from, under its read-only bind. |
 
 ### 2.3 Settled by the implementer, not by the owner
 
@@ -491,7 +507,8 @@ these departs from what a section said, that section now says "As built":
   `codex-bin/`. There is no second record to disagree with it. The version
   in use and the one before it are kept; older ones are removed at the next
   install. A session started before two releases ago loses the directory it
-  was started from, which a running Codex was not seen to need.
+  was started from, which a running Codex was not seen to need. **The owner
+  has since said that keeping two is right (D37).**
 - **`SIF_OLDEST`, the oldest image the launcher will drive, is 1.8.1 on the
   branch**, not 1.9.0 as the first M1 note said: the branch's own images say
   1.8.1 until the release sets `VERSION`. Nothing older has an Apptainer
@@ -567,6 +584,51 @@ these departs from what a section said, that section now says "As built":
 - **`SANDBOX_E2E_HOME`** puts the real-Apptainer session tests' images and
   logins under a directory of the tester's choosing, so that the tier can be
   run on the filesystem an install would really be on (§8.3).
+
+Settled after the audit (2026-12-23), on the same footing. The owner said
+to fix the four findings named in §8.5; how each was fixed is the
+implementer's:
+
+- **What Claude logins share is in `claude-shared/`, and every Claude
+  session is given the four directories out of it**, the default login's
+  session too. §5.3 had them in the default login's directory and bound
+  into a profile's session only, which was the hole. Two smaller changes
+  were tried first against a real Apptainer and do not hold (§10).
+- **Nothing is moved from the old place.** No release has had the old
+  layout. An install made from this branch before 2026-12-23 keeps what it
+  recorded in `claude-config/projects` and the other three, where the new
+  launcher mounts over them: out of sight, not deleted. Moving them at
+  launch would be code kept for ever for the two machines that have run
+  the branch. The owner was told, with the command to move them by hand.
+- **A link or a file where a shared directory belongs is refused, not
+  repaired**, in the store and in the login. In the store only the user can
+  have put it there. In a login a session can have, and removing it would
+  be the launcher deleting something in a login on a guess.
+- **The store's name is written twice**, in the Claude launcher and in the
+  Claude installer (`STORE_BASENAMES`), and `tests/unit/docs.bats` holds
+  the two together: `--purge` deletes only what the installer's copy names.
+- **Both terminal requests are refused, `TIOCLINUX` as well as `TIOCSTI`**,
+  and under the nested filter too. The audit's case was `TIOCSTI`;
+  `TIOCLINUX` does the same on a virtual console, and nothing in the image
+  uses either. The answer is EPERM, the filter's default. Giving the
+  session a terminal of its own instead, as Docker does, would need a
+  program on the host to make one (D5) and would put a relay between the
+  user and an interface he has already seen work.
+- **The installer's four new variables are set empty at the top**
+  (`RUNTIME`, `SANDBOX_BUILD_DIR`, `SIF_NEW`, `APPTAINER_FOUND`). The
+  flags v1.8.1 already read from the environment (`FORCE`, `QUIET`,
+  `PURGE`, `NO_BUILD` and the rest) are left exactly so: that is v1.8.1's
+  behaviour, and D16 keeps it.
+- **Codex's `config.toml` is seeded by `link(2)`** from a copy made beside
+  the login. A `config.toml` that is a link to a file is still "already
+  present, left alone" without `--force`, as before: nothing is written.
+- **Doctor's "shared by logins" line names the store**, and
+  `--sandbox-delete-profile default` under Apptainer no longer says that
+  the default login's directory holds what logins share. It does not.
+- **`tools/apptainer-cluster-check.sh` carries the new filters and asks the
+  four terminal questions**, so that a run of it measures what a session
+  now gets. Its earlier runs (§8.1, §8.2) loaded the filters without the
+  `ioctl` rules.
 
 ## 3. What was measured (evidence)
 
@@ -2794,6 +2856,84 @@ the home on GPFS).
 Linux kernel, a setuid install on a cluster, NFS and Lustre, a GPU on
 native Linux, and a node with no direct route to the internet.
 
+### 8.5 The independent audit (2026-12-23)
+
+Before any release the owner had the branch reviewed by a second model,
+given the code and not the implementers' conclusions, with the repository
+read-only. It read the diff from `main`, ran the unit and integration
+tiers (758 tests, all passing) and experiments of its own against a real
+Docker and a real Apptainer 1.4.5, and handed the proxy and the
+translator to two sub-reviews. It ran neither real-container tier.
+
+**Its verdict: not to release as it stood.** For a Docker user it found
+nothing changed but one installer defect. In the Apptainer path it found
+two ways out of a session.
+
+**Fixed, on the owner's word ("fix those issues"), each with a test:**
+
+| Finding | What was wrong | How it was established | The fix |
+|---|---|---|---|
+| A profile's session given the user's home | The shared directories were inside the default login's directory, which a default session can write; Apptainer follows a link at a bind's source. A session replaced `plans` with a link, and the next `--sandbox-profile` session had what it pointed at, read-write. | By the audit with the launcher's flags; then through the launcher itself here: a file of the host's read, and one written into the home directory. | The store is `claude-shared/`, given to no session whole and bound into every one (§5.3, §2.3). `apptainer-launcher.bats` holds the rule (no bind's source inside a directory a session can write); `real-apptainer.bats` plants the link and shows it is not followed. |
+| A session can type into the user's terminal | A session runs on the user's own terminal, and the filter allowed `ioctl` whole, as Docker's does. `TIOCSTI` leaves input for the user's shell. | The shared terminal by the audit. The injection by nobody: this machine's kernel has it switched off. | The filters refuse `TIOCSTI` and `TIOCLINUX` (Appendix B, step 6). Measured in launcher-started sessions on 1.4.5, both filters. |
+| The installer takes `RUNTIME` from the environment | Never set before the arguments were read. `RUNTIME=apptainer` set up Apptainer unasked (D15); any other value stopped a Docker user's upgrade, exit 64 (D16). | By the audit, running `--check`; then by the new tests failing on the old code. `SANDBOX_BUILD_DIR` and `SIF_NEW` were found the same way here: a directory named in the environment was built in and then removed. | Set empty beside `MODE` (§2.3). |
+| Codex's config seeding writes through a link | `cp` into the login's directory, which a session can write. | By the audit from reading; then by the new test: the file at the far end of the link was overwritten. | A copy made beside the login, named by `link(2)` (§2.3). |
+
+**Two things the first fix taught**, both now in §10 and CLAUDE.md. The
+obvious repair for the first finding, refusing a link at launch, is a race
+with a session that is still running. The next one, binding each shared
+directory over itself in the default session so that it cannot be renamed
+there, held in a plain session and was defeated in a real
+`--sandbox-apptainer` session in a dozen lines: a mount namespace of its
+own, a new root, and the old tree unmounted whole.
+
+**Found, and not fixed: nobody has ruled on these.** The first two change
+what the proxy refuses, which a user sees, so they are the owner's:
+
+- **The own-address rule (D13) misses addresses on interfaces that are down
+  or have no carrier.** The proxy asks node for the host's interfaces, and
+  that list leaves those out, while the kernel still delivers to their
+  addresses. An idle `docker0` is the common case: a service listening on
+  every address is reached at 172.17.0.1 without
+  `--sandbox-host-services`. Confirmed by the audit by running. No worse
+  than Docker, which reaches such services anyway, and not what D13 says.
+  The proxy's table test passes because its made-up interface list has
+  `docker0` in it.
+- **Cloud metadata addresses other than 169.254.169.254 are allowed**:
+  `fd00:ec2::254`, `fd20:ce::254`, `100.100.100.200`, `168.63.129.16`. The
+  proxy connects from the host, so the hop-limit protection that stops a
+  bridged Docker container does not apply. The policy was confirmed by
+  running; whether it is reachable on a real cloud was not.
+- **The translator drops `USER` and `WORKDIR` without a word**, so a shared
+  step after either would run as root in `/` under Apptainer; and **a
+  variable set twice with a reference to itself** keeps only the last
+  value in `%environment`. Neither is triggered by the shipped Dockerfiles.
+- **Smaller, in the translator:** a `#` inside a continued `RUN`; a marker
+  that is indented or has no space is read as a plain comment and its step
+  translated; an `ARG` declared only inside a marked block is empty later;
+  `RUN false; echo x` passes under Docker and stops the Apptainer build.
+- **Smaller, in the proxy:** no deadline after the header, no cap on
+  connections, a log that grows for as long as the session runs; a
+  malformed request gets silence and then a close; the NAT64 form of one
+  of the host's own addresses passes the rule (from reading).
+- **A launch from inside a login's directory mounts it**: the launcher
+  refuses a path that contains the state directory, not one inside it.
+- **`--uninstall --purge` of one agent removes the download cache both
+  agents share**, so the other's next build fetches its base image again.
+
+**What it looked at and found sound:** the Docker path against v1.8.1 (no
+new work on a launch that succeeds, the same messages, the upgrade and the
+manifest, the parity comparison not loosened); the environment scrub and
+where a secret is exported; the session directory, its lock and its
+modes; the `--mount` quoting; the proxy's refusal of every spelling of
+loopback and its connecting only to the address it checked; and that the
+shipped definition files are the Dockerfiles apart from the marked steps.
+
+**What it did not cover:** the two real-container tiers; PowerShell, read
+and not run; the wording of the new messages; macOS's awk; a setuid
+Apptainer, an Enterprise Linux kernel, NFS.
+
+**What was run after the fixes:** see the end of this section.
+
 ## 9. Testing
 
 - **Fake `apptainer`** (`tests/fixtures/fakebin/apptainer`), modelled on the fake
@@ -3164,7 +3304,8 @@ native Linux, and a node with no direct route to the internet.
 nothing is released: that is the owner's to say. The finished launcher was
 run on his cluster on 2026-12-23 (§8.4), the last of these to be met. Still
 open with him, and not a line of this section: his read of the new wording
-(§7). The second line's "tests that existed at v1.8.1 pass unmodified"
+(§7), and since the audit of the same day, a ruling on what it found and
+nobody fixed (§8.5). The second line's "tests that existed at v1.8.1 pass unmodified"
 is true of every test file but `docker-parity.bats`, which did not exist at
 v1.8.1 and from which M2 moved the scenarios of §5.10's three intended
 differences.
