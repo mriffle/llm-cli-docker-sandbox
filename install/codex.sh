@@ -1293,7 +1293,7 @@ cat <<'__SANDBOX_ASSET_EOF__'
     "getresgid32", "getresuid", "getresuid32", "getrlimit", "get_robust_list", "getrusage",
     "getsid", "getsockname", "getsockopt", "get_thread_area", "gettid", "gettimeofday",
     "getuid", "getuid32", "getxattr", "getxattrat", "inotify_add_watch", "inotify_init",
-    "inotify_init1", "inotify_rm_watch", "io_cancel", "ioctl", "io_destroy", "io_getevents",
+    "inotify_init1", "inotify_rm_watch", "io_cancel", "io_destroy", "io_getevents",
     "io_pgetevents", "io_pgetevents_time64", "ioprio_get", "ioprio_set", "io_setup",
     "io_submit", "ipc", "kill", "landlock_add_rule", "landlock_create_ruleset",
     "landlock_restrict_self", "lchown", "lchown32", "lgetxattr", "link", "linkat", "listen",
@@ -1527,6 +1527,181 @@ cat <<'__SANDBOX_ASSET_EOF__'
    "action": "SCMP_ACT_ALLOW",
    "args": [{"index": 0, "value": 2114060288, "op": "SCMP_CMP_MASKED_EQ"}]},
   {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 1, "valueTwo": 1, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 16, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 32, "valueTwo": 32, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 64, "valueTwo": 64, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 128, "valueTwo": 128, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 256, "valueTwo": 256, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 512, "valueTwo": 512, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 1024, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 2048, "valueTwo": 2048, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 4096, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 8192, "valueTwo": 8192, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 16384, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 32768, "valueTwo": 32768, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 65536, "valueTwo": 65536, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 131072, "valueTwo": 131072, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 262144, "valueTwo": 262144, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 524288, "valueTwo": 524288, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 1048576, "valueTwo": 1048576, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 2097152, "valueTwo": 2097152, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 4194304, "valueTwo": 4194304, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 8388608, "valueTwo": 8388608, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 16777216, "valueTwo": 16777216, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 33554432, "valueTwo": 33554432, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 67108864, "valueTwo": 67108864, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 134217728, "valueTwo": 134217728, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 268435456, "valueTwo": 268435456, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 536870912, "valueTwo": 536870912, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 1073741824, "valueTwo": 1073741824, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 2147483648, "valueTwo": 2147483648, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 4, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 6, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 8, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 10, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 14, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
     "clone3"
    ],
    "action": "SCMP_ACT_TRACE"},
@@ -1608,7 +1783,7 @@ cat <<'__SANDBOX_ASSET_EOF__'
     "getresgid32", "getresuid", "getresuid32", "getrlimit", "get_robust_list", "getrusage",
     "getsid", "getsockname", "getsockopt", "get_thread_area", "gettid", "gettimeofday",
     "getuid", "getuid32", "getxattr", "getxattrat", "inotify_add_watch", "inotify_init",
-    "inotify_init1", "inotify_rm_watch", "io_cancel", "ioctl", "io_destroy", "io_getevents",
+    "inotify_init1", "inotify_rm_watch", "io_cancel", "io_destroy", "io_getevents",
     "io_pgetevents", "io_pgetevents_time64", "ioprio_get", "ioprio_set", "io_setup",
     "io_submit", "ipc", "kill", "landlock_add_rule", "landlock_create_ruleset",
     "landlock_restrict_self", "lchown", "lchown32", "lgetxattr", "link", "linkat", "listen",
@@ -1838,6 +2013,181 @@ cat <<'__SANDBOX_ASSET_EOF__'
    ],
    "action": "SCMP_ACT_ALLOW",
    "args": [{"index": 0, "value": 2114060288, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 1, "valueTwo": 1, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 16, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 32, "valueTwo": 32, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 64, "valueTwo": 64, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 128, "valueTwo": 128, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 256, "valueTwo": 256, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 512, "valueTwo": 512, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 1024, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 2048, "valueTwo": 2048, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 4096, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 8192, "valueTwo": 8192, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 16384, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 32768, "valueTwo": 32768, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 65536, "valueTwo": 65536, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 131072, "valueTwo": 131072, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 262144, "valueTwo": 262144, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 524288, "valueTwo": 524288, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 1048576, "valueTwo": 1048576, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 2097152, "valueTwo": 2097152, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 4194304, "valueTwo": 4194304, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 8388608, "valueTwo": 8388608, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 16777216, "valueTwo": 16777216, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 33554432, "valueTwo": 33554432, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 67108864, "valueTwo": 67108864, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 134217728, "valueTwo": 134217728, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 268435456, "valueTwo": 268435456, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 536870912, "valueTwo": 536870912, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 1073741824, "valueTwo": 1073741824, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 2147483648, "valueTwo": 2147483648, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 4, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 6, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 8, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 10, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 14, "op": "SCMP_CMP_MASKED_EQ"}]},
   {"names": [
     "clone3"
    ],
@@ -1921,7 +2271,7 @@ cat <<'__SANDBOX_ASSET_EOF__'
     "getresgid32", "getresuid", "getresuid32", "getrlimit", "get_robust_list", "getrusage",
     "getsid", "getsockname", "getsockopt", "get_thread_area", "gettid", "gettimeofday",
     "getuid", "getuid32", "getxattr", "getxattrat", "inotify_add_watch", "inotify_init",
-    "inotify_init1", "inotify_rm_watch", "io_cancel", "ioctl", "io_destroy", "io_getevents",
+    "inotify_init1", "inotify_rm_watch", "io_cancel", "io_destroy", "io_getevents",
     "io_pgetevents", "io_pgetevents_time64", "ioprio_get", "ioprio_set", "io_setup",
     "io_submit", "ipc", "kill", "landlock_add_rule", "landlock_create_ruleset",
     "landlock_restrict_self", "lchown", "lchown32", "lgetxattr", "link", "linkat", "listen",
@@ -2154,7 +2504,182 @@ cat <<'__SANDBOX_ASSET_EOF__'
     "mount_setattr", "move_mount", "open_tree", "pivot_root", "setdomainname", "sethostname",
     "setns", "umount", "umount2", "unshare"
    ],
-   "action": "SCMP_ACT_ALLOW"}
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 1, "valueTwo": 1, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 16, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 32, "valueTwo": 32, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 64, "valueTwo": 64, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 128, "valueTwo": 128, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 256, "valueTwo": 256, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 512, "valueTwo": 512, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 1024, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 2048, "valueTwo": 2048, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 4096, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 8192, "valueTwo": 8192, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 16384, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 32768, "valueTwo": 32768, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 65536, "valueTwo": 65536, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 131072, "valueTwo": 131072, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 262144, "valueTwo": 262144, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 524288, "valueTwo": 524288, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 1048576, "valueTwo": 1048576, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 2097152, "valueTwo": 2097152, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 4194304, "valueTwo": 4194304, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 8388608, "valueTwo": 8388608, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 16777216, "valueTwo": 16777216, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 33554432, "valueTwo": 33554432, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 67108864, "valueTwo": 67108864, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 134217728, "valueTwo": 134217728, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 268435456, "valueTwo": 268435456, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 536870912, "valueTwo": 536870912, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 1073741824, "valueTwo": 1073741824, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 2147483648, "valueTwo": 2147483648, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 4, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 6, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 8, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 10, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 14, "op": "SCMP_CMP_MASKED_EQ"}]}
  ]
 }
 __SANDBOX_ASSET_EOF__
@@ -2188,7 +2713,7 @@ cat <<'__SANDBOX_ASSET_EOF__'
     "getresgid32", "getresuid", "getresuid32", "getrlimit", "get_robust_list", "getrusage",
     "getsid", "getsockname", "getsockopt", "get_thread_area", "gettid", "gettimeofday",
     "getuid", "getuid32", "getxattr", "getxattrat", "inotify_add_watch", "inotify_init",
-    "inotify_init1", "inotify_rm_watch", "io_cancel", "ioctl", "io_destroy", "io_getevents",
+    "inotify_init1", "inotify_rm_watch", "io_cancel", "io_destroy", "io_getevents",
     "io_pgetevents", "io_pgetevents_time64", "ioprio_get", "ioprio_set", "io_setup",
     "io_submit", "ipc", "kill", "landlock_add_rule", "landlock_create_ruleset",
     "landlock_restrict_self", "lchown", "lchown32", "lgetxattr", "link", "linkat", "listen",
@@ -2418,7 +2943,182 @@ cat <<'__SANDBOX_ASSET_EOF__'
     "mount_setattr", "move_mount", "open_tree", "pivot_root", "setdomainname", "sethostname",
     "setns", "umount", "umount2", "unshare"
    ],
-   "action": "SCMP_ACT_ALLOW"}
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 1, "valueTwo": 1, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 16, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 32, "valueTwo": 32, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 64, "valueTwo": 64, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 128, "valueTwo": 128, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 256, "valueTwo": 256, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 512, "valueTwo": 512, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 1024, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 2048, "valueTwo": 2048, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 4096, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 8192, "valueTwo": 8192, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 16384, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 32768, "valueTwo": 32768, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 65536, "valueTwo": 65536, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 131072, "valueTwo": 131072, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 262144, "valueTwo": 262144, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 524288, "valueTwo": 524288, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 1048576, "valueTwo": 1048576, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 2097152, "valueTwo": 2097152, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 4194304, "valueTwo": 4194304, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 8388608, "valueTwo": 8388608, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 16777216, "valueTwo": 16777216, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 33554432, "valueTwo": 33554432, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 67108864, "valueTwo": 67108864, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 134217728, "valueTwo": 134217728, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 268435456, "valueTwo": 268435456, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 536870912, "valueTwo": 536870912, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 1073741824, "valueTwo": 1073741824, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 2147483648, "valueTwo": 2147483648, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 4, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 6, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 8, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 10, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "ioctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 14, "valueTwo": 14, "op": "SCMP_CMP_MASKED_EQ"}]}
  ]
 }
 __SANDBOX_ASSET_EOF__

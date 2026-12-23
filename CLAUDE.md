@@ -543,6 +543,21 @@ runs under `pwsh` on the Linux runner.
   login's directory. The installer has the same duty: it seeds Codex's
   `config.toml` into a login's directory, and must not write through the
   name (`agent_apptainer_post_build`).
+- **An Apptainer session is on the user's own terminal.** Docker's `-it`
+  gives a container one of its own; `apptainer run` does not. With
+  `ioctl(TIOCSTI)` a session could type a command into that terminal and
+  exit, and the user's shell ran it, outside every protection. Docker's
+  default profile allows `ioctl` whole, so the Apptainer profiles are that
+  profile with two requests refused, `TIOCSTI` and `TIOCLINUX`, in all four
+  files. The rules look odd for a reason: the kernel reads the request as 32
+  bits and seccomp compares 64, so "not equal" is passed by `0x100005412`;
+  only a masked comparison is right, libseccomp has no masked "not equal",
+  and an unconditional rule for a call replaces its conditional ones. Hence
+  35 rules that each allow, generated and checked by `ioctl_rules` in
+  `tools/gen-seccomp.sh`. Do not "simplify" them to one. The fake
+  `apptainer` applies no filter: `tests/e2e-apptainer/real-apptainer.bats`
+  compiles a probe in a session, and asks on a pipe so that nothing is ever
+  injected (the filter's answer is EPERM, the kernel's own ENOTTY).
 - **Two empty strings are equal.** `[ "$latest" != "$current" ] || return`
   skipped the Codex install when the registry could not be reached and
   nothing was installed yet: both were empty. Test for "nothing installed"

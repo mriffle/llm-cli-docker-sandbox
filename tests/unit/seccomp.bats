@@ -6,8 +6,8 @@
 # a pinned moby tag) and nothing at install or launch time can regenerate
 # them, so what is committed is what every session is filtered by. These
 # tests hold the committed files to what APPTAINER-PLAN.md's Appendix B says
-# they are, and to the copies tools/apptainer-cluster-check.sh carries: those
-# are the ones that have been loaded on real machines.
+# they are, and to the copies tools/apptainer-cluster-check.sh carries, so
+# that what that script loads on a real machine is what a session gets.
 
 load '../helper'
 
@@ -28,7 +28,7 @@ cluster_check_profile() {
     ' "$REPO_ROOT/tools/apptainer-cluster-check.sh"
 }
 
-@test "seccomp: the session profiles are the ones the cluster check has loaded on real machines" {
+@test "seccomp: the profiles are the ones the cluster check carries, and loads on a real machine" {
     local arch want
     for arch in amd64 arm64; do
         want=$(cluster_check_profile "session-$arch")
@@ -42,9 +42,45 @@ cluster_check_profile() {
     done
 }
 
-@test "seccomp: 50 rules for amd64 and 49 for arm64" {
-    [ "$(rules "$ASSETS/seccomp-apptainer-amd64.json")" -eq 50 ]
-    [ "$(rules "$ASSETS/seccomp-apptainer-arm64.json")" -eq 49 ]
+@test "seccomp: 85 rules for amd64 and 84 for arm64" {
+    # Docker's own, resolved, are 41 and 40; ptrace's nine and clone3's one
+    # made 50 and 49; ioctl's 35 make these.
+    [ "$(rules "$ASSETS/seccomp-apptainer-amd64.json")" -eq 85 ]
+    [ "$(rules "$ASSETS/seccomp-apptainer-arm64.json")" -eq 84 ]
+}
+
+# A session under Apptainer is on the user's own terminal, and input it put
+# there would be run by their shell once it had ended. Docker's profile
+# allows ioctl whole, because a container has a terminal of its own.
+@test "seccomp: ioctl is allowed for every request but the two that put input into a terminal" {
+    local f bit mask want field
+    for f in "$ASSETS"/seccomp-apptainer-*.json; do
+        # Never outright: the name is alone in each of its rules, and each
+        # has a condition on the request, compared as the 32 bits the kernel
+        # reads. A plain "not equal" would be passed by 0x100005412.
+        [ "$(rules_for "$f" ioctl)" -eq 35 ] || fail_with "$f does not have 35 ioctl rules"
+        [ "$(grep -A3 '^    "ioctl"$' "$f" | grep -c '"args": \[{"index": 1, "value": [0-9]*, "valueTwo": [0-9]*, "op": "SCMP_CMP_MASKED_EQ"}\]')" -eq 35 ] \
+            || fail_with "$f: an ioctl rule is not a masked comparison of the request"
+        [ "$(grep -A3 '^    "ioctl"$' "$f" | grep -c '"action": "SCMP_ACT_ALLOW"')" -eq 35 ]
+        # TIOCSTI is 0x5412 and TIOCLINUX 0x541c. They differ in bits 1 to 3
+        # (mask 14). A request is allowed when any other bit of the 32
+        # differs from theirs: set where theirs is clear, clear where set.
+        for bit in 0 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31; do
+            mask=$((1 << bit))
+            if [ $((0x5412 & mask)) -ne 0 ]; then want=0; else want=$mask; fi
+            grep -qF "\"args\": [{\"index\": 1, \"value\": $mask, \"valueTwo\": $want, \"op\": \"SCMP_CMP_MASKED_EQ\"}]" "$f" \
+                || fail_with "$f: no rule for bit $bit of an ioctl request"
+        done
+        # Or when bits 1 to 3 are neither's: every value of them but 2 and 12.
+        for field in 0 4 6 8 10 14; do
+            grep -qF "\"args\": [{\"index\": 1, \"value\": 14, \"valueTwo\": $field, \"op\": \"SCMP_CMP_MASKED_EQ\"}]" "$f" \
+                || fail_with "$f: no rule for the value $field of bits 1 to 3"
+        done
+        for field in 2 12; do
+            ! grep -qF "\"value\": 14, \"valueTwo\": $field," "$f" \
+                || fail_with "$f allows the request whose bits 1 to 3 are $field"
+        done
+    done
 }
 
 @test "seccomp: a profile is a plain OCI document, with nothing of Docker's own in it" {
@@ -119,10 +155,14 @@ cluster_check_profile() {
 @test "seccomp: the nested profiles open the namespace calls and nothing else" {
     local f call
     for f in "$ASSETS/seccomp-apptainer-nested-amd64.json" "$ASSETS/seccomp-apptainer-nested-arm64.json"; do
-        # The last rule is the one tools/gen-seccomp.sh adds, as in the
-        # profile Docker is given for --sandbox-apptainer.
-        [ "$(tail -n 8 "$f")" = "$(tail -n 8 "$ASSETS/seccomp-nested.json")" ] \
-            || fail_with "$f does not end in the generated namespace rule"
+        # The rule tools/gen-seccomp.sh adds, as it is, last, in the profile
+        # Docker is given for --sandbox-apptainer. Here ioctl's rules follow
+        # it, so it ends in a comma.
+        local want got
+        want=$(tail -n 8 "$ASSETS/seccomp-nested.json" | head -n 6)
+        got=$(grep -B1 -A4 '^    "chroot", "clone", "clone3", ' "$f" | sed '$s/},$/}/')
+        [ -n "$want" ] && [ "$got" = "$want" ] \
+            || fail_with "$f does not have the generated namespace rule"
         refute_file_contains "$f" 'SCMP_ACT_TRACE'
         for call in bpf perf_event_open keyctl add_key userfaultfd init_module kexec_load; do
             [ "$(rules_for "$f" "$call")" -eq 0 ] || fail_with "$f allows $call"

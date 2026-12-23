@@ -2081,6 +2081,8 @@ Rules 1 and 2 are the installer's, and M1's to test.
 | Secrets off the command line | bare `-e NAME` | `APPTAINERENV_*`, exported after the proxy starts |
 | Root filesystem | writable, ephemeral | read-only SIF (stricter); writable `/tmp` and home are per session |
 | Syscall filter | default seccomp profile | the same profile via `--security seccomp:` (Appendix B). `clone3` answers ENOSYS as under Docker, by a TRACE rule, and `ptrace` may not switch on seccomp events. 32-bit system calls kill the caller (stricter) |
+| The terminal | `-it`: a terminal of the container's own | the user's own terminal. `ioctl` is refused `TIOCSTI` and `TIOCLINUX`, so a session cannot leave input in it for the user's shell (Appendix B, step 6; §8.5) |
+| What logins share cannot be redirected | `volume-subpath`, which refuses a link | a store no session is given whole, bound into every session (§5.3) |
 | Privilege ceiling on escape | daemon is root: a daemon or kernel escape can be root | no root anywhere: an escape is the user's own UID and nothing more |
 
 **Residual differences.** Document all of these in the README security notes:
@@ -2102,6 +2104,12 @@ Rules 1 and 2 are the installer's, and M1's to test.
     (D23, §7); the fix is a few lines in `LoadSeccompConfig`, and it would
     let the profile drop the `ptrace` rules. The workaround stays for as
     long as older versions are in use, which on clusters is years.
+- **A program cannot type into its own terminal.** `ioctl` with `TIOCSTI`
+  or `TIOCLINUX` is refused (EPERM); under Docker both are allowed, because
+  the terminal is the container's own. Nothing in the image uses either.
+  The session still shares the user's terminal in every other way: it can
+  read what is typed while it runs and leave the terminal in whatever state
+  it likes, as any foreground program can.
 - **32-bit programs do not run.** Under any Apptainer seccomp profile a
   32-bit system call kills the process (SIGSYS). Docker filters them like
   the 64-bit ones. Nothing in the image is 32-bit; a project that builds and
@@ -3097,6 +3105,17 @@ native Linux, and a node with no direct route to the internet.
   macOS, where every temporary directory is reached through a link, did.
 - `pkill -f` with a pattern that is also in the command line of the shell
   running it kills that shell. In a test, kill by process ID.
+- **A session under Apptainer is on the user's own terminal.** `docker run
+  -it` makes a terminal for the container; `apptainer run` in the foreground
+  does not. `TIOCSTI` types into a terminal, and what a session typed is
+  read by the user's shell when the session ends. The switch for that
+  (`dev.tty.legacy_tiocsti`) came with Linux 6.2: Ubuntu 22.04's 5.15 has
+  none, nor has an Enterprise Linux 8 or 9 kernel unless it was added
+  there, and where the switch exists it may be left on. The filter refuses
+  the request.
+- **seccomp compares 64 bits of an argument the kernel may read as 32.**
+  `ioctl`'s request is one. "Not equal to 0x5412" lets `0x100005412`
+  through, and the kernel takes it for 0x5412. Mask the comparison.
 - **Apptainer follows a link at the source of a bind, on the host.** So no
   bind's source may be a name inside a directory that a session can write:
   the session replaces the name with a link, and the next session's bind
@@ -3227,6 +3246,24 @@ installer; it is not generated at install time, which has no python.
    2.34+ `pthread_create`, Apptainer's own included, which is what pushed the
    first version of this plan into allowing it.
 
+6. **Since the audit of 2026-12-23 (§8.5):** take `ioctl` out of the allow
+   list as well, and allow it for every request but two, `TIOCSTI` (0x5412)
+   and `TIOCLINUX` (0x541c), which put input into a terminal. Docker allows
+   them because `-it` gives a container a terminal of its own; an Apptainer
+   session is on the user's, and input left there is run by their shell
+   once the session has ended. The kernel reads the request as 32 bits and
+   seccomp compares 64, so a plain "not equal" is passed by `0x100005412`;
+   the comparison has to be masked, and there is no masked "not equal".
+   An unconditional rule for a call also replaces its conditional ones in
+   libseccomp, whatever their action, so there is no "allow, except". The
+   complement is therefore 35 rules that each allow: one for each of the 29
+   bits of the low 32 in which the two requests agree (the request differs
+   from both there), and six for the values of bits 1 to 3, where the two
+   differ, that are neither's. `ioctl_rules` in `tools/gen-seccomp.sh`
+   checks its own output against every 16-bit request and every upper bit.
+   This step applies to the nested profiles too. The resolver below is the
+   one the first measurements used and does not have it.
+
 Keep only `names`, `action` and `args` on each entry. The resolver used for
 the measurement; it becomes a second output of `tools/gen-seccomp.sh`:
 
@@ -3266,7 +3303,8 @@ for req in (0x4200, 0x4206):
 json.dump(out, open(dst, "w"), indent=1)
 ```
 
-That gives 50 rules for amd64 and 49 for arm64.
+That gives 50 rules for amd64 and 49 for arm64, and with step 6's 35 for
+`ioctl`, 85 and 84.
 
 Measured result under the amd64 profile: node 24, python 3, git, cargo, gcc,
 npm, pip, the native Claude Code binary and Codex work; `unshare`, `mount`,

@@ -26,6 +26,12 @@
 #       seccomp-nested.json resolved the same way, for --sandbox-apptainer
 #       under the Apptainer runtime.
 #
+#   Both kinds refuse two requests of ioctl, which Docker's default allows
+#   whole: TIOCSTI and TIOCLINUX, which put input into a terminal. Docker
+#   gives a container a terminal of its own. An Apptainer session is on the
+#   user's, and what it left there would be read by their shell when it
+#   ended (see ioctl_rules below).
+#
 # The default profile moves with Docker (new system calls get added to its
 # allowlist), so re-run this when bumping MOBY_REF and commit the result:
 #
@@ -158,9 +164,72 @@ print("gen-seccomp: wrote %s (%d rules, %d lines)" % (out, len(kept), text.count
 SCMP = {"amd64": "SCMP_ARCH_X86_64", "arm64": "SCMP_ARCH_AARCH64"}
 
 
+# The two requests of ioctl that put input into a terminal: TIOCSTI one byte
+# at a time, as if typed, and TIOCLINUX by pasting a selection on a virtual
+# console.
+TIOCSTI, TIOCLINUX = 0x5412, 0x541C
+
+
+def ioctl_rules(res):
+    """ioctl, for any request but those two.
+
+    A session under Apptainer runs on the user's own terminal, where Docker
+    gives a container one of its own. Input a session left in that terminal
+    is read by the user's shell once the session has ended, and run there:
+    outside every protection. So the session may not make those requests.
+
+    The kernel takes the request as 32 bits and seccomp compares all 64, so
+    "not equal to 0x5412" would be passed by 0x100005412, which the kernel
+    then reads as 0x5412 (that was CVE-2019-10063). Only a masked comparison
+    is right, and there is no masked "not equal". libseccomp will not
+    compare one argument twice in a rule, and an unconditional rule for a
+    call replaces its conditional ones whatever their action, so the
+    complement is spelled out as rules that each allow: one for every bit
+    of the low 32 in which a request differs from both, and, for the three
+    bits in which the two differ from each other, one for each value of
+    those bits that is neither's.
+    """
+    found = 0
+    for r in res["syscalls"]:
+        if "ioctl" in r["names"]:
+            if "args" in r:
+                sys.exit("gen-seccomp: ioctl has gained a conditional rule; review")
+            r["names"] = [x for x in r["names"] if x != "ioctl"]
+            found += 1
+    if found != 1:
+        sys.exit("gen-seccomp: ioctl is allowed by %d rules, not one; review" % found)
+
+    differ = TIOCSTI ^ TIOCLINUX
+    rules = []
+    for bit in range(32):
+        if not (1 << bit) & differ:
+            rules.append((1 << bit, ~TIOCSTI & (1 << bit)))
+    for field in range(differ + 1):
+        if not field & ~differ and field not in (TIOCSTI & differ, TIOCLINUX & differ):
+            rules.append((differ, field))
+
+    # Is that the complement? Every request of 16 bits, and each of the two
+    # with every further bit of the 64 set in turn.
+    def allowed(request):
+        return any(request & mask == value for mask, value in rules)
+
+    for request in range(1 << 16):
+        if allowed(request) == (request in (TIOCSTI, TIOCLINUX)):
+            sys.exit("gen-seccomp: the ioctl rules are wrong about request %#x" % request)
+    for request in (TIOCSTI, TIOCLINUX):
+        for bit in range(16, 64):
+            if allowed(request | 1 << bit) != (bit < 32):
+                sys.exit("gen-seccomp: the ioctl rules are wrong about bit %d" % bit)
+
+    for mask, value in rules:
+        res["syscalls"].append({"names": ["ioctl"], "action": "SCMP_ACT_ALLOW", "args": [
+            {"index": 1, "value": mask, "valueTwo": value, "op": "SCMP_CMP_MASKED_EQ"}]})
+
+
 def resolve(source, arch, session):
     """The profile as Docker would apply it on `arch` to a container with no
-    capabilities. For a session, clone3 and ptrace are then rewritten."""
+    capabilities, with ioctl held to what does not put input into a terminal.
+    For a session, clone3 and ptrace are then rewritten."""
     res = {"defaultAction": "SCMP_ACT_ERRNO", "architectures": [], "syscalls": []}
     for m in source["archMap"]:
         if m["architecture"] == SCMP[arch]:
@@ -196,6 +265,7 @@ def resolve(source, arch, session):
                 sys.exit("gen-seccomp: ptrace has gained a conditional rule; review")
             r["names"] = [x for x in r["names"] if x != "ptrace"]
         res["syscalls"].append(r)
+    ioctl_rules(res)
     if not session:
         return res
 

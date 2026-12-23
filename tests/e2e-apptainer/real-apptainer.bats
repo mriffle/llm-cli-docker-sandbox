@@ -339,6 +339,36 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
     assert_output_contains 'traced clone3(CLONE_NEWUSER): errno=38'
 }
 
+@test "confined: a session cannot put input into the terminal it is on, by either request or with the upper bits set" {
+    # A session is on the user's own terminal, where Docker gives a
+    # container one of its own. What it typed into it with TIOCSTI would be
+    # read by their shell when the session ended.
+    cp "$REPO_ROOT/tests/fixtures/c/tty-inject-probe.c" "$PROJECT/tty-inject-probe.c"
+    stand_in 'gcc -static -O1 -o /tmp/probe tty-inject-probe.c 2>&1 && /tmp/probe'
+    local flag
+    for flag in '' --sandbox-apptainer; do
+        # shellcheck disable=SC2086  # empty, or one flag
+        run "$LAUNCH" $flag
+        assert_success
+        # Refused by the filter: EPERM. The probe asks on a pipe, where the
+        # kernel's own answer would be ENOTTY (25).
+        assert_output_contains 'TIOCSTI: errno=1 '
+        assert_output_contains 'TIOCSTI with a high bit: errno=1 '
+        assert_output_contains 'TIOCSTI with every high bit: errno=1 '
+        assert_output_contains 'TIOCLINUX: errno=1 '
+        assert_output_contains 'TIOCLINUX with a high bit: errno=1 '
+        # The requests beside them get through to the kernel.
+        assert_output_contains 'TCGETS: errno=25 '
+        assert_output_contains 'TIOCSPGRP: errno=25 '
+        assert_output_contains 'TIOCOUTQ: errno=25 '
+        assert_output_contains 'TIOCGWINSZ: errno=25 '
+        assert_output_contains 'TIOCGSERIAL: errno=25 '
+        assert_output_contains 'FIONREAD: OK'
+        assert_output_contains 'FIONBIO: OK'
+    done
+    rm -f "$PROJECT/tty-inject-probe.c"
+}
+
 @test "network: out through the proxy and only through it; no interface, no route, no DNS, no socket of the host's" {
     stand_in '
         echo "interfaces=$(awk -F: "NR > 2 { gsub(/ /, \"\", \$1); printf \"%s \", \$1 }" /proc/net/dev)"

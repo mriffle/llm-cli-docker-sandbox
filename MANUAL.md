@@ -764,6 +764,8 @@ curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main
 
 Apptainer reads the file on the host, before the container exists, so it cannot be inside the image.
 
+It differs from Docker's in what it lets `ioctl` do. Docker allows every request, because a container has a terminal of its own. A session under Apptainer is on yours, the one below included, and input it put there with `TIOCSTI` (or, on a virtual console, `TIOCLINUX`) would be read and run by your shell after it ended. The profile allows `ioctl` for every request but those two.
+
 ### A session
 
 Apptainer's defaults are the opposite of a sandbox: left alone it gives a container your home directory, your environment and the host's network. Everything below is there to take one of those away.
