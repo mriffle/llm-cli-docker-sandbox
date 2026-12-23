@@ -23,6 +23,8 @@ LAUNCHER_NAME=codex-sandbox
 IMAGE_BASENAME=codex-sandbox
 SRC_DIR_DEFAULT="$HOME/codex-sandbox"
 VOLUME_BASENAMES="codex-config"
+# Codex logins share nothing, so there is no directory beside them.
+STORE_BASENAMES=""
 # What is run from a new Apptainer image before it replaces the old one. Not
 # Codex: under Apptainer the launcher keeps that outside the image.
 SIF_SELFTEST="node --version"
@@ -2823,7 +2825,7 @@ apptainer_setup() {
     local state name
     state=$(apptainer_state_dir)
     private_dir "$state"
-    for name in $VOLUME_BASENAMES; do private_dir "$state/$name"; done
+    for name in $VOLUME_BASENAMES $STORE_BASENAMES; do private_dir "$state/$name"; done
     # The launcher makes a profile's directory; the mode is checked here too.
     for name in $(profile_dirs); do private_dir "$state/$name"; done
     install_seccomp "$(apptainer_arch)"
@@ -3145,7 +3147,7 @@ apptainer_check_report() {
 
     # A login is a file in one of these. Nobody else may read them, and
     # nobody else may write where the image is.
-    for name in '' $VOLUME_BASENAMES $(profile_dirs); do
+    for name in '' $VOLUME_BASENAMES $STORE_BASENAMES $(profile_dirs); do
         file="$state${name:+/$name}"
         if [ ! -d "$file" ]; then
             printf '  directory           %smissing%s (%s)\n' "$C_YELLOW" "$C_RESET" "$file"; rc=1
@@ -3240,7 +3242,7 @@ do_uninstall() {
         # Under Apptainer a login is a directory. Names only, not paths: a
         # home directory may have a space in it.
         if manifest_has_runtime apptainer; then
-            for dir in $VOLUME_BASENAMES $(profile_dirs); do
+            for dir in $VOLUME_BASENAMES $STORE_BASENAMES $(profile_dirs); do
                 [ ! -d "$state/$dir" ] || purge_dirs="$purge_dirs $dir"
             done
             if [ -n "$purge_dirs" ]; then
@@ -5217,9 +5219,12 @@ private_dir() {
 }
 
 # Overridden by each launcher: STATE_DIRS and CONFIG_DIR for the login this
-# launch uses; the binds a session gets; and what has to be done before one.
+# launch uses; what else it keeps beside the logins; the binds a session
+# gets; and what has to be done before one.
 # shellcheck disable=SC2317
 set_state_dirs() { :; }
+# shellcheck disable=SC2317
+agent_apptainer_logins() { :; }
 # shellcheck disable=SC2317
 agent_apptainer_binds() { :; }
 # shellcheck disable=SC2317
@@ -5243,6 +5248,7 @@ ensure_login_dirs() {
         private_dir "$dir"
     done
     if [ -n "${SANDBOX_PROFILE:-}" ] && [ -z "$new" ]; then lwarn "profile $SANDBOX_PROFILE"; fi
+    agent_apptainer_logins
 }
 
 # --- what a session must not be able to reach --------------------------------
@@ -6028,7 +6034,6 @@ apptainer_delete_profile() {
     [ -n "$name" ] || ldie "--sandbox-delete-profile needs a name"
     if [ "$name" = default ]; then
         lwarn "the default login is not a profile, and is not deleted this way"
-        [ -z "${SHARED_DIRS:-}" ] || lwarn "  (its directory also holds what every login shares: $SHARED_DIRS)"
         ldie "  to remove the sandbox and every login: the installer's --uninstall --purge"
     fi
     profile_valid "$name" || ldie "\"$name\" is not a profile name"
@@ -6203,7 +6208,7 @@ apptainer_doctor() {
     done
     if [ -n "${SHARED_DIRS:-}" ]; then
         printf '  shared by logins    %s\n' "$SHARED_DIRS"
-        printf '                      kept in %s, whichever login is used\n' "$state/$AGENT-config"
+        printf '                      kept in %s, whichever login is used\n' "${STORE_DIR:-$state/$AGENT-shared}"
     fi
     names=$(apptainer_profile_names | grep -vx -- "${SANDBOX_PROFILE:-default}" | tr '\n' ' ')
     if [ -n "$names" ]; then

@@ -13,6 +13,7 @@ setup() {
     IMAGE_BASENAME=claude-sandbox
     LAUNCHER_NAME=claude-sandbox
     VOLUME_BASENAMES="claude-config claude-local"
+    STORE_BASENAMES="claude-shared"
     BIN_DIR="$HOME/.local/bin"
     SRC_DIR="$SRC_DIR_DEFAULT"
     IMAGE="claude-sandbox-testuser"

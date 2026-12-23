@@ -603,7 +603,8 @@ runtime is named:
     FAKE_APPTAINER=1 run_install claude --runtime apptainer
     assert_success
     local d
-    for d in "$(STATE)" "$(STATE)/claude-config" "$(STATE)/claude-local"; do
+    # The two logins' directories, and the one for what every login shares.
+    for d in "$(STATE)" "$(STATE)/claude-config" "$(STATE)/claude-local" "$(STATE)/claude-shared"; do
         [ -d "$d" ] || fail_with "missing: $d"
         assert_file_mode 700 "$d"
     done
@@ -952,6 +953,7 @@ runtime is named:
     assert_output_contains "  directory           private ($(STATE))"
     assert_output_contains "  directory           private ($(STATE)/claude-config)"
     assert_output_contains "  directory           private ($(STATE)/claude-local)"
+    assert_output_contains "  directory           private ($(STATE)/claude-shared)"
     # Nothing about a runtime that was never set up, and docker never run.
     refute_output_contains 'Dockerfile'
     refute_output_contains '  docker  '
@@ -1056,6 +1058,7 @@ runtime is named:
 @test "--uninstall removes the image and the definition file, and keeps the logins" {
     FAKE_APPTAINER=1 run_install claude --runtime apptainer
     : > "$(STATE)/claude-config/.credentials.json"
+    mkdir -p "$(STATE)/claude-shared/projects/p" && : > "$(STATE)/claude-shared/projects/p/MEMORY.md"
     FAKE_APPTAINER=1 run_install claude --uninstall
     assert_success
     assert_file_missing "$(SIF)"
@@ -1067,6 +1070,7 @@ runtime is named:
     [ ! -d "$HOME/claude-sandbox" ]
     assert_output_contains 'login directories kept (your login survives); pass --purge to delete them'
     assert_file_exists "$(STATE)/claude-config/.credentials.json"
+    assert_file_exists "$(STATE)/claude-shared/projects/p/MEMORY.md"
     [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run to uninstall an Apptainer-only install"
 }
 
@@ -1077,10 +1081,14 @@ runtime is named:
     mkdir -p "$HOME/.cache/agent-sandbox/apptainer/blob"
     # Left read-only by a session, as cargo and git leave things.
     mkdir "$(STATE)/claude-local/ro" && : > "$(STATE)/claude-local/ro/f" && chmod 500 "$(STATE)/claude-local/ro"
+    # What every login shares is memory and history, not a login, and goes
+    # with them all the same: it is in a directory of its own.
+    mkdir -p "$(STATE)/claude-shared/projects/p" && : > "$(STATE)/claude-shared/projects/p/MEMORY.md"
     FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes
     assert_success
     assert_output_contains "--purge will delete these directories, including your Claude Code login under Apptainer:"
     assert_output_contains "    $(STATE)/claude-config"
+    assert_output_contains "    $(STATE)/claude-shared"
     assert_output_contains "    $(STATE)/claude-profile-work"
     [ ! -e "$(STATE)" ] || fail_with "something is left under $(STATE): $(ls -A "$(STATE)")"
     [ ! -e "$HOME/.cache/agent-sandbox/apptainer" ]

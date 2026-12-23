@@ -857,13 +857,14 @@ EOF
     session_has "$(mount_arg "$STATE/claude-local" /home/agent/.local)"
     local dir
     for dir in projects file-history plans paste-cache; do
-        session_has "$(mount_arg "$STATE/claude-config/$dir" "/home/agent/.claude/$dir")"
-        [ -d "$STATE/claude-config/$dir" ] || fail_with "the shared $dir was not made"
+        session_has "$(mount_arg "$STATE/claude-shared/$dir" "/home/agent/.claude/$dir")"
+        [ -d "$STATE/claude-shared/$dir" ] || fail_with "the shared $dir was not made"
     done
+    assert_file_mode 700 "$STATE/claude-shared"
     # The default login's directory holds its credentials. No bind of this
-    # session has it as a source.
-    ! grep -qF "\"source=$STATE/claude-config\"" "$TESTDIR/argv.$(session_n)" \
-        || fail_with "the default login's whole directory is bound into a profile's session"
+    # session has it as a source, or anything in it.
+    ! grep -qF "\"source=$STATE/claude-config" "$TESTDIR/argv.$(session_n)" \
+        || fail_with "the default login's directory, or something in it, is bound into a profile's session"
     # The shared directories land on top of the profile's own.
     local at_login at_shared
     at_login=$(session_destinations | grep -nx /home/agent/.claude | cut -d: -f1)
@@ -871,7 +872,7 @@ EOF
     [ "$at_login" -lt "$at_shared" ]
 }
 
-@test "profile: one that exists is named, the default login shares nothing, and a bad name is refused" {
+@test "profile: one that exists is named, the default login gets the same four directories, and a bad name is refused" {
     mkdir -p "$STATE/claude-profile-work"
     launch --sandbox-runtime=apptainer --sandbox-profile=work
     assert_success
@@ -880,10 +881,76 @@ EOF
     SANDBOX_PROFILE=work launch --sandbox-runtime=apptainer --sandbox-profile default
     assert_success
     session_has "$(mount_arg "$STATE/claude-config" /home/agent/.claude)"
-    ! grep -q 'destination=/home/agent/.claude/projects' "$TESTDIR/argv.$(session_n)"
+    local dir
+    for dir in projects file-history plans paste-cache; do
+        session_has "$(mount_arg "$STATE/claude-shared/$dir" "/home/agent/.claude/$dir")"
+        # And somewhere for each to land, in the login's own directory.
+        [ -d "$STATE/claude-config/$dir" ] || fail_with "no $dir in the login for the shared one to be mounted on"
+    done
     launch --sandbox-runtime=apptainer --sandbox-profile Not-A-Name
     assert_status 1
     refute_container
+}
+
+# Apptainer follows a link at the source of a bind, on the host. So a bind's
+# source must be something no session can replace: nothing that is inside a
+# directory a session has to write. The shared directories were, once, in the
+# default login's own, and a default session that left a link where `plans`
+# had been handed the next profile's session whatever the link pointed at.
+@test "profile: no session is given a source it could have replaced, or the directory the shared ones are in" {
+    local login n src
+    for login in '' work; do
+        if [ -n "$login" ]; then launch --sandbox-runtime=apptainer --sandbox-profile "$login"
+        else launch --sandbox-runtime=apptainer; fi
+        assert_success
+        n=$(session_n)
+        # The three directories a Claude session can write, and the store.
+        for src in "$STATE/claude-config" "$STATE/claude-profile-work" "$STATE/claude-local"; do
+            ! grep -qF "\"source=$src/" "$TESTDIR/argv.$n" \
+                || fail_with "a bind's source is inside $src, which a session can write: $(grep -F "source=$src/" "$TESTDIR/argv.$n")"
+        done
+        ! grep -qF "\"source=$STATE/claude-shared\"" "$TESTDIR/argv.$n" \
+            || fail_with "the directory the shared ones are in is bound into a session whole"
+        ! grep -qF "\"source=$STATE\"" "$TESTDIR/argv.$n" || fail_with "the state directory is bound into a session"
+    done
+}
+
+@test "profile: a link or a file where a shared directory belongs stops the launch, in the store and in the login" {
+    local where
+    mkdir -p "$STATE/claude-shared" "$TESTDIR/elsewhere"
+    for where in "$STATE/claude-shared/plans" "$STATE/claude-config/plans"; do
+        # A link to a directory, which a plain test for a directory accepts.
+        rm -rf "$where"; ln -s "$TESTDIR/elsewhere" "$where"
+        launch --sandbox-runtime=apptainer
+        assert_status 1
+        assert_output_contains "sandbox: $where is a link or a file, and has to be a directory"
+        assert_output_contains "    rm '$where'"
+        refute_session
+        launch --sandbox-runtime=apptainer --sandbox-profile work
+        if [ "$where" = "$STATE/claude-shared/plans" ]; then
+            assert_status 1
+            refute_session
+        else
+            # The default login's own directory is nothing to a profile.
+            assert_success
+        fi
+        # A link to nothing, and a file.
+        rm -f "$where"; ln -s "$TESTDIR/not-there" "$where"
+        launch --sandbox-runtime=apptainer
+        assert_status 1
+        refute_session
+        [ ! -e "$TESTDIR/not-there" ] || fail_with "the launcher made a directory at the far end of a link"
+        rm -f "$where"; : > "$where"
+        launch --sandbox-runtime=apptainer
+        assert_status 1
+        refute_session
+        rm -f "$where"
+    done
+    [ -z "$(ls -A "$TESTDIR/elsewhere")" ] || fail_with "something was made through the link: $(ls -A "$TESTDIR/elsewhere")"
+    # Nothing of a refused launch is left behind.
+    no_session_left
+    launch --sandbox-runtime=apptainer
+    assert_success
 }
 
 @test "profile: a login directory open to others is closed again, out loud" {

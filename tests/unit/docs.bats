@@ -528,13 +528,19 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
 
 @test "the persistence table names the directories the Apptainer runtime actually uses" {
     local f="$REPO_ROOT/README.md" dir
-    for dir in 'claude-config/' 'claude-local/' 'codex-config/' 'claude-profile-NAME/' 'codex-profile-NAME/' 'codex-bin/'; do
+    for dir in 'claude-config/' 'claude-local/' 'codex-config/' 'claude-profile-NAME/' 'codex-profile-NAME/' 'codex-bin/' 'claude-shared/'; do
         assert_file_contains "$f" "\`$dir\`"
     done
     assert_file_contains "$f" '~/.local/share/agent-sandbox/apptainer/'
     # The installer makes the first three from the same list as the volumes,
     # and both sides spell the rest alike.
-    grep -q 'for name in $VOLUME_BASENAMES; do private_dir "$state/$name"; done' "$REPO_ROOT/src/lib/common.sh"
+    grep -q 'for name in $VOLUME_BASENAMES $STORE_BASENAMES; do private_dir "$state/$name"; done' "$REPO_ROOT/src/lib/common.sh"
+    # What the logins share is one directory, named alike by the launcher
+    # that fills it and the installer that makes it and, with --purge,
+    # deletes it: a name only one of them knew would be memory left behind.
+    grep -q '^    STORE_DIR="$state/claude-shared"$' "$REPO_ROOT/src/assets/claude-sandbox"
+    grep -q '^STORE_BASENAMES="claude-shared"$' "$REPO_ROOT/src/claude.sh"
+    grep -q '^STORE_BASENAMES=""$' "$REPO_ROOT/src/codex.sh"
     grep -q 'apptainer_state_dir() { printf '"'"'%s/apptainer'"'"' "$(manifest_dir)"; }' "$REPO_ROOT/src/lib/common.sh"
     grep -q 'apptainer_state_dir() { printf '"'"'%s/apptainer'"'"' "$(state_dir)"; }' "$REPO_ROOT/src/assets/launcher-apptainer.sh"
     grep -q "printf '%s-profile-%s' \"\$AGENT\" \"\$SANDBOX_PROFILE\"" "$REPO_ROOT/src/assets/launcher-apptainer.sh"

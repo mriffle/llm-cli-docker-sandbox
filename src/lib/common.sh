@@ -1638,7 +1638,7 @@ apptainer_setup() {
     local state name
     state=$(apptainer_state_dir)
     private_dir "$state"
-    for name in $VOLUME_BASENAMES; do private_dir "$state/$name"; done
+    for name in $VOLUME_BASENAMES $STORE_BASENAMES; do private_dir "$state/$name"; done
     # The launcher makes a profile's directory; the mode is checked here too.
     for name in $(profile_dirs); do private_dir "$state/$name"; done
     install_seccomp "$(apptainer_arch)"
@@ -1960,7 +1960,7 @@ apptainer_check_report() {
 
     # A login is a file in one of these. Nobody else may read them, and
     # nobody else may write where the image is.
-    for name in '' $VOLUME_BASENAMES $(profile_dirs); do
+    for name in '' $VOLUME_BASENAMES $STORE_BASENAMES $(profile_dirs); do
         file="$state${name:+/$name}"
         if [ ! -d "$file" ]; then
             printf '  directory           %smissing%s (%s)\n' "$C_YELLOW" "$C_RESET" "$file"; rc=1
@@ -2055,7 +2055,7 @@ do_uninstall() {
         # Under Apptainer a login is a directory. Names only, not paths: a
         # home directory may have a space in it.
         if manifest_has_runtime apptainer; then
-            for dir in $VOLUME_BASENAMES $(profile_dirs); do
+            for dir in $VOLUME_BASENAMES $STORE_BASENAMES $(profile_dirs); do
                 [ ! -d "$state/$dir" ] || purge_dirs="$purge_dirs $dir"
             done
             if [ -n "$purge_dirs" ]; then

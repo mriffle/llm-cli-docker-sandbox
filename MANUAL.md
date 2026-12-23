@@ -826,6 +826,7 @@ What the installed launcher does beyond this, and why it is worth having:
 - It removes what a session that was killed left in `/tmp`, by a lock and not by a process ID.
 - It probes for a GPU (`--nv`) and, for `--sandbox-apptainer`, swaps in the second filter and binds `/dev/fuse`.
 - It installs Codex, and each new release of it, into `codex-bin/` beside the image.
+- It keeps what Claude Code records per project (`projects`, `file-history`, `plans`, `paste-cache`) in a directory of its own, `claude-shared/`, and binds each of the four into every session over the login's own, so that every login shares them. They are not inside a login's directory because Apptainer follows a link at the source of a bind, and a session can write its login's directory: one session could leave a link there for the next one's bind to follow out of the sandbox. The script above keeps them in the login, where the launcher will not look for them.
 
 The proxy carries `CONNECT` and nothing else: https works, plain `http://` is refused, and so are the host's loopback and, unless it is started with `--host-services`, every address the host itself has. It is in the image (`/opt/agent-sandbox/egress-proxy.js`) and readable there.
 

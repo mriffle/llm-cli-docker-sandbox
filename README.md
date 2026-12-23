@@ -221,8 +221,10 @@ can.
 
 These live in the **default login's volume**, `claude-config-$USER`, and a
 profile's session mounts those four directories out of it and nothing else, so
-one account's credentials are never inside another's session. Two things
-follow:
+one account's credentials are never inside another's session. (Under the
+Apptainer runtime they are in a directory of their own beside the logins,
+`claude-shared/`, and every session is given the four out of it: see
+[What persists where](#what-persists-where).) Two things follow:
 
 - Deleting a profile never touches memory or history. Deleting
   `claude-config-$USER` deletes them for every login.
@@ -716,9 +718,9 @@ Under the Apptainer runtime the same things are kept, in directories instead of 
 
 | Path in session | Backing | Lifetime |
 | --- | --- | --- |
-| `~/.claude` | `claude-config/` | auth, settings, plugins, session history — permanent |
+| `~/.claude` | `claude-config/` | auth, settings, plugins — permanent |
 | `~/.claude`, under `--sandbox-profile NAME` | `claude-profile-NAME/` | that login's auth, settings and plugins — permanent |
-| `~/.claude/projects`, `file-history`, `plans`, `paste-cache`, under a profile | those directories of `claude-config/` | project memory and session history, shared by every Claude login — permanent |
+| `~/.claude/projects`, `file-history`, `plans`, `paste-cache`, under every login | those directories of `claude-shared/` | project memory and session history, shared by every Claude login — permanent |
 | `~/.local` | `claude-local/` | auto-updated Claude binary — permanent |
 | `~/.codex` | `codex-config/`, or `codex-profile-NAME/` | auth, `config.toml`, state DB — permanent |
 | `/opt/agent-sandbox/codex` | the current release in `codex-bin/`, read-only | replaced when Codex ships a release |

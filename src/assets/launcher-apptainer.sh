@@ -250,9 +250,12 @@ private_dir() {
 }
 
 # Overridden by each launcher: STATE_DIRS and CONFIG_DIR for the login this
-# launch uses; the binds a session gets; and what has to be done before one.
+# launch uses; what else it keeps beside the logins; the binds a session
+# gets; and what has to be done before one.
 # shellcheck disable=SC2317
 set_state_dirs() { :; }
+# shellcheck disable=SC2317
+agent_apptainer_logins() { :; }
 # shellcheck disable=SC2317
 agent_apptainer_binds() { :; }
 # shellcheck disable=SC2317
@@ -276,6 +279,7 @@ ensure_login_dirs() {
         private_dir "$dir"
     done
     if [ -n "${SANDBOX_PROFILE:-}" ] && [ -z "$new" ]; then lwarn "profile $SANDBOX_PROFILE"; fi
+    agent_apptainer_logins
 }
 
 # --- what a session must not be able to reach --------------------------------
@@ -1061,7 +1065,6 @@ apptainer_delete_profile() {
     [ -n "$name" ] || ldie "--sandbox-delete-profile needs a name"
     if [ "$name" = default ]; then
         lwarn "the default login is not a profile, and is not deleted this way"
-        [ -z "${SHARED_DIRS:-}" ] || lwarn "  (its directory also holds what every login shares: $SHARED_DIRS)"
         ldie "  to remove the sandbox and every login: the installer's --uninstall --purge"
     fi
     profile_valid "$name" || ldie "\"$name\" is not a profile name"
@@ -1236,7 +1239,7 @@ apptainer_doctor() {
     done
     if [ -n "${SHARED_DIRS:-}" ]; then
         printf '  shared by logins    %s\n' "$SHARED_DIRS"
-        printf '                      kept in %s, whichever login is used\n' "$state/$AGENT-config"
+        printf '                      kept in %s, whichever login is used\n' "${STORE_DIR:-$state/$AGENT-shared}"
     fi
     names=$(apptainer_profile_names | grep -vx -- "${SANDBOX_PROFILE:-default}" | tr '\n' ' ')
     if [ -n "$names" ]; then

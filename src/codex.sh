@@ -18,6 +18,8 @@ LAUNCHER_NAME=codex-sandbox
 IMAGE_BASENAME=codex-sandbox
 SRC_DIR_DEFAULT="$HOME/codex-sandbox"
 VOLUME_BASENAMES="codex-config"
+# Codex logins share nothing, so there is no directory beside them.
+STORE_BASENAMES=""
 # What is run from a new Apptainer image before it replaces the old one. Not
 # Codex: under Apptainer the launcher keeps that outside the image.
 SIF_SELFTEST="node --version"

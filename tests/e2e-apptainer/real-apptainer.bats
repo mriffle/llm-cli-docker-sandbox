@@ -493,14 +493,64 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
     refute_output_contains 'settings.json'
     assert_output_contains 'file-history paste-cache plans projects'
     [ "$(mode_of "$STATE/claude-profile-work")" = 700 ]
-    [ -f "$STATE/claude-config/projects/p/from-work" ] || fail_with "what the profile recorded is not in the shared store"
+    [ -f "$STATE/claude-shared/projects/p/from-work" ] || fail_with "what the profile recorded is not in the shared store"
+    # In the store and nowhere else: the default login's own directory has
+    # only the place the shared one is mounted on.
+    [ -z "$(ls -A "$STATE/claude-config/projects")" ] || fail_with "something was recorded in the default login's own directory"
     run "$LAUNCH" --sandbox-list-profiles
     assert_success
     assert_output_contains '  work           '
     run "$LAUNCH" --sandbox-delete-profile work --yes
     assert_success
-    [ ! -e "$STATE/claude-profile-work" ] && [ -f "$STATE/claude-config/projects/p/MEMORY.md" ]
-    rm -rf "$STATE/claude-config/.credentials.json" "$STATE/claude-config/projects" "$STATE/claude-config/settings.json"
+    [ ! -e "$STATE/claude-profile-work" ] && [ -f "$STATE/claude-shared/projects/p/MEMORY.md" ]
+    rm -rf "$STATE/claude-config/.credentials.json" "$STATE/claude-shared/projects/p" "$STATE/claude-config/settings.json"
+}
+
+@test "given: a link left in a login's directory is not followed out of the sandbox by another login's session" {
+    # Apptainer follows a link at the source of a bind, on the host. The
+    # shared directories were once inside the default login's own, which a
+    # default session can write: it left a link where `plans` had been, and
+    # the next profile's session was given the user's home directory to
+    # read and write. They are now in a directory no session is given.
+    echo host-secret > "$HOME/host-secret"
+
+    # From inside a session the directory is a mount and cannot be replaced.
+    stand_in 'cd "$HOME/.claude" && { rm -rf plans; ln -s ../../../../.. plans; } 2>/dev/null
+        if [ -L plans ]; then echo "plans: replaced"; else echo "plans: still a directory"; fi'
+    run "$LAUNCH"
+    assert_success
+    assert_output_contains 'plans: still a directory'
+
+    # That is not what the protection rests on: a session under
+    # --sandbox-apptainer can get round it. So, what such a session would
+    # leave: a link to the user's home, in the login's own directory.
+    rmdir "$STATE/claude-config/plans"
+    ln -s ../../../../.. "$STATE/claude-config/plans"
+    [ -f "$STATE/claude-config/plans/host-secret" ] || fail_with "the link does not lead to the home directory; the test proves nothing"
+
+    stand_in 'ls -A "$HOME/.claude/plans" | tr "\n" " "; echo
+        cat "$HOME/.claude/plans/host-secret" 2>&1 | sed "s/^/read: /"
+        echo theirs > "$HOME/.claude/plans/from-work"'
+    run "$LAUNCH" --sandbox-profile work
+    assert_success
+    refute_output_contains 'read: host-secret'
+    refute_output_contains '.local'
+    [ ! -e "$HOME/from-work" ] || fail_with "a profile's session wrote into the home directory"
+    [ -f "$STATE/claude-shared/plans/from-work" ] || fail_with "the profile's session was not given the store's plans"
+
+    # And the login the link is in is not started through it.
+    run "$LAUNCH"
+    assert_status 1
+    assert_output_contains "$STATE/claude-config/plans is a link or a file, and has to be a directory"
+    [ ! -e "$HOME/from-work" ]
+
+    rm -f "$STATE/claude-config/plans" "$HOME/host-secret" "$STATE/claude-shared/plans/from-work"
+    run "$LAUNCH" --sandbox-delete-profile work --yes
+    # With the link gone the login starts again, and has its directory back.
+    stand_in '[ -d "$HOME/.claude/plans" ] && [ ! -L "$HOME/.claude/plans" ] && echo "plans: a directory again"'
+    run "$LAUNCH"
+    assert_success
+    assert_output_contains 'plans: a directory again'
 }
 
 # ---------------------------------------------------------------------------

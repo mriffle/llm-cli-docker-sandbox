@@ -700,6 +700,7 @@ host (user's own UID, no root)
      claude.sif  codex.sif  *.labels  seccomp-<arch>.json
      claude-config/  claude-local/  codex-config/  codex-bin/
      claude-profile-<name>/  codex-profile-<name>/
+     claude-shared/   (what every Claude login shares; see §5.3, "As built")
 ```
 
 Docker stays exactly as it is today, apart from the image-layout prep in M0.
@@ -1198,6 +1199,20 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
     directory (`projects`, `file-history`, `plans`, `paste-cache`) onto the
     profile's. There is no `volume-subpath` and no API-version gate; creating
     the four directories is a `mkdir -p`.
+  - **As built, since the audit of 2026-12-23 (§8.5): not out of the default
+    login's directory.** That was a way out of the sandbox. Apptainer
+    resolves a bind's source on the host and follows a link there, where
+    Docker's `volume-subpath` refuses one; and the default login's
+    directory is a default session's to write. A session that left a link
+    where `plans` had been gave the next profile's session whatever it
+    pointed at, the user's home directory for one, read-write. The four
+    are now in a directory of their own, `claude-shared/`, which no session
+    is ever given whole: **every** Claude session, the default login's
+    too, gets the four bound out of it over its login's own. A link or a
+    file where one of them belongs, in the store or in the login, stops
+    the launch (`shared_dir` in the Claude launcher). The rule this rests
+    on is in §10: a bind's source must not be inside a directory a session
+    can write.
   - **Never bind the default login's whole directory into a profile's
     session.** Same rule as Docker, same reason.
   - `--sandbox-list-profiles` runs `claude auth status` / `codex login status`
@@ -3082,6 +3097,22 @@ native Linux, and a node with no direct route to the internet.
   macOS, where every temporary directory is reached through a link, did.
 - `pkill -f` with a pattern that is also in the command line of the shell
   running it kills that shell. In a test, kill by process ID.
+- **Apptainer follows a link at the source of a bind, on the host.** So no
+  bind's source may be a name inside a directory that a session can write:
+  the session replaces the name with a link, and the next session's bind
+  goes where the link says. Two cures that look enough and are not, both
+  tried against a real Apptainer (§8.5). Checking for a link first: a
+  session still running puts it back between the check and the mount. And
+  binding the directory over itself in the session that could replace it,
+  so that it is a mount point there and cannot be renamed: that holds in a
+  plain session, and a session under `--sandbox-apptainer` gets round it
+  with a mount namespace of its own, a new root, and the old tree unmounted
+  whole, after which the name is no mount point where it stands and
+  `rename` succeeds. What holds is to keep the source where no session can
+  reach the directory it is in.
+- The same on the installer's side: a file written into a login's directory
+  is written through a name a session controls. Make it elsewhere and give
+  it the name with `link(2)`.
 - An exit status of 0 from a version unpacked out of a `.deb` proves less
   than it looks: 1.1 and 1.2 need the host's libfuse2 to mount a SIF, 1.6
   needs libtalloc to pack one.

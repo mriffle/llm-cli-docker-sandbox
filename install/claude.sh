@@ -23,6 +23,10 @@ LAUNCHER_NAME=claude-sandbox
 IMAGE_BASENAME=claude-sandbox
 SRC_DIR_DEFAULT="$HOME/claude-sandbox"
 VOLUME_BASENAMES="claude-config claude-local"
+# Under Apptainer each of those is a directory, and there is one more: what
+# every login shares, which Docker keeps inside the default login's volume
+# and the launcher here keeps apart (see set_state_dirs in the launcher).
+STORE_BASENAMES="claude-shared"
 # What is run from a new Apptainer image before it replaces the old one.
 SIF_SELFTEST="claude --version"
 
@@ -2822,7 +2826,7 @@ apptainer_setup() {
     local state name
     state=$(apptainer_state_dir)
     private_dir "$state"
-    for name in $VOLUME_BASENAMES; do private_dir "$state/$name"; done
+    for name in $VOLUME_BASENAMES $STORE_BASENAMES; do private_dir "$state/$name"; done
     # The launcher makes a profile's directory; the mode is checked here too.
     for name in $(profile_dirs); do private_dir "$state/$name"; done
     install_seccomp "$(apptainer_arch)"
@@ -3144,7 +3148,7 @@ apptainer_check_report() {
 
     # A login is a file in one of these. Nobody else may read them, and
     # nobody else may write where the image is.
-    for name in '' $VOLUME_BASENAMES $(profile_dirs); do
+    for name in '' $VOLUME_BASENAMES $STORE_BASENAMES $(profile_dirs); do
         file="$state${name:+/$name}"
         if [ ! -d "$file" ]; then
             printf '  directory           %smissing%s (%s)\n' "$C_YELLOW" "$C_RESET" "$file"; rc=1
@@ -3239,7 +3243,7 @@ do_uninstall() {
         # Under Apptainer a login is a directory. Names only, not paths: a
         # home directory may have a space in it.
         if manifest_has_runtime apptainer; then
-            for dir in $VOLUME_BASENAMES $(profile_dirs); do
+            for dir in $VOLUME_BASENAMES $STORE_BASENAMES $(profile_dirs); do
                 [ ! -d "$state/$dir" ] || purge_dirs="$purge_dirs $dir"
             done
             if [ -n "$purge_dirs" ]; then
@@ -5281,9 +5285,12 @@ private_dir() {
 }
 
 # Overridden by each launcher: STATE_DIRS and CONFIG_DIR for the login this
-# launch uses; the binds a session gets; and what has to be done before one.
+# launch uses; what else it keeps beside the logins; the binds a session
+# gets; and what has to be done before one.
 # shellcheck disable=SC2317
 set_state_dirs() { :; }
+# shellcheck disable=SC2317
+agent_apptainer_logins() { :; }
 # shellcheck disable=SC2317
 agent_apptainer_binds() { :; }
 # shellcheck disable=SC2317
@@ -5307,6 +5314,7 @@ ensure_login_dirs() {
         private_dir "$dir"
     done
     if [ -n "${SANDBOX_PROFILE:-}" ] && [ -z "$new" ]; then lwarn "profile $SANDBOX_PROFILE"; fi
+    agent_apptainer_logins
 }
 
 # --- what a session must not be able to reach --------------------------------
@@ -6092,7 +6100,6 @@ apptainer_delete_profile() {
     [ -n "$name" ] || ldie "--sandbox-delete-profile needs a name"
     if [ "$name" = default ]; then
         lwarn "the default login is not a profile, and is not deleted this way"
-        [ -z "${SHARED_DIRS:-}" ] || lwarn "  (its directory also holds what every login shares: $SHARED_DIRS)"
         ldie "  to remove the sandbox and every login: the installer's --uninstall --purge"
     fi
     profile_valid "$name" || ldie "\"$name\" is not a profile name"
@@ -6267,7 +6274,7 @@ apptainer_doctor() {
     done
     if [ -n "${SHARED_DIRS:-}" ]; then
         printf '  shared by logins    %s\n' "$SHARED_DIRS"
-        printf '                      kept in %s, whichever login is used\n' "$state/$AGENT-config"
+        printf '                      kept in %s, whichever login is used\n' "${STORE_DIR:-$state/$AGENT-shared}"
     fi
     names=$(apptainer_profile_names | grep -vx -- "${SANDBOX_PROFILE:-default}" | tr '\n' ' ')
     if [ -n "$names" ]; then
@@ -7259,30 +7266,74 @@ profile_login_status() {
 # A login is a directory, where under Docker it is a volume, and the same
 # three things are kept apart: the login (one directory a profile), the
 # claude binary (one, shared by every profile), and what is recorded per
-# project (in the default login's directory, and bound from there).
+# project (one directory for each of SHARED_DIRS, bound into every session).
+#
+# That last is not kept where Docker keeps it. Under Docker the shared
+# directories are in the default login's volume, and the daemon mounts one
+# directory of a volume without following a link out of it. Apptainer
+# resolves the source of a bind on the host and follows whatever is there.
+# With the store inside the default login's directory, a default session,
+# which has that directory to write, could put a link where `plans` was, and
+# the next profile's session was given whatever it pointed at: the user's
+# whole home directory, read-write, for one (reproduced through this
+# launcher). Checking for a link first does not close it: a session still
+# running can put the link back between the check and the mount. Nor does
+# binding each directory over itself in the default session, so that it
+# cannot be renamed from inside: a session under --sandbox-apptainer can
+# make a mount namespace that no longer has that mount, and rename the
+# directory there. That was tried too, and it worked.
+#
+# So the store is a directory of its own, claude-shared, beside the logins,
+# and no session is ever given it whole: each session, the default login's
+# too, gets the four directories bound from it. A bind's source can then be
+# replaced only by someone who can reach the directory it is in, and that
+# is nobody inside a session.
 set_state_dirs() {
     local state
     state=$(apptainer_state_dir)
     CONFIG_DIR="$state/$(config_dir_name)"
-    STORE_DIR="$state/claude-config"
+    STORE_DIR="$state/claude-shared"
     LOCAL_DIR="$state/claude-local"
     STATE_DIRS=("$CONFIG_DIR" "$LOCAL_DIR")
 }
 
-# A profile's session gets each shared directory bound over its own, out of
-# the default login's directory. One directory at a time and never the whole
-# of it, for the reason given above: the default login's credentials are in
-# it. No Docker version is needed for this, and making the directories is a
-# mkdir.
+# shared_dir PATH: PATH is a directory, made if it is not there, and not a
+# link to one. In the store that can only be the user's own doing. In a
+# login's directory, where the shared one is mounted over it, a session can
+# have left anything.
+shared_dir() {
+    local d=$1
+    if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then
+        lwarn "$d is a link or a file, and has to be a directory: what every"
+        lwarn "  login shares ($SHARED_DIRS) is mounted there, and a session"
+        lwarn "  is never started through a link. Remove it and launch again:"
+        ldie "    rm '$d'"
+    fi
+    [ -d "$d" ] || mkdir "$d" 2>/dev/null || ldie "cannot create $d"
+}
+
+# The store and its four directories, and a place in the login for each to
+# be mounted on. Run with the login's own directories, before a session or
+# a tmux pane exists, so that a refusal is said where it will be read.
+agent_apptainer_logins() {
+    local dir
+    private_dir "$STORE_DIR"
+    for dir in $SHARED_DIRS; do
+        shared_dir "$STORE_DIR/$dir"
+        shared_dir "$CONFIG_DIR/$dir"
+    done
+}
+
+# Every session gets each shared directory bound over the login's own, out
+# of the store. One directory at a time and never the store itself: see
+# above. No Docker version is needed for this, and making them is a mkdir.
+# They are looked at again here, directly before the binds are written.
 agent_apptainer_binds() {
     local dir
     apptainer_bind "$CONFIG_DIR" /home/agent/.claude rw
     apptainer_bind "$LOCAL_DIR" /home/agent/.local rw
-    [ -n "${SANDBOX_PROFILE:-}" ] || return 0
-    private_dir "$STORE_DIR"
+    agent_apptainer_logins
     for dir in $SHARED_DIRS; do
-        mkdir -p "$STORE_DIR/$dir" "$CONFIG_DIR/$dir" \
-            || ldie "could not prepare the shared project store in $STORE_DIR"
         apptainer_bind "$STORE_DIR/$dir" "/home/agent/.claude/$dir" rw
     done
 }

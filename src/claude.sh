@@ -18,6 +18,10 @@ LAUNCHER_NAME=claude-sandbox
 IMAGE_BASENAME=claude-sandbox
 SRC_DIR_DEFAULT="$HOME/claude-sandbox"
 VOLUME_BASENAMES="claude-config claude-local"
+# Under Apptainer each of those is a directory, and there is one more: what
+# every login shares, which Docker keeps inside the default login's volume
+# and the launcher here keeps apart (see set_state_dirs in the launcher).
+STORE_BASENAMES="claude-shared"
 # What is run from a new Apptainer image before it replaces the old one.
 SIF_SELFTEST="claude --version"
 

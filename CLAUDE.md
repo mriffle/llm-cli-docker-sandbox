@@ -524,6 +524,25 @@ runs under `pwsh` on the Linux runner.
   line of CSV (a quote in a path is doubled); variables as
   `APPTAINERENV_NAME`; the filter is copied into the session directory,
   whose path the launcher controls and refuses if it has a comma or a colon.
+- **Under Apptainer, a bind's source must not be inside a directory a
+  session can write.** Apptainer resolves the source on the host and follows
+  a link there; Docker's `volume-subpath` refuses one. The four directories
+  Claude logins share were in the default login's own directory, as they are
+  in its volume under Docker. A default session replaced `plans` with a link
+  to the user's home, and the next `--sandbox-profile` session had that home
+  read-write. They are now in `claude-shared/`, which no session is given
+  whole, and every Claude session, the default one too, gets the four bound
+  out of it. Two smaller cures were tried on a real Apptainer and fail: a
+  check for a link before the launch (a running session puts the link back
+  between the check and the mount), and binding each directory over itself
+  so that it cannot be renamed from inside (a `--sandbox-apptainer` session
+  makes a mount namespace without that mount and renames it there). The
+  fake `apptainer` follows no links and mounts nothing, so only
+  `tests/e2e-apptainer/real-apptainer.bats` shows this; the integration
+  tier holds the rule itself, that no session's bind has a source inside a
+  login's directory. The installer has the same duty: it seeds Codex's
+  `config.toml` into a login's directory, and must not write through the
+  name (`agent_apptainer_post_build`).
 - **Two empty strings are equal.** `[ "$latest" != "$current" ] || return`
   skipped the Codex install when the registry could not be reached and
   nothing was installed yet: both were empty. Test for "nothing installed"
