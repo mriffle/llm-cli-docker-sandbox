@@ -673,6 +673,40 @@ EOF
     assert_session
 }
 
+@test "session: with no setting, its files are kept under TMPDIR, which is where a scheduler wants a job's" {
+    unset SANDBOX_SESSION_DIR
+    mkdir -p "$TESTDIR/job"
+    TMPDIR="$TESTDIR/job" launch --sandbox-runtime=apptainer
+    assert_success
+    local job; job=$(cd "$TESTDIR/job" && pwd)
+    grep -qx -- "$job/agent-sandbox-$(id -u)/s\.[A-Za-z0-9._-]*\.d/home:/home/agent" "$TESTDIR/argv.$(session_n)" \
+        || fail_with "the session's home is not under TMPDIR: $(grep ':/home/agent' "$TESTDIR/argv.$(session_n)")"
+    [ -z "$(ls -A "$TESTDIR/job/agent-sandbox-$(id -u)")" ] || fail_with "left under TMPDIR: $(ls -A "$TESTDIR/job/agent-sandbox-$(id -u)")"
+    TMPDIR="$TESTDIR/job" launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains "  session files       $job/agent-sandbox-$(id -u) ("
+    # The setting still wins.
+    SANDBOX_SESSION_DIR="$TESTDIR/sessions" TMPDIR="$TESTDIR/job" launch --sandbox-runtime=apptainer
+    grep -q -- "$TESTDIR/sessions/agent-sandbox-$(id -u)/s\..*\.d/home:/home/agent" "$TESTDIR/argv.$(session_n)"
+}
+
+@test "session: a tmux pane keeps its files where the launch said, not where the tmux server's TMPDIR points" {
+    unset SANDBOX_SESSION_DIR
+    mkdir -p "$TESTDIR/job"
+    # The server was started in a job that is over; its directory is gone.
+    export FAKE_TMUX_SERVER_ENV="TMPDIR=$TESTDIR/yesterdays-job"
+    TMPDIR="$TESTDIR/job" launch --sandbox-runtime=apptainer --sandbox-tmux-detached
+    assert_success
+    assert_session
+    grep -q -- "$TESTDIR/job/agent-sandbox-$(id -u)/s\..*\.d/home:/home/agent" "$TESTDIR/argv.$(session_n)" \
+        || fail_with "the pane did not keep its files in this launch's TMPDIR: $(grep ':/home/agent' "$TESTDIR/argv.$(session_n)")"
+    # And a Docker launch hands a pane nothing of the kind.
+    stage_docker
+    : > "$FAKE_TMUX_LOG"
+    TMPDIR="$TESTDIR/job" launch --sandbox-tmux-detached
+    assert_success
+    grep -q "SANDBOX_SESSION_DIR='' " "$FAKE_TMUX_LOG" || fail_with "a Docker pane was handed a session directory: $(cat "$FAKE_TMUX_LOG")"
+}
+
 @test "session: a session directory Apptainer cannot be given, or that is somebody else's, is refused" {
     mkdir -p "$TESTDIR/a:b"
     SANDBOX_SESSION_DIR="$TESTDIR/a:b" launch --sandbox-runtime=apptainer

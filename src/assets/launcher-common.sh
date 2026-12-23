@@ -1299,6 +1299,11 @@ tmux_launch() {
     fi
 
     ensure_runtime
+    # Where an Apptainer session keeps its files is worked out here and
+    # handed on, since by default it is $TMPDIR, and the pane's TMPDIR is the
+    # tmux server's: under a scheduler, perhaps the directory of a job that
+    # ended yesterday.
+    [ "$RUNTIME" != apptainer ] || SANDBOX_SESSION_DIR=$(session_parent)
     self=$(launcher_self)
     # %q keeps arguments with spaces intact through tmux's shell — including
     # the --sandbox-ro=PATH and --sandbox-rw=PATH flags, which were consumed before the dispatch and
@@ -1788,8 +1793,9 @@ that speaks CONNECT) and refuses plain http, this machine's loopback, and
 this machine's own addresses. --sandbox-host-services allows the last of
 those, for a service on this machine the agent is meant to use; loopback
 stays closed. Under Docker it is an error: a Docker session is not restricted
-that way. A session's home and /tmp are kept in a directory under /tmp for as
-long as it runs; SANDBOX_SESSION_DIR names another local directory.
+that way. A session's home and /tmp are kept on this machine for as long as it
+runs, in a directory under \$TMPDIR, or under /tmp where that is not set;
+SANDBOX_SESSION_DIR names another local directory.
 
 The project is mounted inside the container at the same path it has on the
 host, so each project keeps its own agent memory, session history and
@@ -1813,7 +1819,7 @@ Environment:
   SANDBOX_RUNTIME=apptainer   same as --sandbox-runtime apptainer; the flag wins
   SANDBOX_HOST_SERVICES=1     same as --sandbox-host-services
   SANDBOX_SESSION_DIR=DIR     under Apptainer, keep a session's home and /tmp
-                              under DIR and not /tmp (a local disk)
+                              under DIR, not \$TMPDIR or /tmp (a local disk)
 USAGE
 }
 

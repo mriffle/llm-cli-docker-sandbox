@@ -140,7 +140,7 @@ names survive), and the fake is steered through its environment, so
 `common_setup` sets `SANDBOX_FAKE_KEEP_ENV='FAKE_*'`, a seam that lets those
 names through. It also pins what the launcher would otherwise read off the
 machine running the suite: `SANDBOX_SESSION_DIR` (or sessions would be kept
-in the real `/tmp`), `SANDBOX_FAKE_WSL_GPU`, `SANDBOX_FAKE_DEV_FUSE`, and it
+under the real `TMPDIR` or `/tmp`), `SANDBOX_FAKE_WSL_GPU`, `SANDBOX_FAKE_DEV_FUSE`, and it
 unsets `XDG_RUNTIME_DIR`. The fake records every invocation one after
 another, so a test that launches twice must look at the last launch alone:
 `launch` in `tests/integration/apptainer-launcher.bats` empties the records

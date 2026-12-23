@@ -511,7 +511,7 @@ Worth a line in a project's `CLAUDE.md` or `AGENTS.md`, so that an autonomous se
 ### What else is different
 
 - **Logins and memory are separate from Docker's.** Someone who uses both runtimes on one machine logs in to each. Under Apptainer they are directories in your home, readable by you alone, where Docker keeps volumes: see [What persists where](#what-persists-where).
-- **The image is read-only.** Under Docker a session can change the container's system directories for as long as it lasts; here it cannot. The session's home directory and `/tmp` are writable and, as under Docker, discarded when it ends. They are kept under `/tmp` on the host meanwhile; `SANDBOX_SESSION_DIR` names another local directory.
+- **The image is read-only.** Under Docker a session can change the container's system directories for as long as it lasts; here it cannot. The session's home directory and `/tmp` are writable and, as under Docker, discarded when it ends. They are kept on the host meanwhile, in a directory under `$TMPDIR`, or under `/tmp` where that is not set: a scheduler gives each job a `TMPDIR` of its own and removes it with the job, so a session killed with its job leaves nothing behind. `SANDBOX_SESSION_DIR` names another local directory.
 - **Codex is installed beside the image, not in it.** An Apptainer image cannot be rebuilt a layer at a time, so the launcher installs each Codex release into its own directory (a few seconds, at the launch after a release) and the session gets the current one read-only.
 - **Upgrading names the runtime.** `claude-sandbox --sandbox-upgrade` from an Apptainer session upgrades the Apptainer image; the plain install command upgrades Docker's and leaves the Apptainer image alone. The launcher tells you when its image was built by an older release, with the command to rebuild it.
 - **A GPU is passed through** the same way, found by a test container (Apptainer's `--nv`). On a site whose Apptainer gives *every* container the GPU, `--sandbox-no-gpu` cannot be honoured and is an error, not a quiet no-op.
@@ -722,7 +722,7 @@ Under the Apptainer runtime the same things are kept, in directories instead of 
 | `~/.local` | `claude-local/` | auto-updated Claude binary — permanent |
 | `~/.codex` | `codex-config/`, or `codex-profile-NAME/` | auth, `config.toml`, state DB — permanent |
 | `/opt/agent-sandbox/codex` | the current release in `codex-bin/`, read-only | replaced when Codex ships a release |
-| the rest of the home directory, and `/tmp` | a directory under `/tmp/agent-sandbox-<uid>/` on the host | discarded at session exit |
+| the rest of the home directory, and `/tmp` | a directory under `$TMPDIR/agent-sandbox-<uid>/` on the host, or under `/tmp` where `TMPDIR` is not set | discarded at session exit |
 | everything else | the image, read-only | changes only when the image is rebuilt |
 
 ### Why the project keeps its own path inside the container

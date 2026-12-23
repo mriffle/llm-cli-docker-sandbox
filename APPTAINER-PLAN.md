@@ -158,9 +158,10 @@
 > - **Not done, and said plainly:** a logged-in session. It needs an
 >   account. §8.3 has what the owner runs on the cluster before release,
 >   the login included.
-> - **Open with the owner** (§7): where a session's files are kept on the
->   host, and a read of the new wording. Neither is his decision until he
->   answers.
+> - **Put to the owner at the end of M2** (§7): where a session's files are
+>   kept on the host, which he answered (D36: `$TMPDIR` when set, else
+>   `/tmp`); and a read of the new wording, which is still the implementer's
+>   draft until he has read it.
 
 ---
 
@@ -246,6 +247,8 @@ decision owed: GPU passthrough (§5.6) and login profiles (§5.3).
 
 | D34 | **The message for a machine whose Apptainer is stopped by AppArmor is approved as built** (`explain_userns` in `src/lib/common.sh`; §5.3). It names the sysctl and the missing profile, says that Ubuntu's own `apptainer` package comes without one, and gives two remedies: the Apptainer project's packages "where they are available for your release", and an administrator loading a profile. Decided 2026-12-22, after M1 was built with it. | Owner's approval of the text as shown to him: "That text is fine." This is the case of §8.1, stock Ubuntu 23.10 and later, and will be the commonest refusal. What was put to him: it names the cause, promises no fix that may not exist for a release (the PPA does not serve 26.04 yet), and prints no `sudo` command. `tests/integration/apptainer-install.bats` holds the text whole, so that it changes only on purpose. |
 | D35 | **`--uninstall` removes the sandbox under every runtime it was set up for**, whether or not that is Docker alone: the launcher, each runtime's source file and image, and with `--purge` Docker's volumes and Apptainer's login directories together, listed and confirmed once (§5.3). Decided 2026-12-22, after M1 was built that way. | Owner's choice ("Let's go with option 1"), over reading "no runtime named means Docker" (D15, D17) as reaching `--uninstall`, which would have left an Apptainer-only user's uninstall removing nothing, and over also letting `--runtime` narrow it to one runtime. What was put to him: installing or upgrading the wrong runtime is the surprise worth a strict rule, and an uninstall that quietly leaves an image and its logins behind is the worse surprise the other way. Narrowing can be added later without changing this. |
+
+| D36 | **A session's own files go under `$TMPDIR` when that is set, and under `/tmp` otherwise**, in both cases as `agent-sandbox-<uid>/`; `SANDBOX_SESSION_DIR` still names another place and wins (§5.6). Decided 2026-12-22, at the end of M2, which had been built with `/tmp` always, as §5.6 first said. | Owner's choice, over `/tmp` always. What was put to him: a scheduler gives each job a `TMPDIR` of its own and removes it with the job (§8.2), and a job killed at its time limit kills the launcher before it can clean up, on a node nobody may launch from again, so nothing would ever sweep what it left in `/tmp`. On a desktop `TMPDIR` is normally not set and nothing changes. |
 
 ### 2.3 Settled by the implementer, not by the owner
 
@@ -443,6 +446,14 @@ these departs from what a section said, that section now says "As built":
   directory first). In the usual case there is then one directory to remove
   and one for a sweep to find. Which one takes a socket is found by starting
   the proxy: it leaves with status 1 when it cannot listen.
+- **How D36 is carried out, which he was not asked.** A `TMPDIR` that
+  cannot be used (not a directory, not writable, relative, or with a comma
+  or a colon in it) is passed over for `/tmp` without a word: it was not set
+  for this, and under tmux it may be the directory of a job that has ended.
+  What `SANDBOX_SESSION_DIR` names is used or refused, never passed over.
+  And a launch that makes a tmux session works the directory out itself and
+  hands it to the pane as `SANDBOX_SESSION_DIR`, because the pane's
+  `TMPDIR` is the tmux server's.
 - **The proxy is started in a session of its own** (`setsid`, where there is
   one). Measured: without it Ctrl-C in the terminal kills the proxy, which
   the shell starts in the launcher's process group, and a session that
@@ -1453,7 +1464,8 @@ The launcher cannot `exec`, because it must own the proxy's lifetime.
      move on when binding a test socket fails. On some clusters both
      `XDG_RUNTIME_DIR` and `/tmp` are NFS, where unix sockets do not work.
    - `work/` and `home/` live on local disk. Say where: local `/tmp` by
-     default, `SANDBOX_SESSION_DIR` to override. Home filesystems on clusters
+     default, `SANDBOX_SESSION_DIR` to override. (**Since D36:** `$TMPDIR`
+     when it is set, then `/tmp`.) Home filesystems on clusters
      are often NFS, and `home/` takes cargo and npm caches.
    - `life.fifo` is the lifeline.
 3. **Scrub the environment** for both `apptainer` invocations, down to an
@@ -1604,7 +1616,8 @@ the steps above.
 1. *Cheap refusals* (`apptainer_nest_precheck`): `--sandbox-apptainer` with
    an image that has no Apptainer, or a machine with no `/dev/fuse`.
 2. *The session directory* (`apptainer_session_begin`):
-   `${SANDBOX_SESSION_DIR:-/tmp}/agent-sandbox-<uid>/`, mode 0700, refused if
+   `agent-sandbox-<uid>/` under `SANDBOX_SESSION_DIR`, else under `$TMPDIR`,
+   else under `/tmp` (D36; `session_parent`), mode 0700, refused if
    it is a link or somebody else's. In it a lock file `s.<host>.XXXXXXXX`,
    held on descriptor 8 for the launcher's life, and the directory of the
    same name with `.d`: `work/`, `home/`, `rt/sock/`, `rt/life.fifo`,
@@ -2361,12 +2374,9 @@ to be the longest milestone by a wide margin.
       launcher's cleanup short (§10).
   - **What is put to the owner at the end of M2.** One question at a time,
     and none of it is his decision until he answers:
-    1. *Where a session's home and `/tmp` are kept on the host.* Built as
-       §5.6 says: `/tmp/agent-sandbox-<uid>`, with `SANDBOX_SESSION_DIR` to
-       name another place. §8.2 raised `TMPDIR`: under a scheduler it is the
-       job's own directory, removed with the job, which is also what would
-       remove a session's files when a job is killed at its time limit and
-       no later launch on that node ever sweeps them.
+    1. *Where a session's home and `/tmp` are kept on the host.* It was
+       built as §5.6 first said, `/tmp` always. **Answered: `$TMPDIR` when
+       set, `/tmp` otherwise (D36)**, and built that way since.
     2. *The wording.* Every new message is the implementer's draft: the two
        paragraphs of `--sandbox-help`, the refusals of §5.5, the hints,
        doctor's lines, and the README's section.
@@ -2379,7 +2389,8 @@ to be the longest milestone by a wide margin.
       v1.8.1 among them and none of those files edited, and 43 against real
       Apptainer (20 of the installer's, 23 of sessions). All pass. After the
       last change to the launcher, the unit tier, the launcher's own
-      integration files and the 23 session tests were run again.
+      integration files and the 23 session tests were run again. After
+      D36, the same again, with a test more in each.
     - the Darwin sweep of the unit and integration tiers
     - the new functions under the real `bash:3.2` image: the `--mount`
       quoting, the depth order, the scrub
@@ -2653,6 +2664,7 @@ is public and the report was given to work from, not to publish.
   put them where the site expects a job's scratch files and get them
   cleaned up with the job. Where a session's files go is something a user
   can see, so it is a question for the owner when M2 reaches it.
+  **Asked at the end of M2, and answered: `TMPDIR` when set (D36).**
 
 ### 8.3 Before release: the finished launcher on the cluster
 
@@ -2672,7 +2684,7 @@ SANDBOX_E2E_HOME="$HOME" tools/test.sh e2e-apptainer  # about ten minutes
 ```
 
 That is both files of the real-Apptainer tier: `install.bats` (the builds,
-containers started by hand, the proxy) and `real-apptainer.bats` (23 tests,
+containers started by hand, the proxy) and `real-apptainer.bats` (24 tests,
 every session started by the launcher). `SANDBOX_E2E_HOME` puts the second
 file's images, logins and Codex under a directory it makes in the given one
 and removes afterwards, so they are on the home filesystem (GPFS there) and
@@ -2897,7 +2909,7 @@ codex-sandbox --sandbox-runtime=apptainer login --device-auth
   - Run the real launcher end to end (e.g. `claude-sandbox --sandbox-runtime=apptainer --version`).
     Apptainer needs no `-it`, so this is possible.
 - **As built for M2:**
-  - `tests/integration/apptainer-launcher.bats`, 75 tests, every "at launch"
+  - `tests/integration/apptainer-launcher.bats`, 79 tests, every "at launch"
     item above. Staged by hand for speed (an image, its record, the filters
     and the login directories), with one test that runs the installer itself
     and starts a session from what it made.
@@ -2906,7 +2918,7 @@ codex-sandbox --sandbox-runtime=apptainer login --device-auth
   - `tests/unit/launcher-lists.bats` gains Apptainer's rendering of the
     neutral lists: the `--mount` quoting, the depth order, the scrub. The
     macOS job runs these under bash 3.2.
-  - `tests/e2e-apptainer/real-apptainer.bats`, 23 tests, in the tier and the
+  - `tests/e2e-apptainer/real-apptainer.bats`, 24 tests, in the tier and the
     CI job M1 made. It is beside `install.bats`, not in `tests/e2e` as the
     list above has it. To look inside a session the launcher started, the
     test leaves a script in the login's own `claude-local/bin` as `claude`.

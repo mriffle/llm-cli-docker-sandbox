@@ -272,3 +272,39 @@ apptainer_fragment() {
     done
     reserved_container_path /opt/agent-sandbox
 }
+
+@test "apptainer lists: a session's files go where SANDBOX_SESSION_DIR says, then under TMPDIR, then under /tmp" {
+    apptainer_fragment
+    mkdir -p "$TESTDIR/job" "$TESTDIR/named"
+    # The scheduler's directory for a job, when there is one.
+    unset SANDBOX_SESSION_DIR
+    TMPDIR="$TESTDIR/job"
+    [ "$(session_parent)" = "$TESTDIR/job" ]
+    [ "$(session_base)" = "$TESTDIR/job/agent-sandbox-$(id -u)" ]
+    # As macOS writes it.
+    TMPDIR="$TESTDIR/job/"
+    [ "$(session_parent)" = "$TESTDIR/job" ]
+    unset TMPDIR
+    [ "$(session_parent)" = /tmp ]
+    # The setting wins, and is taken as given: it is refused later if it
+    # cannot be used, and never passed over.
+    TMPDIR="$TESTDIR/job"
+    SANDBOX_SESSION_DIR="$TESTDIR/named"
+    [ "$(session_parent)" = "$TESTDIR/named" ]
+    SANDBOX_SESSION_DIR="$TESTDIR/not-there"
+    [ "$(session_parent)" = "$TESTDIR/not-there" ]
+}
+
+@test "apptainer lists: a TMPDIR that cannot be used is passed over for /tmp" {
+    apptainer_fragment
+    unset SANDBOX_SESSION_DIR
+    local bad
+    mkdir -p "$TESTDIR/a:b" "$TESTDIR/c,d"
+    : > "$TESTDIR/a-file"
+    # Stale, as a job's directory is once the job has ended; a file; a name
+    # Apptainer cannot be given; a relative path; and empty.
+    for bad in "$TESTDIR/gone" "$TESTDIR/a-file" "$TESTDIR/a:b" "$TESTDIR/c,d" relative/path ''; do
+        TMPDIR=$bad
+        [ "$(session_parent)" = /tmp ] || fail_with "TMPDIR=$bad gave $(session_parent)"
+    done
+}

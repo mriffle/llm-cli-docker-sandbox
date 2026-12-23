@@ -448,6 +448,20 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
     grep -qxF 'cred: password=ghp_s3cret$HOME`id`"q' "$BATS_TEST_TMPDIR/out" || fail_with "the token did not arrive byte for byte"
 }
 
+@test "given: with no setting, a session's home and /tmp are under TMPDIR on the host, and gone afterwards" {
+    unset SANDBOX_SESSION_DIR
+    mkdir -p "$E2E_TMP/job"
+    stand_in 'echo here > /tmp/marker; echo here > "$HOME/marker"; sleep 2'
+    TMPDIR="$E2E_TMP/job" "$LAUNCH" > "$BATS_TEST_TMPDIR/out" 2>&1 &
+    BG=$!
+    local i=0
+    while [ -z "$(ls "$E2E_TMP/job/agent-sandbox-$(id -u)"/*.d/home/marker 2>/dev/null)" ] && [ "$i" -lt 150 ]; do sleep 0.1; i=$((i + 1)); done
+    [ -n "$(ls "$E2E_TMP/job/agent-sandbox-$(id -u)"/*.d/home/marker 2>/dev/null)" ] || fail_with "the session's home is not under TMPDIR: $(cat "$BATS_TEST_TMPDIR/out")"
+    [ -n "$(ls "$E2E_TMP/job/agent-sandbox-$(id -u)"/*.d/work/*/marker 2>/dev/null)" ] || fail_with "the session's /tmp is not under TMPDIR"
+    wait "$BG"; BG=''
+    [ -z "$(ls -A "$E2E_TMP/job/agent-sandbox-$(id -u)")" ] || fail_with "left under TMPDIR: $(ls -A "$E2E_TMP/job/agent-sandbox-$(id -u)")"
+}
+
 @test "given: the login and the binary persist from one session to the next, and the rest of the home does not" {
     stand_in 'echo kept > "$HOME/.claude/marker"; echo kept > "$HOME/.local/marker"; echo gone > "$HOME/scratch"; echo gone > /tmp/scratch'
     run "$LAUNCH"

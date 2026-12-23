@@ -421,10 +421,38 @@ APT_LIVE=''         # non-empty while the session itself is running
 APT_SIF=''
 APT_SECCOMP=''      # the filter this session runs under, as a file in APT_SESS
 
-# Local disk, because the home in it takes cargo's and npm's caches and a
-# home directory on a cluster is often a network filesystem.
+# Where session directories go: SANDBOX_SESSION_DIR when that is set, then
+# $TMPDIR, then /tmp. Local disk in each case, because the home in it takes
+# cargo's and npm's caches and a home directory on a cluster is often a
+# network filesystem.
+#
+# TMPDIR before /tmp because of what a scheduler does with it: a job gets a
+# directory of its own there and loses it when the job ends. A launcher that
+# is killed with its job at the time limit cleans nothing up, and on a
+# compute node nobody launches from again nothing would ever sweep /tmp.
+#
+# A TMPDIR that cannot be used is passed over without a word, for /tmp: it
+# was not set for this, and it may be stale, or have in its name a comma or a
+# colon that Apptainer cannot be given. What SANDBOX_SESSION_DIR names is
+# used or refused, never passed over.
+session_parent() {
+    local dir
+    if [ -n "${SANDBOX_SESSION_DIR:-}" ]; then
+        printf '%s' "$SANDBOX_SESSION_DIR"
+        return 0
+    fi
+    dir=${TMPDIR:-}
+    [ "$dir" = / ] || dir=${dir%/}
+    case "$dir" in
+        ''|*[:,]*) dir='' ;;
+        /*) { [ -d "$dir" ] && [ -w "$dir" ]; } || dir='' ;;
+        *) dir='' ;;
+    esac
+    printf '%s' "${dir:-/tmp}"
+}
+
 session_base() {
-    printf '%s/agent-sandbox-%s' "${SANDBOX_SESSION_DIR:-/tmp}" "$(id -u)"
+    printf '%s/agent-sandbox-%s' "$(session_parent)" "$(id -u)"
 }
 
 apptainer_remove_session() {
@@ -458,7 +486,7 @@ apptainer_sweep() {
 
 apptainer_session_begin() {
     local parent base lock tries=0 arch
-    parent=${SANDBOX_SESSION_DIR:-/tmp}
+    parent=$(session_parent)
     base=$(session_base)
     # --home takes source:destination, and --security a list.
     case "$base" in
@@ -1218,7 +1246,7 @@ apptainer_doctor() {
     fi
 
     base=$(session_base)
-    free=$(df -Pk "${SANDBOX_SESSION_DIR:-/tmp}" 2>/dev/null | awk 'NR == 2 { printf "%d", $4 / 1048576 }')
+    free=$(df -Pk "$(session_parent)" 2>/dev/null | awk 'NR == 2 { printf "%d", $4 / 1048576 }')
     printf "  session files       %s (%s GB free) — a session's home and /tmp, removed when it ends\n" "$base" "${free:-?}"
 
     # From here on, containers. The same look the installer takes before it

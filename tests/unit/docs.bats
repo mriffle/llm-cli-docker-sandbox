@@ -541,8 +541,12 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
     grep -q 'prefix="$AGENT-profile-"' "$REPO_ROOT/src/lib/common.sh"
     grep -q "printf '%s/codex-bin'" "$REPO_ROOT/src/assets/codex-sandbox"
     grep -q "printf '%s/codex-bin'" "$REPO_ROOT/src/codex.sh"
-    assert_file_contains "$f" '/tmp/agent-sandbox-<uid>/'
-    grep -q "printf '%s/agent-sandbox-%s' \"\${SANDBOX_SESSION_DIR:-/tmp}\"" "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+    # A session's own files: under TMPDIR, then /tmp, as the README says (D36).
+    assert_file_contains "$f" '$TMPDIR/agent-sandbox-<uid>/'
+    assert_file_contains "$f" 'or under `/tmp` where `TMPDIR` is not set'
+    grep -q "printf '%s/agent-sandbox-%s' \"\$(session_parent)\"" "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+    grep -q 'dir=${TMPDIR:-}' "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+    grep -q 'printf '"'"'%s'"'"' "${dir:-/tmp}"' "$REPO_ROOT/src/assets/launcher-apptainer.sh"
 }
 
 @test "the same profile-name rule is written in both launchers and both installers, and for Apptainer's directories too" {
