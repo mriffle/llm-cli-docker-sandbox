@@ -657,6 +657,22 @@ EOF
     ! grep -q new-session "$FAKE_TMUX_LOG"
 }
 
+@test "session: that refusal sees through a link to where the session's files are kept" {
+    # Mount sources are physical paths. What they are compared with has to
+    # be too, or a scratch directory reached through a link is not noticed:
+    # on macOS every temporary directory is one.
+    mkdir -p "$TESTDIR/real-scratch" "$TESTDIR/real-scratch/data"
+    ln -s "$TESTDIR/real-scratch" "$TESTDIR/scratch-link"
+    SANDBOX_SESSION_DIR="$TESTDIR/scratch-link" launch --sandbox-runtime=apptainer --sandbox-ro "$TESTDIR/real-scratch"
+    assert_status 1
+    assert_output_contains "where a session's own files are kept"
+    refute_container
+    # Beside it is fine.
+    SANDBOX_SESSION_DIR="$TESTDIR/scratch-link" launch --sandbox-runtime=apptainer --sandbox-ro "$TESTDIR/real-scratch/data"
+    assert_success
+    assert_session
+}
+
 @test "session: a session directory Apptainer cannot be given, or that is somebody else's, is refused" {
     mkdir -p "$TESTDIR/a:b"
     SANDBOX_SESSION_DIR="$TESTDIR/a:b" launch --sandbox-runtime=apptainer

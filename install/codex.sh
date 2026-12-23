@@ -5248,10 +5248,15 @@ path_within() {
 
 # Why SRC cannot be mounted under this runtime, or nothing when it can.
 apptainer_mount_refusal() {
-    local src=$1 state base
+    local src=$1 state base parent
+    # Physical paths on both sides, as SRC is: on macOS /var is /private/var,
+    # and anywhere a scratch directory may be reached through a link. The
+    # session directory need not exist yet, so it is its parent that is
+    # resolved.
     state=$(resolve_host_path "$(apptainer_state_dir)") || state=$(apptainer_state_dir)
     base=$(session_base)
-    base=$(resolve_host_path "$base") || base=$(session_base)
+    parent=$(resolve_host_path "${base%/*}") || parent=${base%/*}
+    base="${parent%/}/${base##*/}"
     if path_within "$state" "$src"; then
         printf '%s contains %s, where the sandbox keeps its image and every login' "$src" "$state"
     elif path_within "$base" "$src"; then
@@ -6100,7 +6105,7 @@ apptainer_doctor() {
     # What a module system or a shell profile has exported for Apptainer.
     # None of it reaches a session; it is listed because it is the first
     # thing to rule out when a plain `apptainer` behaves differently.
-    names=$(env | sed -n -e 's/^\(APPTAINER[A-Za-z0-9_]*\)=.*/\1/p' -e 's/^\(SINGULARITY[A-Za-z0-9_]*\)=.*/\1/p' | sort | tr '\n' ' ')
+    names=$(env | sed -n -e 's/^\(APPTAINER[A-Za-z0-9_]*\)=.*/\1/p' -e 's/^\(SINGULARITY[A-Za-z0-9_]*\)=.*/\1/p' | LC_ALL=C sort | tr '\n' ' ')
     [ -z "$names" ] || printf '  environment         set here and kept out of a session: %s\n' "$names"
     if [ -n "$conf" ] && [ -r "$conf" ]; then
         grep -E '^[[:space:]]*(always use nv|bind path)[[:space:]]*=' "$conf" 2>/dev/null | while IFS= read -r line; do

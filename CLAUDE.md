@@ -248,7 +248,11 @@ runs under `pwsh` on the Linux runner.
   whose temp tree is `/var/folders` = `/private/var/folders`, the home-directory
   refusal silently stopped applying. Likewise `/etc`, `/tmp` and `/var` on
   macOS resolve into `/private`, so a test that expects `/etc` to be treated
-  as a system path passes on Linux and fails there.
+  as a system path passes on Linux and fails there. It happened again in
+  M2: the Apptainer path refuses a mount that takes in the directory a
+  session's files are kept in, and resolved that directory only if it
+  existed, which before the first session it does not. The macOS job caught
+  it; resolve the parent.
 - **One mount point is one project identity.** Both agents key their
   per-project state on the working directory *string* — Claude Code's
   `~/.claude/projects/<cwd-slugified>/` (session transcripts *and* memory), the

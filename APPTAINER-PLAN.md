@@ -2345,7 +2345,52 @@ to be the longest milestone by a wide margin.
     3. *What he may overrule without being asked*: the choices of §2.3,
        M1's three among them.
   - **What was run** (2026-12-22, WSL2, Docker Desktop 29.1.3, Apptainer
-    1.4.5 with a subordinate ID range): see the end of this entry.
+    1.4.5 with a subordinate ID range):
+    - `tools/test.sh` whole: build, lint, 155 unit tests, 597 integration
+      tests, 76 end-to-end tests against real Docker, the upgrade from
+      v1.8.1 among them and none of those files edited, and 43 against real
+      Apptainer (20 of the installer's, 23 of sessions). All pass. After the
+      last change to the launcher, the unit tier, the launcher's own
+      integration files and the 23 session tests were run again.
+    - the Darwin sweep of the unit and integration tiers
+    - the new functions under the real `bash:3.2` image: the `--mount`
+      quoting, the depth order, the scrub
+    - **Real sessions, started by the launcher**: `claude --version` with
+      the first-launch install through the relay and the proxy; a request to
+      Anthropic's API with a key that is not one, answered by the API; Codex
+      installed through the proxy and run from its read-only bind; every
+      control of §6 looked at from inside a session; the `clone3` helper;
+      a git credential with shell characters in it, arriving whole and on no
+      command line; profiles and what they share; `--sandbox-apptainer`
+      with an inner `pull`, `exec --containall` and `build`; the GPU of this
+      machine under the session's own filter; the launcher stopped and
+      killed; Ctrl-C; doctor.
+    - **By hand, not in a test:** Claude Code's interactive first-run screen
+      under the launcher with a terminal (`script`), which rendered; closing
+      that terminal on it; `--sandbox-tmux-detached` with a real tmux on a
+      socket of its own, from a server started under Docker settings; the
+      session script in `MANUAL.md` (it is a test now); the tier with
+      `SANDBOX_E2E_HOME` set.
+  - **Not run, or not reachable from here:**
+    - **A logged-in session** (§8 item 5). It needs an account. The owner's
+      own credentials are on this machine and were not copied into a
+      sandbox: a token refreshed there could end his other sessions. What
+      has been seen is everything up to the login: the screen, the API
+      answering, and the same hosts and HTTP stack a login uses. §8.3 has
+      the commands for him.
+    - **Anything but this machine and CI's runner**, with the launcher: an
+      Enterprise Linux kernel, a setuid install, NFS, Lustre, arm64, a
+      native-Linux GPU, a node behind a site proxy. The cluster (§8.2) has
+      run the spike's harness, not this launcher: §8.3.
+    - **A machine where a session is refused for real** (no
+      `--network=none`, no seccomp support, a site that forces the GPU).
+      Each is staged through the fake.
+    - **macOS and bash 3.2, except in CI** and in the `bash:3.2` image for
+      the functions named above. Nothing of Apptainer runs on macOS; the
+      macOS job runs the launcher's Apptainer path against the fake with
+      the platform pinned.
+    - **A `flock`-less Linux.** The launcher then sweeps nothing and locks
+      nothing; that branch is run only on macOS, against the fake.
   - the release: the one merge into `main` (D24), when the owner says so.
     **It is v1.9.0 (D25)**, or the next free minor number if a fix released
     from `main` in the meantime has taken that one. The notes lead with the
