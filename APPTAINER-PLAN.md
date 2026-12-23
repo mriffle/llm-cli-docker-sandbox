@@ -2947,7 +2947,12 @@ Apptainer 1.4.5):
   real terminal, `stty` and the window size as before, and `TIOCSTI`
   refused there with EPERM. `tools/apptainer-cluster-check.sh` whole, with
   its four new checks: 70 ok, none failing.
-- CI on the branch: see §7's list of runs.
+- **CI, started by hand on the branch: all six jobs pass at `ed5dfc1`.**
+  The `apptainer` job ran the two new real-session tests on Apptainer
+  1.6.1 (Ubuntu 24.04): the new filters load there, both terminal requests
+  are refused under both of them, and the planted link is not followed.
+  The macOS job ran the new launcher and installer tests on bash 3.2 and
+  BSD userland, in 15 of its 25 minutes.
 - **Not run by anyone:** the injection itself on a kernel that allows it;
   the new filters on any Apptainer but 1.4.5 here and CI's 1.6.1; any of
   this on the owner's cluster, whose kernel (5.15) is one the terminal
