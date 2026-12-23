@@ -400,13 +400,16 @@ these departs from what a section said, that section now says "As built":
   path of the state directory would split it. A missing profile is refused
   before anything is started.
 - **A session's lock is a file beside its directory, not in it**:
-  `<base>/s.XXXXXXXX` and `<base>/s.XXXXXXXX.d`. A lock inside the directory
+  `<base>/s.<host>.XXXXXXXX` and the same with `.d`. A lock inside the directory
   cannot be made in the same step as the directory, and a sweep that found
   the directory first would take the lock and delete a session that was
   starting. The sweep goes by the lock files; a directory with none is never
   touched. A launcher re-checks that its lock file still exists after
   locking it, since a sweep can still win the moment between the two.
-  Without `flock` nothing is swept at all.
+  Without `flock` nothing is swept at all. The machine's name is in both
+  names, and a launch sweeps only its own machine's: `SANDBOX_SESSION_DIR`
+  may name a filesystem that nodes share, where a lock held on one node is
+  not certain to be seen on another.
 - **The session directory is tried first for the socket**, then
   `$XDG_RUNTIME_DIR`, then the state directory (§5.6 step 2 had the runtime
   directory first). In the usual case there is then one directory to remove
@@ -1379,6 +1382,34 @@ existing tests.
     own "a parameter cannot be found that matches parameter name 'Runtime'".
   - A Windows user who names no runtime sees no change (D16).
 
+**As built** (2026-12-22; `launcher_main`, and "which runtime" in
+`src/assets/launcher-common.sh`). §2.3 has the reason for each departure.
+
+- `--sandbox-runtime X`, `--sandbox-runtime=X` and `--sandbox-host-services`
+  are consumed in the prefix loop and set `SANDBOX_RUNTIME` and
+  `SANDBOX_HOST_SERVICES`. `resolve_runtime` then makes it `docker` or
+  `apptainer`, or stops: a name that is neither is refused, and the message
+  says whether the flag or the variable gave it.
+- **Two dispatchers, and Docker's functions as they were.** `ensure_runtime`
+  is `ensure_docker_and_image` or, under Apptainer, `require_sif`, the mount
+  check and the login directories. `start_session` is `pre_run_hook` and
+  `run_container`, or `apptainer_session`. `tmux_launch` and `launcher_main`
+  call those two. Listing and deleting logins, doctor and the upgrade branch
+  on `RUNTIME` where they are called. Nothing Docker-only is reached under
+  Apptainer: an Apptainer launch on a machine with Docker leaves the fake
+  `docker`'s log empty.
+- **`require_image` says its three errors as it did**, and then
+  `apptainer_hint`. With no Apptainer on the machine that prints nothing.
+- **`runtime_refusal`** is the settings that belong to one runtime:
+  Apptainer anywhere but Linux, `--sandbox-docker` under Apptainer,
+  `--sandbox-host-services` under Docker. Each in two wordings, flag and
+  variable.
+- **PowerShell:** `Get-RuntimeRefusal` in the launcher and `Assert-Runtime`
+  in the installer's library.
+- **Tests:** `tests/integration/apptainer-launcher.bats` ("runtime:",
+  "settings:", "tmux:"), `docker-differences.bats` for what a Docker user
+  sees, `powershell.bats` ("the second runtime").
+
 ### 5.6 Launcher: the Apptainer run path (M2)
 
 The launcher cannot `exec`, because it must own the proxy's lifetime.
@@ -1537,6 +1568,48 @@ daemon does not start in the session.
     affected. Doctor still reports the site's setting.
   - This is Apptainer only. Under Docker `--sandbox-no-gpu` always works,
     and nothing about it changes (D16).
+
+**As built** (2026-12-22; `src/assets/launcher-apptainer.sh`, in the order
+`apptainer_session` runs it). §2.3 has the reason for each departure from
+the steps above.
+
+1. *Cheap refusals* (`apptainer_nest_precheck`): `--sandbox-apptainer` with
+   an image that has no Apptainer, or a machine with no `/dev/fuse`.
+2. *The session directory* (`apptainer_session_begin`):
+   `${SANDBOX_SESSION_DIR:-/tmp}/agent-sandbox-<uid>/`, mode 0700, refused if
+   it is a link or somebody else's. In it a lock file `s.<host>.XXXXXXXX`,
+   held on descriptor 8 for the launcher's life, and the directory of the
+   same name with `.d`: `work/`, `home/`, `rt/sock/`, `rt/life.fifo`,
+   `proxy.log`, `seccomp.json`, `login`, `session.pid`. Stale ones are swept
+   first, by lock. The EXIT trap is set here.
+3. *The GPU* (`apptainer_gpu_args`) and *nesting* (`apptainer_nest_args`),
+   each a container under the session's own options. No secret exists yet.
+4. *The proxy* (`apptainer_proxy_start`): the lifeline opened read-write on
+   descriptor 9, then `setsid apptainer exec` with the common options, the
+   filter, the two resolver files, the socket directory and the lifeline, and
+   the three options of §5.7. It waits up to 30 s for `ready`. A proxy that
+   leaves with status 1 has the next place tried for its socket; any other
+   failure ends the launch with the proxy's own last lines.
+5. *What the agent needs first* (`agent_apptainer_prepare`): for Codex, the
+   install of §5.8, through the proxy.
+6. *The environment*: the git identity and credential, then the proxy
+   variables and `SANDBOX_NETWORK=proxy`, into the neutral list of §5.4.
+7. *The binds*: the project, the launcher's own (`agent_apptainer_binds`),
+   `/egress` read-only, the `--sandbox-ro` and `--sandbox-rw` paths,
+   `/dev/fuse` and the WSL2 GPU paths where asked for; sorted by depth, each
+   a `--mount`.
+8. *The session* (`apptainer_container run ...`): in a subshell that
+   un-exports everything but six names, exports the list as
+   `APPTAINERENV_*`, leaves its process ID in the session directory, closes
+   every descriptor above 2, and execs `apptainer`. Ctrl-C is the session's
+   from here until it ends.
+9. *Cleanup* (`apptainer_cleanup`, also the EXIT trap): end a session that
+   is still running, close the lifeline, wait up to 2 s for the proxy and
+   then end it, remove the directory and the lock.
+
+**Measured on this machine** (WSL2, Apptainer 1.4.5): a launch that finds
+everything in place takes 1.4 s to `claude --version`, with a GPU probe in
+it; a container start alone is under 0.1 s.
 
 ### 5.7 Egress proxy and relay (contract fixed in M1, because it lives in the image)
 
@@ -1713,6 +1786,11 @@ up with it.
   the lifeline, and `claude install` into an empty home.
 - **Not done:** a connection limit, and any timeout on an idle tunnel.
   Only the session's own user can reach the socket.
+- **Changed in M2, without changing the contract:** the relay takes SIGINT
+  and SIGQUIT and carries on. An interrupt typed at the terminal goes to
+  every process in the foreground, the relay among them, and a session that
+  survived it had no network left (found by `real-apptainer.bats`). An image
+  built before this still starts and still works; it has the old relay.
 
 ### 5.8 Codex under Apptainer (M2, not later)
 
@@ -1732,6 +1810,27 @@ up with it.
   Apptainer it updates the state dir.
 - Codex's localhost login callback can't work under either runtime. Keep
   pointing users at device auth.
+
+**As built** (2026-12-22; `agent_apptainer_prepare` in
+`src/assets/codex-sandbox`).
+
+- `<state>/apptainer/codex-bin/<version>/` is what `npm install -g --prefix`
+  made, and `codex-bin/current` is a link to the version in use. A session
+  binds the directory the link names, read-only, at
+  `/opt/agent-sandbox/codex`.
+- The registry is asked from the host, as Docker's hook asks it. A new
+  version is installed **through the proxy, in a container under a session's
+  options** whose only writable bind is the new version's own directory
+  (§2.3), into `.new.<pid>`, checked with `codex --version`, moved into
+  place whole, and then the link is switched (`mv -T`, one step).
+- One install at a time, by `flock` on `codex-bin/.lock` where there is
+  `flock`; without it two launches download the same thing twice and both
+  end up right.
+- A failed install runs the version there is and says so. With none
+  installed, the launch stops: there is nothing to run.
+- The version in use and the one before it are kept.
+- Measured: 4 s for the install, 5.9 s for the whole first launch, 1.4 s
+  for the next.
 
 ### 5.9 Doctor (M2)
 
@@ -1758,6 +1857,24 @@ Doctor must not return early when Docker is absent.
 For a Docker launch, the Apptainer section is one line when Apptainer is not
 set up (present or not, and the hint of §5.5 if present), and it starts no
 container. The Docker section's own lines do not change (§5.10).
+
+**As built** (2026-12-22; `apptainer_doctor`). In order: the runtime; a
+Docker sandbox beside it, if there is one; Apptainer's version and whether a
+setuid starter is installed; any `APPTAINER*` or `SINGULARITY*` variable
+exported here; the site configuration's `always use nv` and `bind path`
+lines; the image, which release built it, whether Apptainer is in it; the
+filter; for Codex, which Codex is installed; each login directory and its
+mode; the shared directories and other profiles; where a session's files go
+and how much room there is. Then, from containers: the filter, privileges
+and network of a container under a session's options (and, when one will
+not start, which option this Apptainer refuses); a request to the agent's
+own API host through the relay and the proxy; whether the host's own
+addresses are allowed for this launch; the GPU; nesting. It ends non-zero
+when a protection is missing. It does not say whether the account can build
+(§2.3). The whole report takes about 2 s here.
+
+For a Docker launch the line is `doctor_apptainer_line`: "also set up",
+"not set up (Apptainer N is installed; ...)" or "not set up", on Linux only.
 
 ### 5.10 Docker stays as it is (D16)
 
@@ -1802,6 +1919,21 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
 - An error about Docker being unavailable gains a hint, **only on a machine
   where Apptainer is present** (D15). Everywhere else, macOS and Windows
   included, it is byte for byte today's.
+- **From M2, and each held by a test that names it**
+  (`tests/integration/docker-differences.bats`):
+  - `--sandbox-help` has every line it had, in order, and more: two
+    flags, two paragraphs, three variables. The test holds the added text
+    whole.
+  - `--sandbox-doctor` has one line more, on Linux, directly after the
+    `docker` line; on macOS none.
+  - A tmux pane's command line carries three more settings, empty, after
+    the ones v1.8.1 wrote. Nobody reads it; it is listed because the
+    parity file compared it.
+  - `SANDBOX_HOST_SERVICES=1` in the environment stops a Docker launch
+    (D29). Nobody has it set: the name is new.
+  - The PowerShell launcher's `--sandbox-help` and the PowerShell
+    installer's `-Help` each describe one more option, and
+    `--sandbox-runtime` is no longer passed to the agent as an argument.
 
 **Rules that keep it so:**
 1. **The installer never turns to Apptainer** (D15, §5.3). No flag means
@@ -1864,14 +1996,14 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
 | Rule | Check |
 |---|---|
 | 3, `SANDBOX_WORKDIR` | `launcher.bats` ("used as given", "refused where it would hide"), `powershell.bats`, `launcher-lists.bats`, and the parity file's "where the project is mounted" |
-| 4, reserved paths | `launcher.bats`, `launcher-lists.bats`; the Apptainer-only half is M2's |
-| 5, names | the parity file compares the container's name and the tmux commands with v1.8.1's |
+| 4, reserved paths | `launcher.bats`, `launcher-lists.bats`; the Apptainer-only half is in `apptainer-launcher.bats` ("the project at a path Apptainer uses", "SANDBOX_WORKDIR is refused"), each with its Docker counterpart in the same test |
+| 5, names | the parity file compares the container's name with v1.8.1's; `docker-differences.bats` and `apptainer-launcher.bats` ("tmux:") hold the tmux session's |
 | 6, ownership | `upgrade.bats` (each mount point's owner and mode against v1.8.1's image), `images.bats`, and `real-docker.bats` unmodified |
 | 7, one layer | `image-layout.bats` (layer lists before and after a version bump), `images.bats` |
 | 8, the Dockerfile changes once | nothing automatic; M1 and M2 must not touch a Docker step |
 | 9, launcher and image | `upgrade.bats` (this tree's launcher on the v1.8.1 image, for real), `launcher.bats` ("names the image's own layout") |
-| 10, no new work | the parity file: an extra docker command is a difference |
-| 11, no argv change | `tests/integration/docker-parity.bats`: 19 groups of scenarios, each run by v1.8.1's launcher and by this tree's, with every docker command, the container's environment, the tmux commands, the output and the exit status compared whole |
+| 10, no new work | the parity file: an extra docker command is a difference. That Apptainer is not looked at: `docker-differences.bats` (doctor runs `apptainer --version` and nothing else) and `apptainer-launcher.bats` (a failed Docker launch with Apptainer set up leaves the fake `apptainer` unrun) |
+| 11, no argv change | `tests/integration/docker-parity.bats`: 18 groups of scenarios since M2 moved three kinds to `docker-differences.bats`, each run by v1.8.1's launcher and by this tree's, with every docker command, the container's environment, the tmux commands, the output and the exit status compared whole |
 
 Rules 1 and 2 are the installer's, and M1's to test.
 
@@ -2188,6 +2320,32 @@ to be the longest milestone by a wide margin.
   - a `tools/test.sh` `e2e-apptainer` tier
   - an `apptainer` CI job
   - docs: README, MANUAL, WINDOWS, CLAUDE.md
+  - **Built, 2026-12-22.** Everything above exists, with the differences
+    §2.3 lists. `real-apptainer.bats` is in `tests/e2e-apptainer`, beside the
+    installer's file, in the tier and the CI job M1 made.
+  - **What a real Apptainer found that the fake could not**, as in M1:
+    - Ctrl-C in the terminal killed the proxy, and then the relay inside
+      the session (§2.3, §5.7).
+    - `/home/node` is still in the image after `userdel node`: an empty
+      directory of the base image's, and harmless, but a test that expected
+      `/home` to hold `agent` alone was wrong.
+    - A terminal that goes away sends two signals, and the second cut the
+      launcher's cleanup short (§10).
+  - **What is put to the owner at the end of M2.** One question at a time,
+    and none of it is his decision until he answers:
+    1. *Where a session's home and `/tmp` are kept on the host.* Built as
+       §5.6 says: `/tmp/agent-sandbox-<uid>`, with `SANDBOX_SESSION_DIR` to
+       name another place. §8.2 raised `TMPDIR`: under a scheduler it is the
+       job's own directory, removed with the job, which is also what would
+       remove a session's files when a job is killed at its time limit and
+       no later launch on that node ever sweeps them.
+    2. *The wording.* Every new message is the implementer's draft: the two
+       paragraphs of `--sandbox-help`, the refusals of §5.5, the hints,
+       doctor's lines, and the README's section.
+    3. *What he may overrule without being asked*: the choices of §2.3,
+       M1's three among them.
+  - **What was run** (2026-12-22, WSL2, Docker Desktop 29.1.3, Apptainer
+    1.4.5 with a subordinate ID range): see the end of this entry.
   - the release: the one merge into `main` (D24), when the owner says so.
     **It is v1.9.0 (D25)**, or the next free minor number if a fix released
     from `main` in the meantime has taken that one. The notes lead with the
@@ -2409,6 +2567,54 @@ is public and the report was given to work from, not to publish.
   cleaned up with the job. Where a session's files go is something a user
   can see, so it is a question for the owner when M2 reaches it.
 
+### 8.3 Before release: the finished launcher on the cluster
+
+§11 wants the finished launcher run on something that is not WSL2, and the
+owner runs that himself. What he needs is on the branch. It installs
+nothing into his own home but the last step, and that one only if he wants
+it.
+
+On a node of the cluster, in an interactive job, with Apptainer loaded if it
+is a module:
+
+```bash
+git clone -b apptainer-runtime https://github.com/mriffle/llm-cli-docker-sandbox
+cd llm-cli-docker-sandbox
+tools/fetch-tools.sh                                  # bats, into ./.bin; no root
+SANDBOX_E2E_HOME="$HOME" tools/test.sh e2e-apptainer  # about ten minutes
+```
+
+That is both files of the real-Apptainer tier: `install.bats` (the builds,
+containers started by hand, the proxy) and `real-apptainer.bats` (23 tests,
+every session started by the launcher). `SANDBOX_E2E_HOME` puts the second
+file's images, logins and Codex under a directory it makes in the given one
+and removes afterwards, so they are on the home filesystem (GPFS there) and
+not under `/tmp`; a session's own files are under `/tmp` either way. It
+needs the internet. On a node with no GPU the GPU test skips.
+
+What no test can do is log in. By hand, from the same checkout:
+
+```bash
+bash install/claude.sh --runtime apptainer
+claude-sandbox --sandbox-runtime=apptainer --sandbox-doctor
+cd ~/some-project
+claude-sandbox --sandbox-runtime=apptainer          # /login, then a prompt with a long answer
+claude-sandbox --sandbox-runtime=apptainer --sandbox-tmux    # detach, come back
+bash install/codex.sh --runtime apptainer
+codex-sandbox --sandbox-runtime=apptainer login --device-auth
+```
+
+- That installer is the branch's own file, so what it installs is the
+  branch's launcher. The address compiled into it is still `main`, which has
+  none of this: until the release, `--sandbox-upgrade` and the update notice
+  would fetch the old installer. Re-run the file from the checkout instead.
+- What to look for: that the login completes (the browser step is on another
+  machine), that a long streamed answer arrives whole, that the screen
+  redraws properly, that `git ls-remote https://...` and a `pip` or `npm`
+  install work from a session, and what `--sandbox-doctor` says.
+- Doctor's report and the tests' output hold the node's name and paths. They
+  are his to read before passing on, as with the first report (§8.2).
+
 ## 9. Testing
 
 - **Fake `apptainer`** (`tests/fixtures/fakebin/apptainer`), modelled on the fake
@@ -2439,6 +2645,14 @@ is public and the report was given to work from, not to publish.
   - **Because the fake is a file on `PATH` that answers 127, the product
     must never take `command -v apptainer` for "Apptainer is here."** The
     test is that `apptainer --version` answers.
+  - **As built for M2:** the fake now plays the proxy (it writes `ready`,
+    stays while its lifeline is held, and leaves with a status a test can
+    choose), a session (an exit status, a duration, a process ID left in a
+    file), the GPU and nesting probes, the agents' own "who is logged in",
+    and Codex's `npm install`. It reads a container's binds from `--mount`
+    as the launcher writes them. It can record which of descriptors 3 to 9
+    each invocation was started with, and the name of every variable in its
+    environment. The new knobs are listed at the top of the file.
 - **Wire the fake in:**
   - Add it to the explicit shellcheck list in `tools/test.sh` (~:89).
   - Make `path_without` (`tests/helper.bash` ~:89) accept several tools, so
@@ -2595,6 +2809,24 @@ is public and the report was given to work from, not to publish.
     chain, and one inside a `set -e; a; b` body.
   - Run the real launcher end to end (e.g. `claude-sandbox --sandbox-runtime=apptainer --version`).
     Apptainer needs no `-it`, so this is possible.
+- **As built for M2:**
+  - `tests/integration/apptainer-launcher.bats`, 75 tests, every "at launch"
+    item above. Staged by hand for speed (an image, its record, the filters
+    and the login directories), with one test that runs the installer itself
+    and starts a session from what it made.
+  - `tests/integration/docker-differences.bats` and `parity-helper.bash`
+    (§2.3, §5.10).
+  - `tests/unit/launcher-lists.bats` gains Apptainer's rendering of the
+    neutral lists: the `--mount` quoting, the depth order, the scrub. The
+    macOS job runs these under bash 3.2.
+  - `tests/e2e-apptainer/real-apptainer.bats`, 23 tests, in the tier and the
+    CI job M1 made. It is beside `install.bats`, not in `tests/e2e` as the
+    list above has it. To look inside a session the launcher started, the
+    test leaves a script in the login's own `claude-local/bin` as `claude`.
+    The `clone3` helper of Appendix D is `tests/fixtures/c/clone3-probe.c`,
+    compiled inside a session by the image's own gcc.
+  - `tests/integration/powershell.bats` ("the second runtime"), and
+    `tests/unit/docs.bats` for everything the docs now say.
 - **CI:** a new `apptainer` job on **`ubuntu-24.04`** (not `ubuntu-latest`,
   which is 26.04 and cannot run it yet, §8.1), installing from
   `ppa:apptainer/ppa`, and a timeout of 45 minutes or more. Measured there:
@@ -2665,6 +2897,29 @@ is public and the report was given to work from, not to publish.
   check it had reached.
 - A step in a stub must not assume a directory a Docker-only step made.
   The Codex image had no `/opt/agent-sandbox`.
+- Unsetting every exported variable to scrub the environment also unsets
+  any of the script's own that the caller happened to export under the same
+  name. Un-export (`export -n`).
+- An interrupt typed at a terminal goes to the whole foreground process
+  group. The proxy (a background job of the launcher) and the relay (a
+  background job in the session) both died of one meant for the agent. The
+  proxy gets `setsid`; the relay handles the signal, because node resets
+  every signal to its default at startup and "start it ignoring SIGINT" does
+  nothing.
+- bash defers a trap until the foreground command has ended. A launcher
+  that must end its session when it is told to stop cannot do it from a
+  trap on SIGTERM; it can from the EXIT trap, which runs at once when there
+  is no trap for the signal.
+- One fatal signal is often followed by another (SIGTERM, then SIGHUP, when
+  a terminal closes). Cleanup that began at the first is killed by the
+  second unless it ignores signals while it runs.
+- `--security` takes a list and `--home` a `source:destination`: a comma or
+  a colon in either path splits it. The filter is copied to a path the
+  launcher controls.
+- A lock file made inside the directory it guards leaves a moment in which
+  a sweep sees the directory and no lock.
+- A lock on a filesystem that nodes share is not certain to be seen from
+  another node. Never sweep what another machine made.
 - `pkill -f` with a pattern that is also in the command line of the shell
   running it kills that shell. In a test, kill by process ID.
 - An exit status of 0 from a version unpacked out of a `.deb` proves less

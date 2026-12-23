@@ -138,6 +138,15 @@ nothing_left() {
         || fail_with "still running: $(pgrep -u "$(id -u)" -af "$SANDBOX_SESSION_DIR/agent-sandbox")"
 }
 
+# session_marker NAME — wait until the session has written /tmp/NAME, which on
+# this side is in the session's own directory. A test that acts on a running
+# session must not act before there is one.
+session_marker() {
+    local i=0
+    while [ -z "$(ls "$BASE"/*.d/work/*/"$1" 2>/dev/null)" ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+    [ -n "$(ls "$BASE"/*.d/work/*/"$1" 2>/dev/null)" ] || fail_with "the session did not get as far as writing /tmp/$1"
+}
+
 # The one-line answer to a request through the relay, from inside a session.
 ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); let d = \"\"; s.on(\"connect\", () => s.write(process.argv[1] + \"\\r\\n\\r\\n\")); s.on(\"data\", x => { d += x; }); s.on(\"close\", () => console.log(process.argv[2] + \"=\" + d.split(\"\\r\\n\")[0])); s.on(\"error\", e => console.log(process.argv[2] + \"=ERR \" + e.code)); setTimeout(() => process.exit(), 15000).unref()" "$1" "$2"; }'
 
@@ -175,7 +184,12 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
     printf '{"env":{"ANTHROPIC_API_KEY":"sk-ant-api03-not-a-key"}}\n' > "$STATE/claude-config/settings.json"
     run "$LAUNCH" -p "say hi" < /dev/null
     rm -f "$STATE/claude-config/settings.json"
-    assert_output_contains 'Invalid API key'
+    # The words are the API's and Claude Code's to choose; any of these is
+    # the API having answered.
+    case "$output" in
+        *'Invalid API key'*|*'authentication_error'*|*'invalid x-api-key'*) ;;
+        *) fail_with "no answer from the API about the key" ;;
+    esac
     nothing_left
 }
 
@@ -423,7 +437,7 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
         echo "$$" > /tmp/ready; sleep 4'
     "$LAUNCH" --sandbox-git > "$BATS_TEST_TMPDIR/out" 2>&1 &
     BG=$!
-    sleep 2.5
+    session_marker ready
     # While the session runs: no process of this user's has it as an argument.
     ! ps -u "$(id -u)" -o args= | grep -F 'ghp_s3cret' | grep -v grep \
         || fail_with "the token is on a command line"
@@ -487,7 +501,8 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
         echo "after=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 30 https://github.com/ 2>&1)"'
     setsid bash "$LAUNCH" > "$BATS_TEST_TMPDIR/out" 2>&1 < /dev/null &
     BG=$!
-    sleep 2
+    session_marker up
+    sleep 0.5
     kill -INT -- "-$BG"
     local i=0
     while kill -0 "$BG" 2>/dev/null && [ "$i" -lt 400 ]; do sleep 0.1; i=$((i + 1)); done
@@ -500,14 +515,12 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
 }
 
 @test "lifetime: a launcher that is stopped takes its session, its proxy and its directory with it" {
-    stand_in 'sleep 60'
+    stand_in 'echo up > /tmp/up; sleep 60'
     bash "$LAUNCH" > "$BATS_TEST_TMPDIR/out" 2>&1 < /dev/null &
     BG=$!
     local i=0
-    while [ -z "$(ls -A "$BASE"/*.d/rt/sock/ready 2>/dev/null)" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-    sleep 1
+    session_marker up
     kill -TERM "$BG"
-    i=0
     while kill -0 "$BG" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
     ! kill -0 "$BG" 2>/dev/null || fail_with "the launcher is still running 10 s after SIGTERM"
     BG=''
@@ -515,12 +528,11 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
 }
 
 @test "lifetime: a launcher that is killed outright loses its proxy within seconds, and the next launch sweeps what it left" {
-    stand_in 'sleep 20'
+    stand_in 'echo up > /tmp/up; sleep 20'
     bash "$LAUNCH" > "$BATS_TEST_TMPDIR/out" 2>&1 < /dev/null &
     BG=$!
     local i=0 proxy
-    while [ -z "$(ls -A "$BASE"/*.d/rt/sock/ready 2>/dev/null)" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-    sleep 1
+    session_marker up
     proxy=$(pgrep -u "$(id -u)" -f "egress-proxy.js --socket" | head -1)
     [ -n "$proxy" ] || fail_with "no proxy is running"
     kill -KILL "$BG"; BG=''

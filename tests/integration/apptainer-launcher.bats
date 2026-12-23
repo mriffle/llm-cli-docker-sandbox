@@ -433,7 +433,7 @@ proxy_is_gone() {
     grep -q '^seccomp:/.*/seccomp\.json$' "$TESTDIR/argv.$n" || fail_with "no seccomp profile by path"
     session_has --workdir
     session_has --home
-    grep -qx -- "$BASE/s\.[A-Za-z0-9]*\.d/home:/home/agent" "$TESTDIR/argv.$n" || fail_with "the home is not a directory of the session's own"
+    grep -qx -- "$BASE/s\.[A-Za-z0-9._-]*\.d/home:/home/agent" "$TESTDIR/argv.$n" || fail_with "the home is not a directory of the session's own"
     session_has --pwd
     session_has "$PROJECT_P"
     session_lacks --bind
@@ -710,13 +710,13 @@ EOF
     FAKE_APPTAINER_PROXY_NO_SOCKET="$SANDBOX_SESSION_DIR" launch --sandbox-runtime=apptainer
     assert_success
     assert_session
-    grep -q "\"source=$XDG_RUNTIME_DIR/agent-sandbox/s\\.[A-Za-z0-9]*/sock\",\"destination=/egress\",ro" "$TESTDIR/argv.$(session_n)" \
+    grep -q "\"source=$XDG_RUNTIME_DIR/agent-sandbox/s\\.[A-Za-z0-9._-]*/sock\",\"destination=/egress\",ro" "$TESTDIR/argv.$(session_n)" \
         || fail_with "the socket was not moved to the runtime directory"
     [ -z "$(ls -A "$XDG_RUNTIME_DIR/agent-sandbox" 2>/dev/null)" ] || fail_with "left in the runtime directory: $(ls -A "$XDG_RUNTIME_DIR/agent-sandbox")"
     unset XDG_RUNTIME_DIR
     FAKE_APPTAINER_PROXY_NO_SOCKET="$SANDBOX_SESSION_DIR" launch --sandbox-runtime=apptainer
     assert_success
-    grep -q "\"source=$STATE/run/s\\.[A-Za-z0-9]*/sock\",\"destination=/egress\",ro" "$TESTDIR/argv.$(session_n)" \
+    grep -q "\"source=$STATE/run/s\\.[A-Za-z0-9._-]*/sock\",\"destination=/egress\",ro" "$TESTDIR/argv.$(session_n)" \
         || fail_with "the socket was not moved to the state directory"
     [ -z "$(ls -A "$STATE/run" 2>/dev/null)" ] || fail_with "left in the state directory: $(ls -A "$STATE/run")"
     no_session_left
@@ -773,6 +773,24 @@ EOF
     i=0
     while kill -0 "$launcher" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
     no_session_left
+}
+
+@test "proxy: what a killed launcher of this machine left is swept, and another machine's is not looked at" {
+    command -v flock >/dev/null 2>&1 || skip "no flock here: a directory is never swept on a guess"
+    local host mine theirs
+    host=$(uname -n | tr -c 'A-Za-z0-9._-' '_' | cut -c1-64)
+    mkdir -p "$BASE"
+    mine="$BASE/s.$host.AAAAAAAA"; theirs="$BASE/s.another-node.BBBBBBBB"
+    # Neither is locked: on this machine that is a launcher that is gone. On
+    # a filesystem two nodes share it may be a lock this node cannot see.
+    : > "$mine"; mkdir -p "$mine.d/home/.cargo"; chmod 500 "$mine.d/home/.cargo"
+    : > "$theirs"; mkdir -p "$theirs.d/home"
+    launch --sandbox-runtime=apptainer
+    assert_success
+    [ ! -e "$mine" ] && [ ! -e "$mine.d" ] || fail_with "this machine's stale session was not swept"
+    [ -d "$theirs.d/home" ] && [ -f "$theirs" ] || fail_with "another machine's session was swept"
+    # The session's own names carry this machine's too.
+    grep -q -- "$BASE/s\.$host\.[A-Za-z0-9]*\.d/work" "$TESTDIR/argv.$(session_n)" || fail_with "the session directory is not named for this machine"
 }
 
 # ---------------------------------------------------------------------------

@@ -5423,6 +5423,12 @@ apptainer_container() {
 # live session's files. Each launcher holds a lock on a file beside its
 # directory for as long as it lives, and only a directory whose lock can be
 # taken is swept.
+#
+# The machine's name is in the name of both. A directory given by
+# SANDBOX_SESSION_DIR may be on a filesystem that several nodes of a cluster
+# share, and whether a lock taken on one node is seen on another depends on
+# how that filesystem is mounted. So a launch only ever sweeps, and only ever
+# asks about, sessions of the machine it is on.
 APT_LOCK=''         # the lock file; the directory is "$APT_LOCK.d"
 APT_SESS=''
 APT_RT=''           # where the socket and the lifeline are: normally in APT_SESS
@@ -5450,10 +5456,13 @@ apptainer_remove_session() {
     rm -f "$lock"
 }
 
+# This machine's name, as it may appear in a file name.
+session_host() { uname -n 2>/dev/null | tr -c 'A-Za-z0-9._-' '_' | cut -c1-64; }
+
 apptainer_sweep() {
     local base=$1 lock
     have flock || return 0
-    for lock in "$base"/s.????????; do
+    for lock in "$base/s.$(session_host)."????????; do
         [ -f "$lock" ] || continue
         (
             exec 7< "$lock" || exit 0
@@ -5483,13 +5492,12 @@ apptainer_session_begin() {
     fi
     apptainer_sweep "$base"
 
+    # An interrupt before the session exists ends the launcher, as it should,
+    # and bash runs this on the way out.
     trap 'apptainer_cleanup' EXIT
-    # Ctrl-C belongs to whatever is running in the session. A launcher that
-    # died of it would take the proxy away from a session that carried on.
-    trap ':' INT QUIT
 
     while :; do
-        lock=$(mktemp "$base/s.XXXXXXXX") || ldie "cannot create a session directory in $base"
+        lock=$(mktemp "$base/s.$(session_host).XXXXXXXX") || ldie "cannot create a session directory in $base"
         exec 8<> "$lock"
         if have flock; then flock -n 8 || lock=''; fi
         # A sweep can take a lock file in the moment between its creation and
@@ -5520,6 +5528,11 @@ apptainer_session_begin() {
 apptainer_cleanup() {
     local pid i
     trap - EXIT
+    # Whatever ended the launcher is often followed by something else that
+    # would: a terminal that closes sends SIGTERM and then SIGHUP. The second
+    # must not cut this short, or the session's directory is left for the
+    # next launch to sweep.
+    trap '' HUP TERM INT QUIT
     if [ -n "$APT_LIVE" ] && [ -n "$APT_SESS" ] && [ -r "$APT_SESS/session.pid" ]; then
         pid=$(cat "$APT_SESS/session.pid" 2>/dev/null)
         case "$pid" in
@@ -5545,6 +5558,8 @@ apptainer_cleanup() {
         APT_LOCK=''; APT_SESS=''; APT_RT=''
     fi
     exec 8>&-
+    # For a caller that goes on: doctor, and the listing of logins.
+    trap - HUP TERM INT QUIT
 }
 
 # --- binds -------------------------------------------------------------------
@@ -5951,11 +5966,19 @@ apptainer_session() {
     printf '%s %s' "$AGENT" "${SANDBOX_PROFILE:-default}" > "$APT_SESS/login"
     APT_PIDFILE="$APT_SESS/session.pid"
     APT_LIVE=1
+    # From here Ctrl-C belongs to whatever is running in the session. A
+    # launcher that died of it would take the proxy away from a session that
+    # took the interrupt and carried on. SIGTERM and SIGHUP are left alone on
+    # purpose: bash would run a trap for them only once the session had
+    # ended, and without one it ends now, through the EXIT trap, which ends
+    # the session first.
+    trap ':' INT QUIT
     apptainer_container run "${APT_SESSION_FLAGS[@]}" \
         --workdir "$APT_SESS/work" --home "$APT_SESS/home:/home/agent" \
         ${GPU_ARGS[@]+"${GPU_ARGS[@]}"} "${APT_MOUNT_ARGS[@]}" \
         --pwd "$dst" "$APT_SIF" "$AGENT_BIN" "$@"
     rc=$?
+    trap - INT QUIT
     APT_LIVE=''
     APT_PIDFILE=''
     session_env_reset
@@ -6009,11 +6032,11 @@ apptainer_list_profiles() {
 # Whether a session of this agent is running under PROFILE on this machine.
 # Each session leaves its agent and login in its directory, and a session is
 # running when its lock cannot be taken. A session on another node of a
-# cluster cannot be seen from here.
+# cluster is not looked for: see the note on the session directory.
 apptainer_profile_in_use() {
     local profile=$1 lock
     have flock || return 1
-    for lock in "$(session_base)"/s.????????; do
+    for lock in "$(session_base)/s.$(session_host)."????????; do
         [ -f "$lock" ] || continue
         [ "$(cat "$lock.d/login" 2>/dev/null)" = "$AGENT $profile" ] || continue
         if ! ( exec 7< "$lock" && flock -n 7 ) 2>/dev/null; then return 0; fi

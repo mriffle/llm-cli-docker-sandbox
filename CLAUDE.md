@@ -502,10 +502,16 @@ runs under `pwsh` on the Linux runner.
   once, its EXIT trap runs, and that ends the session by the process ID the
   session's subshell left in its directory. INT and QUIT are trapped to
   nothing, because those are the session's.
+- **One fatal signal is often followed by another.** A terminal that closes
+  sends SIGTERM and then SIGHUP. The launcher's EXIT trap had begun cleaning
+  up after the first and was killed by the second, leaving the session's
+  directory behind (the next launch swept it, as designed, but it need not
+  come to that). `apptainer_cleanup` ignores HUP, TERM, INT and QUIT while
+  it runs.
 - **A lock inside the directory it guards cannot be made with the
   directory.** A sweep that found a new session directory before its lock
   existed would take the lock and delete a session that was starting. The
-  lock is a file beside the directory (`s.XXXXXXXX` and `s.XXXXXXXX.d`), the
+  lock is a file beside the directory (`s.<host>.XXXXXXXX`, and the same with `.d`), the
   sweep goes by lock files alone, and a launcher checks its lock file is
   still there after locking it.
 - **Apptainer's options split their values.** `--bind` at commas and colons,

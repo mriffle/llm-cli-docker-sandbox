@@ -91,7 +91,8 @@ jobs:
 
   # The Apptainer runtime against a real Apptainer: the installers build both
   # images from the generated definition files, containers are started under
-  # a session's own options, and the proxy and relay carry real connections.
+  # a session's own options, the proxy and relay carry real connections, and
+  # the launchers start real sessions, which are looked at from inside.
   #
   # Pinned to ubuntu-24.04, with Apptainer from the Apptainer project's PPA.
   # ubuntu-latest is 26.04, which the PPA does not serve, and Ubuntu's own
