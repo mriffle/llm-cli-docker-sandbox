@@ -41,12 +41,20 @@ table() {
     table socket
 }
 
+# The real kernel, not a stand-in for it. Where a network namespace can be
+# made (not on macOS, and not where AppArmor restricts them), the proxy is run
+# in one against an interface that was never brought up; elsewhere the table
+# says in a note what it could not try.
+@test "proxy: the kernel is asked which addresses are this machine's, and knows the ones node's list leaves out" {
+    table route
+}
+
 @test "proxy: neither file needs anything but node itself" {
     local f
     for f in egress-proxy.js egress-relay.js; do
         # Every require() names a module that ships with node.
         ! grep -o "require('[^']*')" "$REPO_ROOT/src/assets/$f" \
-            | grep -v -E "require\('(net|dns|fs|os|path)'\)" \
+            | grep -v -E "require\('(net|dns|dgram|fs|os|path)'\)" \
             || fail_with "$f requires something that is not part of node"
     done
 }

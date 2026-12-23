@@ -141,6 +141,7 @@ From: node:24-slim
 
 const net = require('net');
 const dns = require('dns');
+const dgram = require('dgram');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -149,6 +150,7 @@ const MAX_HEAD = 8192;            // a request's header block, in bytes
 const HEAD_TIMEOUT_MS = 30000;    // how long a client has to send one
 const CONNECT_TIMEOUT_MS = 20000; // per address tried
 const DRAIN_MS = 2000;            // how long a refused client is still read
+const ROUTE_TIMEOUT_MS = 2000;    // how long the kernel has to say where an address is
 const LIFELINE_POLL_MS = 250;     // how often the lifeline is looked at
 
 // ---------------------------------------------------------------------------
@@ -305,6 +307,53 @@ function ownAddresses(interfaces) {
     return own;
 }
 
+// The interface list is not the whole of it. node leaves out every interface
+// that is not up and running, and the kernel goes on delivering to their
+// addresses: a docker bridge with no container on it, an empty libvirt
+// bridge, a cluster's service addresses on a dummy interface. A service
+// listening on every address answers at each of those. So the kernel is
+// asked as well, the only way it can be without privilege or a file whose
+// format is its own: a datagram socket is pointed at the address (nothing
+// is sent) and the kernel says which address it would send from. To one of
+// the machine's own it sends from that same address, whatever state the
+// interface is in, and to anywhere else from one that is not the
+// destination.
+//
+// cb gets 'own', 'other', or 'unknown' when the kernel's answer could not
+// be had, which callers treat as a refusal: the agent in the session can
+// make this process run out of descriptors, and must gain nothing by it.
+const NO_ROUTE = { ENETUNREACH: 1, EHOSTUNREACH: 1, EADDRNOTAVAIL: 1, EAFNOSUPPORT: 1, EACCES: 1 };
+
+function routesToSelf(address, cb) {
+    const a = parseAddress(address);
+    if (!a) return cb('unknown');
+    const want = formatAddress(a);
+    let sock = null;
+    let done = false;
+    const finish = (answer) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (sock) { try { sock.close(); } catch (e) { /* never opened */ } }
+        cb(answer);
+    };
+    const failed = (e) => finish(e && NO_ROUTE[e.code] ? 'other' : 'unknown');
+    const timer = setTimeout(() => finish('unknown'), ROUTE_TIMEOUT_MS);
+    try {
+        sock = dgram.createSocket(a.family === 4 ? 'udp4' : 'udp6');
+        sock.on('error', failed);
+        // The discard port. No datagram is sent: connect() on a datagram
+        // socket only has the kernel choose a route.
+        sock.connect(9, want, () => {
+            let from = null;
+            try { from = parseAddress(String(sock.address().address).split('%')[0]); } catch (e) { return failed(e); }
+            finish(from && formatAddress(from) === want ? 'own' : 'other');
+        });
+    } catch (e) {
+        failed(e);
+    }
+}
+
 // Judge everything a name resolved to. One refused address refuses the name:
 // a name that answers with a public address and a loopback one is an attack,
 // not a choice of routes.
@@ -435,11 +484,12 @@ function response(status, reason, body, extra) {
 }
 
 // opts: allowHost, and for the tests lookup(host, cb), connect(port, address),
-// interfaces() and log(...).
+// interfaces(), routesToSelf(address, cb) and log(...).
 function createProxy(opts) {
     const allowHost = !!opts.allowHost;
     const log = opts.log || (() => {});
     const interfaces = opts.interfaces || os.networkInterfaces;
+    const toSelf = opts.routesToSelf || routesToSelf;
     const lookup = opts.lookup || ((host, cb) => dns.lookup(host, { all: true, verbatim: true }, cb));
     const connect = opts.connect || ((port, host) => net.connect({ port, host, allowHalfOpen: true }));
 
@@ -449,6 +499,30 @@ function createProxy(opts) {
     function own() {
         if (allowHost) return new Set();
         try { return ownAddresses(interfaces()); } catch (e) { return null; }
+    }
+
+    // Whether asking the kernel works here at all, found by asking it about
+    // loopback, which is this machine on every machine. Until that has been
+    // seen to answer 'own', an 'other' about anything else means nothing,
+    // and nothing is let through on the strength of one.
+    let asked = false;
+    function kernelAnswers(cb) {
+        if (asked) return cb(true);
+        toSelf('127.0.0.1', (v4) => {
+            if (v4 === 'own') { asked = true; return cb(true); }
+            toSelf('::1', (v6) => { asked = v6 === 'own'; cb(asked); });
+        });
+    }
+
+    // The first of `addresses` that the kernel says is this machine's own,
+    // or that it would not say anything about: cb(address, answer). With
+    // neither, cb(null).
+    function firstOwn(addresses, i, cb) {
+        if (i >= addresses.length) return cb(null);
+        toSelf(addresses[i], (answer) => {
+            if (answer !== 'other') return cb(addresses[i], answer);
+            firstOwn(addresses, i + 1, cb);
+        });
     }
 
     return net.createServer({ allowHalfOpen: true }, (client) => {
@@ -525,7 +599,27 @@ function createProxy(opts) {
                     (d.rule === 'own-address' ? " (this machine's own address; --sandbox-host-services allows it)" : ''));
                 return refuse(response(403, 'Forbidden', REASONS[d.rule]));
             }
-            dial(target, port, d.addresses, 0, rest);
+            // With the setting, this machine's own addresses are allowed
+            // and there is nothing to ask.
+            if (allowHost) return dial(target, port, d.addresses, 0, rest);
+            kernelAnswers((works) => {
+                if (gone) return;
+                if (!works) {
+                    log('REFUSED', target, '(the kernel would not say which addresses are this machine\'s own)');
+                    return refuse(response(403, 'Forbidden', REASONS['interfaces-unreadable']));
+                }
+                firstOwn(d.addresses, 0, (address, answer) => {
+                    if (gone) return;
+                    if (address === null) return dial(target, port, d.addresses, 0, rest);
+                    if (answer === 'own') {
+                        log('REFUSED', target, address, 'rule=own-address' +
+                            " (this machine's own address, on an interface that is not up; --sandbox-host-services allows it)");
+                        return refuse(response(403, 'Forbidden', REASONS['own-address']));
+                    }
+                    log('REFUSED', target, address, "(the kernel would not say whether this is one of this machine's own addresses)");
+                    refuse(response(403, 'Forbidden', REASONS['interfaces-unreadable']));
+                });
+            });
         }
 
         function dial(target, port, addresses, i, rest) {
@@ -645,7 +739,7 @@ function main() {
 
 module.exports = {
     MAX_HEAD, parseIPv4Strict, parseIPv4Loose, parseIPv6, parseAddress, formatAddress,
-    refusal, ownAddresses, decide, splitHead, parseRequestLine, parseArgs, createProxy,
+    refusal, ownAddresses, routesToSelf, decide, splitHead, parseRequestLine, parseArgs, createProxy,
 };
 
 if (require.main === module) main();

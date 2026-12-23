@@ -178,9 +178,12 @@
 > each with a test** (§8.5, and "Settled after the audit" in §2.3). They
 > changed two things a user of the branch would see: what Claude logins
 > share is kept in `claude-shared/`, and the Apptainer filters have 35 more
-> rules. **What the audit found and nobody has ruled on is listed in §8.5
-> too**: two gaps in the proxy's own-address rule and its handling of cloud
-> metadata addresses, and several in the translator. Nothing is released.
+> rules. He then said to fix a fifth, the proxy's own-address rule missing
+> interfaces that are down, and that is fixed too: the proxy now asks the
+> kernel as well as reading the interface list (§5.7, §8.5). **What the
+> audit found and nobody has ruled on is listed in §8.5 too**: the cloud
+> metadata addresses the proxy allows, and several things in the
+> translator. Nothing is released.
 
 ---
 
@@ -625,6 +628,27 @@ implementer's:
 - **Doctor's "shared by logins" line names the store**, and
   `--sandbox-delete-profile default` under Apptainer no longer says that
   the default login's directory holds what logins share. It does not.
+- **How the proxy asks the kernel which addresses are the machine's own.**
+  The owner said to close the gap; the means was offered to him in a
+  sentence ("asking the kernel whether an address is local") and the rest
+  is the implementer's. A datagram socket is connected to the address,
+  which sends nothing, and the address the kernel chose to send from is
+  read back: the destination itself when the destination is local,
+  whatever state its interface is in, and for a route that makes a whole
+  range local as well. The alternatives were to bind a socket to the
+  address, which a machine with `ip_nonlocal_bind` set answers "yes" to
+  for every address, and to read the kernel's routing table from
+  `/proc/net/fib_trie`, whose format is the kernel's own. The interface
+  list is still read first, and what it settles is not asked about. Three
+  things follow from "the agent writes every byte this parses": an answer
+  that could not be had (no descriptor left, no answer in two seconds) is
+  a refusal; nothing is let through until the kernel has said that
+  loopback is this machine, so that a way of asking that silently does not
+  work refuses everything instead of nothing; and with `--host-services`
+  nothing is asked. No message is new: the two refusals a client already
+  got are reused, and the log says which case it was. The proxy is in the
+  image, so an image built before this has the old rule until it is
+  rebuilt; how it is started has not changed, and `SIF_OLDEST` stays.
 - **`tools/apptainer-cluster-check.sh` carries the new filters and asks the
   four terminal questions**, so that a run of it measures what a session
   now gets. Its earlier runs (§8.1, §8.2) loaded the filters without the
@@ -1803,6 +1827,17 @@ it; a container start alone is under 0.1 s.
        network, so that is the host's list. Read it at each check, not once
        at startup: interfaces come and go during a session (a VPN, a docker
        bridge).
+     - **As built, since the audit (§8.5): the list, and then the kernel.**
+       node's list leaves out every interface that is not up and running,
+       and the kernel still delivers to their addresses: a docker bridge
+       with no container on it, an empty libvirt bridge, a dummy interface
+       carrying a cluster's service addresses. So for each address the list
+       did not settle, the proxy points a datagram socket at it, sending
+       nothing, and reads which address the kernel would send from
+       (`routesToSelf`). To one of the machine's own, that is the same
+       address. An answer that cannot be had refuses, and so does
+       everything until the kernel has been seen to say that loopback is
+       this machine. With `--host-services` nothing is asked.
      - It applies after resolution, like the rest: a name that resolves to
        one of the host's addresses is refused.
      - **A setting allows them**, for someone who runs a service on the
@@ -1889,7 +1924,9 @@ up with it.
   (`::ffff:a.b.c.d`) is the IPv4 address; the deprecated `::a.b.c.d` and
   NAT64's `64:ff9b::/96` are judged by the address they carry as well.
 - **An interface list that cannot be read refuses everything**, unless
-  `--host-services` makes the list unnecessary.
+  `--host-services` makes the list unnecessary. The same holds for the
+  kernel's answer about an address (above), with the same words to the
+  client.
 - **The relay:** `node /opt/agent-sandbox/egress-relay.js [SOCKET [PORT]]`,
   `/egress/e.sock` and 3128 by default. The runscript starts it only when
   `/egress/e.sock` is a socket, detached so that PID 1 reaps it, with its
@@ -2877,6 +2914,7 @@ two ways out of a session.
 | A session can type into the user's terminal | A session runs on the user's own terminal, and the filter allowed `ioctl` whole, as Docker's does. `TIOCSTI` leaves input for the user's shell. | The shared terminal by the audit. The injection by nobody: this machine's kernel has it switched off. | The filters refuse `TIOCSTI` and `TIOCLINUX` (Appendix B, step 6). Measured in launcher-started sessions on 1.4.5, both filters. |
 | The installer takes `RUNTIME` from the environment | Never set before the arguments were read. `RUNTIME=apptainer` set up Apptainer unasked (D15); any other value stopped a Docker user's upgrade, exit 64 (D16). | By the audit, running `--check`; then by the new tests failing on the old code. `SANDBOX_BUILD_DIR` and `SIF_NEW` were found the same way here: a directory named in the environment was built in and then removed. | Set empty beside `MODE` (§2.3). |
 | Codex's config seeding writes through a link | `cp` into the login's directory, which a session can write. | By the audit from reading; then by the new test: the file at the far end of the link was overwritten. | A copy made beside the login, named by `link(2)` (§2.3). |
+| The own-address rule (D13) misses interfaces that are down | The proxy took the host's addresses from node's interface list, which leaves out every interface that is not up and running; the kernel still delivers to their addresses. An idle `docker0` is the common case: a service listening on every address was reached at 172.17.0.1 without `--sandbox-host-services`. No worse than Docker, and not what D13 says. | By the audit, in a network namespace with an interface never brought up. | Asked for separately, and the owner said yes: the proxy asks the kernel too (§5.7, §2.3). The table test runs the real proxy in such a namespace: the service is refused, and reached with the setting. |
 
 **Two things the first fix taught**, both now in §10 and CLAUDE.md. The
 obvious repair for the first finding, refusing a link at launch, is a race
@@ -2886,18 +2924,9 @@ there, held in a plain session and was defeated in a real
 `--sandbox-apptainer` session in a dozen lines: a mount namespace of its
 own, a new root, and the old tree unmounted whole.
 
-**Found, and not fixed: nobody has ruled on these.** The first two change
-what the proxy refuses, which a user sees, so they are the owner's:
+**Found, and not fixed: nobody has ruled on these.** The first changes
+what the proxy refuses, which a user sees, so it is the owner's:
 
-- **The own-address rule (D13) misses addresses on interfaces that are down
-  or have no carrier.** The proxy asks node for the host's interfaces, and
-  that list leaves those out, while the kernel still delivers to their
-  addresses. An idle `docker0` is the common case: a service listening on
-  every address is reached at 172.17.0.1 without
-  `--sandbox-host-services`. Confirmed by the audit by running. No worse
-  than Docker, which reaches such services anyway, and not what D13 says.
-  The proxy's table test passes because its made-up interface list has
-  `docker0` in it.
 - **Cloud metadata addresses other than 169.254.169.254 are allowed**:
   `fd00:ec2::254`, `fd20:ce::254`, `100.100.100.200`, `168.63.129.16`. The
   proxy connects from the host, so the hop-limit protection that stops a

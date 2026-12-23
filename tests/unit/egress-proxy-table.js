@@ -364,13 +364,28 @@ async function liveGroup() {
         'metadata.example': ['169.254.169.254'],
         'thishost.example': ['10.20.30.40'],
         'dead.example': ['198.51.100.7'],
+        'bridge.example': ['172.18.0.1'],
+        'both.example': ['93.184.216.34', '172.18.0.1'],
+        'unsure.example': ['203.0.113.77'],
     };
     const lookups = [];
     const connects = [];
     const logs = [];
+    // What the kernel is asked, in place of the kernel: the table must not
+    // depend on the machine it runs on. 172.18.0.1 is on no interface in
+    // HOST_INTERFACES, as an address on a bridge that is down is on none in
+    // node's list, and the kernel still delivers to it. Loopback is always
+    // this machine: that is how the proxy knows that asking works at all.
+    const asked = [];
+    const kernel = (address, cb) => {
+        asked.push(address);
+        process.nextTick(cb, address === '127.0.0.1' || address === '172.18.0.1' ? 'own'
+            : address === '203.0.113.77' ? 'unknown' : 'other');
+    };
     const make = (allowHost) => proxy.createProxy({
         allowHost,
         interfaces: () => HOST_INTERFACES,
+        routesToSelf: kernel,
         log: (...a) => logs.push(a.join(' ')),
         lookup: (host, cb) => {
             lookups.push(host);
@@ -394,7 +409,7 @@ async function liveGroup() {
     const server = await listen(make(false), { port: 0, host: '127.0.0.1' });
     const port = server.address().port;
     const status = (s) => s.split('\r\n')[0];
-    const reset = () => { lookups.length = 0; connects.length = 0; logs.length = 0; upstreamSeen.length = 0; };
+    const reset = () => { lookups.length = 0; connects.length = 0; logs.length = 0; upstreamSeen.length = 0; asked.length = 0; };
 
     // A tunnel, end to end.
     reset();
@@ -470,6 +485,25 @@ async function liveGroup() {
     check('live: the refusal names the setting', /--sandbox-host-services/.test(got), true);
     await refusedCase('this machine, by name', 'thishost.example:5432', 'own-address', true);
     check('live: the log says how to allow it', logs.some((l) => /--sandbox-host-services/.test(l)), true);
+    check('live: what the interface list settles, the kernel is not asked', asked.indexOf('10.20.30.40'), -1);
+
+    // An address of this machine's that the interface list does not have:
+    // node lists only interfaces that are up and running. The kernel knows.
+    got = await refusedCase('an address on an interface that is down, by address', '172.18.0.1:5432', 'own-address', false);
+    check('live: that refusal names the setting too', /--sandbox-host-services/.test(got), true);
+    check('live: the kernel was asked about it', asked.indexOf('172.18.0.1') !== -1, true);
+    await refusedCase('an address on an interface that is down, by name', 'bridge.example:5432', 'own-address', true);
+    await refusedCase('a name with one public address and one on an interface that is down', 'both.example:443', 'own-address', true);
+    // An answer that could not be had is not "somewhere else".
+    reset();
+    got = await talk(port, ['CONNECT unsure.example:443 HTTP/1.1\r\n\r\n']);
+    check('live: an address the kernel would not answer about is refused', status(got), 'HTTP/1.1 403 Forbidden');
+    check('live: and no connection is made', connects, []);
+    // And an ordinary address is asked about, once, and let through.
+    reset();
+    got = await talk(port, ['CONNECT good.example:443 HTTP/1.1\r\n\r\n'], /UPSTREAM-HELLO/);
+    check('live: a public address is asked about and connected to', [status(got), asked.filter((x) => x === '93.184.216.34').length],
+        ['HTTP/1.1 200 Connection established', 1]);
 
     // Bad requests.
     for (const [name, target] of [['port 0', 'good.example:0'], ['port 65536', 'good.example:65536'], ['a name ending in a number', 'x.123:80']]) {
@@ -502,6 +536,10 @@ async function liveGroup() {
     got = await talk(openPort, ['CONNECT thishost.example:5432 HTTP/1.1\r\n\r\n'], /UPSTREAM-HELLO/);
     check('live: with host services, this machine by name', status(got), 'HTTP/1.1 200 Connection established');
     reset();
+    got = await talk(openPort, ['CONNECT 172.18.0.1:5432 HTTP/1.1\r\n\r\n'], /UPSTREAM-HELLO/);
+    check('live: with host services, an address on an interface that is down', status(got), 'HTTP/1.1 200 Connection established');
+    check('live: with host services, the kernel is asked nothing', asked, []);
+    reset();
     got = await talk(openPort, ['CONNECT 127.0.0.1:5432 HTTP/1.1\r\n\r\n']);
     check('live: with host services, loopback is still refused', status(got), 'HTTP/1.1 403 Forbidden');
     reset();
@@ -512,6 +550,7 @@ async function liveGroup() {
     // can be told apart from this machine, so nothing is let through.
     const blind = await listen(proxy.createProxy({
         allowHost: false, log: (...a) => logs.push(a.join(' ')),
+        routesToSelf: kernel,
         interfaces: () => { throw new Error('uv_interface_addresses'); },
         lookup: (host, cb) => cb(null, [{ address: '93.184.216.34', family: 4 }]),
         connect: (p, address) => { connects.push(address + ':' + p); return net.connect(upstreamPort, '127.0.0.1'); },
@@ -521,7 +560,98 @@ async function liveGroup() {
     check('live: with no interface list, a public address is refused too', status(got), 'HTTP/1.1 403 Forbidden');
     check('live: with no interface list, no connection made', connects, []);
 
-    server.close(); open.close(); blind.close(); upstream.close();
+    // The same when the kernel cannot be asked: one that does not know
+    // loopback for its own knows nothing, and its "somewhere else" about a
+    // public address lets nothing through.
+    const deaf = await listen(proxy.createProxy({
+        allowHost: false, log: (...a) => logs.push(a.join(' ')),
+        interfaces: () => HOST_INTERFACES,
+        routesToSelf: (address, cb) => process.nextTick(cb, 'other'),
+        lookup: (host, cb) => cb(null, [{ address: '93.184.216.34', family: 4 }]),
+        connect: (p, address) => { connects.push(address + ':' + p); return net.connect(upstreamPort, '127.0.0.1'); },
+    }), { port: 0, host: '127.0.0.1' });
+    reset();
+    got = await talk(deaf.address().port, ['CONNECT good.example:443 HTTP/1.1\r\n\r\n']);
+    check('live: with a kernel that cannot be asked, a public address is refused too', status(got), 'HTTP/1.1 403 Forbidden');
+    check('live: with a kernel that cannot be asked, no connection made', connects, []);
+
+    server.close(); open.close(); blind.close(); deaf.close(); upstream.close();
+}
+
+// ---------------------------------------------------------------------------
+// The kernel itself, asked for real: which addresses are this machine's
+// ---------------------------------------------------------------------------
+
+const ask = (address) => new Promise((resolve) => proxy.routesToSelf(address, resolve));
+
+// Run inside a network namespace of its own (see routeGroup), where there is
+// an interface that was never brought up, with an address, and a server
+// listening on every address. This is the case the interface list misses.
+async function downInterfaceCase(address) {
+    const listed = Object.values(os.networkInterfaces()).some((l) => (l || []).some((e) => e.address === address));
+    check('route: node does not list an address on an interface that is down', listed, false);
+    check('route: the kernel says it is this machine\'s', await ask(address), 'own');
+    check('route: and that an address beside it is not', await ask('10.96.0.11'), 'other');
+
+    const seen = [];
+    const service = await listen(net.createServer((c) => { seen.push(1); c.end('SERVICE-HELLO'); }), { port: 0, host: '0.0.0.0' });
+    const target = address + ':' + service.address().port;
+    const closed = await listen(proxy.createProxy({ allowHost: false }), { port: 0, host: '127.0.0.1' });
+    let got = await talk(closed.address().port, ['CONNECT ' + target + ' HTTP/1.1\r\n\r\n']);
+    check('route: the proxy refuses a service on that address', got.split('\r\n')[0], 'HTTP/1.1 403 Forbidden');
+    check('route: and names the setting', /--sandbox-host-services/.test(got), true);
+    check('route: and the service saw nothing', seen.length, 0);
+    const opened = await listen(proxy.createProxy({ allowHost: true }), { port: 0, host: '127.0.0.1' });
+    got = await talk(opened.address().port, ['CONNECT ' + target + ' HTTP/1.1\r\n\r\n'], /SERVICE-HELLO/);
+    check('route: with host services the same service is reached, so the refusal was the rule', got.split('\r\n')[0],
+        'HTTP/1.1 200 Connection established');
+    service.close(); closed.close(); opened.close();
+}
+
+async function routeGroup() {
+    const { execFileSync, spawnSync } = require('child_process');
+    check('route: loopback is this machine', await ask('127.0.0.1'), 'own');
+    check('route: an address reserved for documentation is not', await ask('192.0.2.1'), 'other');
+    check('route: what is not an address has no answer', await ask('not-an-address'), 'unknown');
+    // The proxy only ever runs on Linux, and the rest is about Linux.
+    if (process.platform !== 'linux') { console.log('note: not Linux; the interface that is down was not tried'); return; }
+    // Every IPv4 address node does list is one the kernel agrees about.
+    for (const list of Object.values(os.networkInterfaces())) {
+        for (const e of list || []) {
+            if (e.internal || e.address.indexOf(':') !== -1) continue;
+            check('route: ' + e.address + ', which node lists, is this machine', await ask(e.address), 'own');
+        }
+    }
+
+    // On this machine as it is: every IPv4 address the kernel has that node
+    // left out. A docker bridge with no container on it is the usual one.
+    let hostCases = 0;
+    try {
+        const listed = new Set();
+        for (const list of Object.values(os.networkInterfaces())) for (const e of list || []) listed.add(e.address);
+        const out = execFileSync('ip', ['-o', '-4', 'addr', 'show'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+        for (const line of out.split('\n')) {
+            const m = /\binet (\d+\.\d+\.\d+\.\d+)\//.exec(line);
+            if (!m || listed.has(m[1])) continue;
+            hostCases++;
+            check('route: ' + m[1] + ', on an interface node leaves out, is this machine', await ask(m[1]), 'own');
+        }
+    } catch (e) { /* no `ip` here */ }
+    console.log('note: addresses on this machine that node leaves out: ' + hostCases);
+
+    // And one made for the purpose, where a namespace may be made.
+    const setup = 'ip link set lo up && ip link add sbxdown type dummy && ip addr add 10.96.0.10/32 dev sbxdown';
+    if (spawnSync('unshare', ['-Urn', 'sh', '-c', setup], { stdio: 'ignore' }).status !== 0) {
+        console.log('note: no network namespace can be made here; the proxy against an interface that is down was not tried');
+        return;
+    }
+    const inside = spawnSync('unshare', ['-Urn', 'sh', '-c', setup + ' && exec "$0" "$1" route-inside', process.execPath, __filename],
+        { encoding: 'utf8', timeout: 30000 });
+    process.stdout.write(inside.stdout || '');
+    const m = /^(\d+) checks, (\d+) failed$/m.exec(inside.stdout || '');
+    check('route: the checks inside the namespace ran', !!m && Number(m[1]) > 0, true);
+    if (m) { ran += Number(m[1]); failed += Number(m[2]); }
+    console.log('note: the proxy was run against an interface that is down');
 }
 
 // ---------------------------------------------------------------------------
@@ -659,7 +789,9 @@ async function socketGroup() {
     else if (group === 'policy') policyGroup();
     else if (group === 'live') await liveGroup();
     else if (group === 'socket') await socketGroup();
-    else { console.log('usage: egress-proxy-table.js parser|policy|live|socket'); process.exit(64); }
+    else if (group === 'route') await routeGroup();
+    else if (group === 'route-inside') await downInterfaceCase('10.96.0.10');
+    else { console.log('usage: egress-proxy-table.js parser|policy|live|socket|route'); process.exit(64); }
     clearTimeout(watchdog);
     console.log(ran + ' checks, ' + failed + ' failed');
     process.exit(failed ? 1 : 0);

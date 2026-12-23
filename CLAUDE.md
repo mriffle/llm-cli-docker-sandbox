@@ -558,6 +558,21 @@ runs under `pwsh` on the Linux runner.
   `apptainer` applies no filter: `tests/e2e-apptainer/real-apptainer.bats`
   compiles a probe in a session, and asks on a pipe so that nothing is ever
   injected (the filter's answer is EPERM, the kernel's own ENOTTY).
+- **node's interface list is not the machine's addresses.**
+  `os.networkInterfaces()` leaves out every interface that is not up and
+  running, and the kernel goes on delivering to their addresses: `docker0`
+  with no container on it is one on most developer machines. The proxy took
+  "this machine's own addresses" from that list, so a service listening on
+  every address was reached at 172.17.0.1 from a session that had not been
+  given `--sandbox-host-services`. The proxy now asks the kernel as well
+  (`routesToSelf` in `egress-proxy.js`): a datagram socket pointed at the
+  address, nothing sent, and the source address the kernel picked read back.
+  An answer it cannot get is a refusal, and so is everything until it has
+  heard that loopback is local. The table's made-up interface list had
+  `docker0` in it, which is how the test passed; `table route` in
+  `tests/unit/proxy.bats` now runs the real proxy against a real interface
+  that is down, in a network namespace where one can be made, and says in a
+  note when it could not.
 - **Two empty strings are equal.** `[ "$latest" != "$current" ] || return`
   skipped the Codex install when the registry could not be reached and
   nothing was installed yet: both were empty. Test for "nothing installed"
