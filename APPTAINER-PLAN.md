@@ -2982,6 +2982,18 @@ Apptainer 1.4.5):
   are refused under both of them, and the planted link is not followed.
   The macOS job ran the new launcher and installer tests on bash 3.2 and
   BSD userland, in 15 of its 25 minutes.
+- **After the fifth fix, the proxy's:** `tools/test.sh` whole again (159
+  unit, 606 integration, 76 against real Docker, 46 against real
+  Apptainer), the Darwin sweep, and CI, where all six jobs pass at
+  `ddcd910`. The rebuilt image's proxy, under the session's filter on
+  1.4.5 and on CI's 1.6.1, still refuses the machine's own address,
+  reaches it with the setting, and reaches the API. The real-kernel
+  group of the table ran whole on this machine: in a network namespace
+  with an interface never brought up, the proxy refused a service there
+  and reached it with the setting. **Whether that group found an
+  interface that is down on CI's runners is not known**: it passed there,
+  and a passing test's notes are not in the log. Network namespaces
+  cannot be made on those runners, so its second half did not run there.
 - **Not run by anyone:** the injection itself on a kernel that allows it;
   the new filters on any Apptainer but 1.4.5 here and CI's 1.6.1; any of
   this on the owner's cluster, whose kernel (5.15) is one the terminal
