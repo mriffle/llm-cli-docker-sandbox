@@ -1718,6 +1718,31 @@ ps_nothing_installed() {
     [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run: $(cat "$FAKE_DOCKER_LOG")"
 }
 
+@test "ps launcher: nothing runs before the version is checked" {
+    # A refusal must not depend on anything an old PowerShell would have to
+    # get right first. Outside its functions a launcher only sets values, and
+    # its one command is the last line; Invoke-LauncherMain begins with the check.
+    ps_install claude
+    ps_install codex
+    local l
+    for l in "$LAUNCHER" "$HOME/bin/codex-sandbox.ps1"; do
+        # shellcheck disable=SC2016  # pwsh's variables
+        LAUNCHER_FILE=$l run "$PWSH" -NoProfile -Command '
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($env:LAUNCHER_FILE, [ref]$null, [ref]$null)
+            $fn = [System.Management.Automation.Language.FunctionDefinitionAst]
+            $loose = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | Where-Object {
+                $p = $_.Parent; while ($p -and $p -isnot $fn) { $p = $p.Parent }; -not $p })
+            "top: " + (($loose | ForEach-Object { $_.Extent.Text }) -join " | ")
+            $main = $ast.Find({ param($n) $n -is $fn -and $n.Name -eq "Invoke-LauncherMain" }, $true)
+            "first: " + $main.Body.EndBlock.Statements[0].Extent.Text'
+        assert_success
+        assert_output_contains 'top: Invoke-LauncherMain @args'
+        [ "$(printf '%s\n' "$output" | grep -c '^top: ')" = 1 ]
+        printf '%s\n' "$output" | grep -qxF 'top: Invoke-LauncherMain @args' || fail_with "something else runs at the top"
+        printf '%s\n' "$output" | grep -qxF 'first: Assert-PowerShell' || fail_with "the check is not first"
+    done
+}
+
 # --- a refusal in a window ---------------------------------------------------
 # `irm ... | iex` runs the installer in the window it was typed in, and `exit`
 # there closes the window, message and all. These type into a PowerShell that
@@ -1860,6 +1885,25 @@ ps_window() {
     assert_success
     container_env_has "SANDBOX_GIT_TOKEN=accented"
     assert_output_contains 'console: iso-8859-1'
+}
+
+@test "ps launcher: an account name with an accent is asked for as it is, whatever the session writes programs in" {
+    # \$OutputEncoding is the session's, and the launcher runs in the session
+    # that typed its name.
+    local real
+    real=$(PATH=$(path_excluding "$REPO_ROOT/tests/fixtures/fakebin") command -v git) || skip "git is not installed"
+    ps_install claude
+    mkdir -p "$TESTDIR/proj" "$TESTDIR/realgit"; ln -s "$real" "$TESTDIR/realgit/git"
+    export PATH="$TESTDIR/realgit:$PATH"
+    cd "$TESTDIR/proj"
+    git init -q . && git remote add origin https://example.invalid/x.git
+    git config --global credential.helper store
+    printf 'https://personal:first@example.invalid\nhttps://jos%%C3%%A9:second@example.invalid\n' > "$HOME/.git-credentials"
+    git config credential.https://example.invalid.username 'josé'
+    run "$PWSH" -NoProfile -Command "\$OutputEncoding = [Text.Encoding]::GetEncoding(28591); & '$LAUNCHER' --sandbox-git; exit \$LASTEXITCODE"
+    assert_success
+    container_env_has "SANDBOX_GIT_USER=josé"
+    container_env_has "SANDBOX_GIT_TOKEN=second"
 }
 
 # --- where git is asked for a credential ------------------------------------

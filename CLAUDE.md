@@ -212,10 +212,16 @@ through a stand-in compiled there, and the credential lookup with the real git.
 **The PowerShell side needs PowerShell 7.3 or later, and refuses anything
 older** (`Assert-PowerShell` in the installer and in the launcher, and the
 `.cmd` shim where there is no `pwsh`). Write it for 7.3 and later and carry
-nothing for an older one, with one exception: the whole of an installer and of
-a launcher must still *parse* under 5.1, because that is how the refusal gets
-said. So no `? :`, `??` or `&&` there. `SANDBOX_FAKE_PSVERSION` and
-`SANDBOX_FAKE_PWSH` let the Linux suite ask for the refusal.
+nothing for an older one, with one exception: the whole text of an installer
+and of a launcher must still *parse* under 5.1, because that is how the refusal
+gets said. So no `? :`, `??` or `&&` there, and nothing runs before
+`Assert-PowerShell`: above the last line a launcher only defines things. The
+lint tier asks PSScriptAnalyzer about the syntax, and CI's Windows job runs a
+real 5.1. (An installer saved to a file and run with `powershell -File` is
+the one case not covered: it has no byte order mark, and 5.1 gives parse
+errors in place of the refusal. `irm ... | iex` is what is documented.)
+`SANDBOX_FAKE_PSVERSION` and `SANDBOX_FAKE_PWSH` let the Linux suite ask for
+the refusal.
 
 ## Bugs worth not reintroducing
 

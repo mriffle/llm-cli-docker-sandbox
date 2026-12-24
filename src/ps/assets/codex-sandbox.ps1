@@ -19,11 +19,11 @@ $LauncherName   = 'codex-sandbox'
 
 # @include ps/assets/launcher-common.ps1
 
-$Image = "codex-sandbox-$(Get-ImageUser)"
-
-# Called by Invoke-LauncherMain once it knows the login profile: the config
+# Called by Invoke-LauncherMain once it knows the login profile, and before
+# anything asks for the image or a volume: the config
 # volume is the login, so --sandbox-profile picks a different one.
 function Set-AgentVolumes {
+    $script:Image     = "codex-sandbox-$(Get-ImageUser)"
     $script:ConfigVol = Get-ConfigVolumeName
     $script:Volumes   = @($script:ConfigVol)
     $script:MountArgs = @('-v', "$($script:ConfigVol):/home/agent/.codex")

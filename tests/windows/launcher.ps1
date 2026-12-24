@@ -219,6 +219,12 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
             $r = Invoke-Child $engine '-NoProfile -ExecutionPolicy Bypass' ($text + "`r`n" + $still)
             if ($r.Text -notmatch 'This installer needs PowerShell 7\.3 or later' -or $r.Text -notmatch 'window still open: 78') { throw "$agent installer, typed: $($r.Text)" }
         }
+        # An account name that has to be worked on before docker takes it:
+        # none of that work is done before the refusal.
+        $env:SANDBOX_FAKE_USER = 'John Smith'
+        $r = Start-Launcher $claude
+        Remove-Item Env:SANDBOX_FAKE_USER
+        if ($r.Code -ne 1 -or $r.Text -notmatch 'needs PowerShell 7\.3 or later' -or $r.Text -match 'HashData|Exception') { throw "the refusal for an account with a space in its name (exit $($r.Code)): $($r.Text)" }
         $left = @(Get-ChildItem -Force -Recurse -LiteralPath (Join-Path $work 'home')) + @(Get-ChildItem -Force -LiteralPath $work | Where-Object { $_.Name -in @('state', 'userpath') })
         if ($left.Count -gt 0) { throw "something was installed: $($left.FullName -join ', ')" }
         if ((Get-Record).Count -gt 0) { throw "docker, gh or wsl was run:`n$((Get-Record) -join "`n")" }

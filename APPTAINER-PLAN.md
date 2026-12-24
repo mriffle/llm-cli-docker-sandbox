@@ -3250,7 +3250,7 @@ without it.
 | `tests/windows/launcher.ps1` could not have shown the first row: its docker was a batch file, which cannot say where an argument ends. Its check of the planted helper passed wherever git was asked, because a helper of the user's own answered first. | Read. | The stand-in is a program, compiled there, that records each argument. The planted helper is tried with no helper of the user's own, and then once where it must run, to show that it can. |
 
 **What was run** (WSL2; Windows 11 beside it):
-`tools/test.sh build lint unit intg`, passing (166 unit, 645 integration, 132
+`tools/test.sh build lint unit intg`, passing (166 unit, 647 integration, 134
 of them the PowerShell file); that file whole under pwsh 7.3.12, 7.4.6 and
 7.6.11 on Linux; and `tests/windows/launcher.ps1` on
 real Windows under Windows PowerShell 5.1 (the refusals) and under pwsh 7.3.12
@@ -3260,6 +3260,40 @@ that was done for three: where git is asked, how it is read, and how arguments
 are passed. **Not run:** PowerShell 7.0 to 7.2 (they are refused by their
 version, which the suite fakes); a real `irm ... | iex` typed into a real
 window; a real install on Windows, which has never been possible in CI.
+
+**CI at `f602695`:** all six jobs pass (run 51686172608), the Windows job
+under 5.1 and under the runner's current pwsh among them.
+
+**Then a review for one thing only**, by a model that had not written the
+change: is anything left that exists because of a PowerShell older than 7.3?
+The owner asked for it: the code is to read as if 7.3 had always been the
+least. It found the removal complete but for these, which are done:
+
+- A `catch` in `Get-GitCredential` from v1.8.1, there for 5.1, which would now
+  only hide a real fault as "no credential stored". Gone.
+- The image's name was worked out before the version was checked, so the
+  refusal depended on that code running under 5.1. It is worked out in
+  `Set-AgentVolumes` now, nothing runs above a launcher's last line, and a
+  test holds both. The two hash helpers are in the short form 7.3 has.
+- `$OutputEncoding` in `Invoke-Git` was kept, with its reason said and a test:
+  it is the session's setting, as the two `$PSNative...` ones are.
+- The README called Docker the only prerequisite, and WINDOWS.md said the
+  `.cmd` shim serves PowerShell. Both corrected.
+- The lint tier now asks PSScriptAnalyzer whether `src/ps` uses syntax 5.1
+  cannot parse, so that the rule is checked on Linux as well as on CI's
+  Windows runner.
+
+**Three things it noticed that are left as they are, and said here:**
+
+- An installer saved to a file and run with `powershell -File` under 5.1 gives
+  parse errors, not the refusal: the installers have no byte order mark. Piped
+  into `iex`, as documented, it refuses. Nothing is installed either way.
+- In a 5.1 window on a machine whose execution policy forbids scripts, which
+  is Windows as it comes, typing the launcher's name gets PowerShell's own
+  "running scripts is disabled", not the refusal (run here with the policy set
+  for one process). Nothing starts either way.
+- CI runs the PowerShell suite under 7.4 and a current pwsh, not under 7.3
+  itself. 7.3.12 was run by hand, on Linux and on Windows.
 
 **Still the owner's:** whether `--sandbox-git` should say so when it passes
 over a credential helper that the repository itself configures. And what §8.5

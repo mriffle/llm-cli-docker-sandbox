@@ -12,9 +12,8 @@ function Get-User {
 # change them together.
 function Get-NameHash {
     param([string]$Text)
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    try { return (($sha.ComputeHash([System.Text.UTF8Encoding]::new($false).GetBytes($Text)) | ForEach-Object { $_.ToString('x2') }) -join '').Substring(0, 8) }
-    finally { $sha.Dispose() }
+    $hash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Text))
+    return [Convert]::ToHexString($hash).ToLowerInvariant().Substring(0, 8)
 }
 
 function Get-VolumeUser {
@@ -41,6 +40,8 @@ function Get-ImageUser {
 # what runs this file when the launcher's name is typed in a window of its
 # own. So all of this file has to stay something 5.1 can read, and it is
 # installed with a byte order mark for that: it is how the refusal gets said.
+# Nothing runs before Assert-PowerShell has: Invoke-LauncherMain begins with
+# it, and above that call a launcher only defines things.
 $MinPowerShell = '7.3'
 
 function Get-PowerShellVersion {
@@ -334,8 +335,11 @@ function Get-GitCredHelper {
 # program's output in the console's encoding. On a console in an older code
 # page a name like José arrived as other letters, and so did the path of a
 # credential helper kept under such a name, which git then could not find. So
-# git is read, and written to, as UTF-8, and the console is put back as it
-# was. Where there is no console to set, there is none to read wrongly.
+# git is read as UTF-8, and the console is put back as it was. Where there is
+# no console to set, there is none to read wrongly. What is written to git is
+# UTF-8 too unless the session that typed the launcher's name has set
+# $OutputEncoding otherwise, so that is set here as well: the name of an
+# account may have such a letter in it.
 function Invoke-Git {
     param([scriptblock]$Command)
     $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -451,6 +455,7 @@ function Get-GitCredential {
     # its own `-c key=value`, each in single quotes. Not in a GIT_CONFIG_VALUE_n
     # each: an empty value is how a setting clears the helpers before it, and up
     # to .NET 8 a variable cannot be given one.
+    $out = ''
     $saved = @{}
     $set = {
         param($Name, $Value)
@@ -483,7 +488,7 @@ function Get-GitCredential {
         if ($above) { & $set 'GIT_CEILING_DIRECTORIES' $above.Replace('\', '/') }
         & $set 'GIT_TERMINAL_PROMPT' '0'
         $out = (Invoke-Git { "$ask`n" | & git -C $dir credential fill 2>$null } | Out-String)
-    } catch { $out = '' } finally {
+    } finally {
         foreach ($name in @($saved.Keys)) { Set-ProcessVariable $name $saved[$name] }
     }
 

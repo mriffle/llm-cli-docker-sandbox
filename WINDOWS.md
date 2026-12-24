@@ -6,7 +6,7 @@ The good news up front: because both agents run **inside Linux containers**, Win
 
 There are two routes. **Route A (WSL2) is strongly recommended**: you get a real Linux environment, the shell installers, and tmux. Route B (native PowerShell) exists if you can't or won't work inside WSL, at the cost of no tmux and slower file access.
 
-Either way, the installer checks your prerequisites before it changes anything. If WSL2 is missing, or on WSL1, or Docker Desktop isn't installed, isn't running, isn't exposed to your distro, or is in Windows-container mode, it stops and tells you exactly which of those it is and what to type next.
+Either way, the installer checks your prerequisites before it changes anything. If WSL2 is missing, or on WSL1, or Docker Desktop isn't installed, isn't running, isn't exposed to your distro, or is in Windows-container mode, or (Route B) PowerShell is older than 7.3, it stops and tells you exactly which of those it is and what to type next.
 
 ---
 
@@ -106,7 +106,7 @@ irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/instal
 
 Each installer writes `%USERPROFILE%\<agent>-sandbox\Dockerfile`, a launcher pair (`claude-sandbox.ps1` and a `claude-sandbox.cmd` shim) into `%USERPROFILE%\bin`, adds that directory to your user PATH, builds the image and creates the volumes. Open a new terminal afterwards so the PATH change takes effect.
 
-The `.cmd` shim means `claude-sandbox` works from both PowerShell 7 and `cmd.exe` (where it starts `pwsh`), and never trips PowerShell's execution policy — you don't need `Set-ExecutionPolicy` for this to work. Typed in a Windows PowerShell 5.1 window, it tells you to use `pwsh` and starts nothing.
+In a PowerShell 7 window, `claude-sandbox` runs the `.ps1`. The `.cmd` shim is for `cmd.exe`: it starts `pwsh` with the launcher and never trips PowerShell's execution policy, and where there is no `pwsh` it says what to install. Typed in a Windows PowerShell 5.1 window, the launcher tells you to use `pwsh` and starts nothing (or, on a machine whose policy forbids scripts there, Windows says that instead).
 
 To pass options, note that a piped script can't take arguments; create a script block instead:
 

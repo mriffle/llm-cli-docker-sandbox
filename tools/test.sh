@@ -142,7 +142,13 @@ if wants lint; then
             \$env:PSModulePath = '$BIN/psmodules' + [IO.Path]::PathSeparator + \$env:PSModulePath
             if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { exit 99 }
             Import-Module PSScriptAnalyzer
-            \$r = Invoke-ScriptAnalyzer -Path '$ROOT/install' -Recurse -Settings '$ROOT/tools/pssa-settings.psd1'
+            \$r = @(Invoke-ScriptAnalyzer -Path '$ROOT/install' -Recurse -Settings '$ROOT/tools/pssa-settings.psd1')
+            # Windows PowerShell 5.1 is refused, and has to be able to read the
+            # installers and the launchers to be told so: nothing in them may be
+            # syntax that 5.1 cannot parse. The sources, because the launchers
+            # are text inside the built installers.
+            \$old = @{ IncludeRules = @('PSUseCompatibleSyntax'); Rules = @{ PSUseCompatibleSyntax = @{ Enable = \$true; TargetVersions = @('5.1') } } }
+            \$r += @(Invoke-ScriptAnalyzer -Path '$ROOT/src/ps' -Recurse -Settings \$old)
             if (\$r) { \$r | Format-Table RuleName,Line,ScriptName,Message -AutoSize | Out-String -Width 200; exit 1 }
             exit 0"
         pssa_rc=$?

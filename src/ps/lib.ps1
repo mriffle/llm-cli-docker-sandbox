@@ -190,10 +190,8 @@ function Get-ManifestPath { Join-Path (Get-StateDir) "$script:Agent.manifest" }
 
 function Get-StringSha256 {
     param([string]$Text)
-    $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($Text)
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    try { ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) -join '' }
-    finally { $sha.Dispose() }
+    $hash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Text))
+    return [Convert]::ToHexString($hash).ToLowerInvariant()
 }
 
 # The hash an embedded asset will have once written: Write-AtomicText appends

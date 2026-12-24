@@ -15,9 +15,8 @@ $LauncherName   = 'claude-sandbox'
 
 # @include ps/assets/launcher-common.ps1
 
-$Image = "claude-sandbox-$(Get-ImageUser)"
-
-# Called by Invoke-LauncherMain once it knows the login profile. The config
+# Called by Invoke-LauncherMain once it knows the login profile, and before
+# anything asks for the image or a volume. The config
 # volume is the login, so --sandbox-profile picks a different one; the volume
 # holding the claude binary has no account in it and is shared by every profile.
 #
@@ -27,6 +26,7 @@ $Image = "claude-sandbox-$(Get-ImageUser)"
 $script:SharedDirs = @('projects', 'file-history', 'plans', 'paste-cache')
 
 function Set-AgentVolumes {
+    $script:Image     = "claude-sandbox-$(Get-ImageUser)"
     $script:ConfigVol = Get-ConfigVolumeName
     $script:StoreVol  = "claude-config-$(Get-VolumeUser)"
     $script:LocalVol  = "claude-local-$(Get-VolumeUser)"
