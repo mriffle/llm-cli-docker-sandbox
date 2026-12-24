@@ -379,6 +379,46 @@ git_url_host() {
     printf '%s' "$url"
 }
 
+# `git credential fill` for HOST, from outside every repository.
+#
+# git runs what credential.helper and core.askPass name, and takes them from
+# the repository it is started in as readily as from the user's own files. The
+# project's .git/config is the session's to write: asked from the project, git
+# ran a command that a session had left there, on the host, as the user. So
+# it is asked from the root directory, where the project's settings do not
+# reach.
+#
+# The user's own can depend on the project all the same (includeIf "gitdir:"
+# picks an account by directory), so those are read here and handed over: every
+# credential setting that is not the repository's, in the order git had them,
+# after the empty value that clears the list. Through the environment, since a
+# helper may be written with a password in it. A git too old for either half
+# (2.26, 2.31) answers from the user's unconditional settings.
+git_host_fill() {
+    local host=$1 scope entry n
+    (
+        n=${GIT_CONFIG_COUNT:-0}
+        case "$n" in ''|*[!0-9]*) n=0 ;; esac
+        export "GIT_CONFIG_KEY_$n=credential.helper" "GIT_CONFIG_VALUE_$n="
+        n=$((n + 1))
+        while IFS= read -r -d '' scope && IFS= read -r -d '' entry; do
+            case "$scope" in system|global|command) ;; *) continue ;; esac
+            # A setting with no value at all has no newline either.
+            case "$entry" in *'
+'*) ;; *) continue ;; esac
+            export "GIT_CONFIG_KEY_$n=${entry%%
+*}" "GIT_CONFIG_VALUE_$n=${entry#*
+}"
+            GIT_CONFIG_COUNT=$((n + 1))
+            export GIT_CONFIG_COUNT
+            n=$((n + 1))
+        done < <(git config --show-scope -z --get-regexp '^credential\.' 2>/dev/null)
+        unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+        cd / || exit 1
+        printf 'protocol=https\nhost=%s\n\n' "$host" | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null
+    )
+}
+
 # The hosts a credential could be forwarded for, into GIT_HOSTS.
 #
 # A repository answers for itself: its origin's host, or nothing when that is
@@ -445,8 +485,7 @@ git_resolve_cred() {
     # a plain file — so the container never learns which backend is in use.
     # GIT_TERMINAL_PROMPT=0 is load-bearing: without it git prompts on /dev/tty
     # and the launch hangs instead of quietly declining.
-    out=$(printf 'protocol=https\nhost=%s\n\n' "$host" \
-        | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null)
+    out=$(git_host_fill "$host")
     while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in
             username=*) GIT_CRED_USER=${line#*=} ;;

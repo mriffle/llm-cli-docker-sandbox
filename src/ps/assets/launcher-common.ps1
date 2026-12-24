@@ -307,6 +307,17 @@ function Get-GitOriginHosts {
     return ,$found
 }
 
+# The credential settings git has in DIR that are not the repository's own,
+# each as "key`nvalue". Nothing from a git that cannot say whose a setting is.
+function Get-GitCredentialSettings {
+    param([string]$Dir)
+    $text = (& git -C $Dir config --show-scope -z --get-regexp '^credential\.' 2>$null) -join "`n"
+    $fields = @($text -split "`0")
+    for ($i = 0; $i + 1 -lt $fields.Count; $i += 2) {
+        if ($fields[$i] -cin @('system', 'global', 'command')) { $fields[$i + 1] }
+    }
+}
+
 # Returns @(user, token), or @() when nothing is available.
 function Get-GitCredential {
     param([string]$GitHost)
@@ -321,11 +332,40 @@ function Get-GitCredential {
     # The host's own store answers — on Windows that is usually Git Credential
     # Manager. GIT_TERMINAL_PROMPT=0 keeps a missing credential from turning the
     # launch into a hang.
-    $prev = $env:GIT_TERMINAL_PROMPT
-    $env:GIT_TERMINAL_PROMPT = '0'
+    #
+    # Asked from the root of the drive, outside every repository, because git
+    # runs whatever the repository it is started in names as a credential
+    # helper, and the project's .git\config is the session's to write. See
+    # git_host_fill in the shell launcher, which this mirrors: the user's own
+    # settings that depend on the project (includeIf) are read here and handed
+    # over in the environment.
+    $saved = @{}
+    $set = {
+        param($Name, $Value)
+        if (-not $saved.ContainsKey($Name)) { $saved[$Name] = [Environment]::GetEnvironmentVariable($Name) }
+        [Environment]::SetEnvironmentVariable($Name, $Value)
+    }
     try {
-        $out = ("protocol=https`nhost=$GitHost`n`n" | & git credential fill 2>$null | Out-String)
-    } catch { $out = '' } finally { $env:GIT_TERMINAL_PROMPT = $prev }
+        $root = [IO.Path]::GetPathRoot((Get-Location -PSProvider FileSystem).ProviderPath)
+        # Only what git would not find from there anyway. An empty value is
+        # not carried: .NET takes one for "remove the variable".
+        $known = @(Get-GitCredentialSettings $root)
+        $n = 0
+        if ("$env:GIT_CONFIG_COUNT" -match '^[0-9]+$') { $n = [int]$env:GIT_CONFIG_COUNT }
+        foreach ($entry in @(Get-GitCredentialSettings '.')) {
+            $nl = $entry.IndexOf("`n")
+            if ($known -ccontains $entry -or $nl -lt 0 -or $nl + 1 -ge $entry.Length) { continue }
+            & $set "GIT_CONFIG_KEY_$n" $entry.Substring(0, $nl)
+            & $set "GIT_CONFIG_VALUE_$n" $entry.Substring($nl + 1)
+            $n++
+            & $set 'GIT_CONFIG_COUNT' "$n"
+        }
+        foreach ($name in @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')) { & $set $name $null }
+        & $set 'GIT_TERMINAL_PROMPT' '0'
+        $out = ("protocol=https`nhost=$GitHost`n`n" | & git -C $root credential fill 2>$null | Out-String)
+    } catch { $out = '' } finally {
+        foreach ($name in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+    }
 
     $u = ''; $p = ''
     foreach ($line in ($out -split "`r?`n")) {

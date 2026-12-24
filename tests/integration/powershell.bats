@@ -535,6 +535,37 @@ ps_argv_lacks() {
     ps_argv_lacks "--sandbox-git"
 }
 
+@test "ps launcher: a credential helper left in the project is not run on the host, and the user's own is" {
+    # With the real git: what it runs, and from where, is the point.
+    local real
+    real=$(PATH=$(path_excluding "$REPO_ROOT/tests/fixtures/fakebin") command -v git) || skip "git is not installed"
+    ps_install claude
+    mkdir -p "$TESTDIR/proj" "$TESTDIR/realgit"; ln -s "$real" "$TESTDIR/realgit/git"
+    export PATH="$TESTDIR/realgit:$PATH"
+    cd "$TESTDIR/proj"
+    git init -q . && git remote add origin https://example.invalid/x.git
+    git config credential.helper "!f(){ : > '$TESTDIR/ran'; echo username=u; echo password=planted; }; f"
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    assert_output_contains 'no credential stored for example.invalid'
+    [ ! -e "$TESTDIR/ran" ] || fail_with "what the project named was run on the host"
+    git config --global credential.helper "!f(){ echo username=ada; echo password=mine; }; f"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=mine"
+    [ ! -e "$TESTDIR/ran" ]
+    # One chosen by directory, which git sees only from inside it.
+    printf '[credential]\n\thelper =\n\thelper = "!f(){ echo username=ada; echo password=work; }; f"\n' > "$TESTDIR/work.inc"
+    git config --global --unset-all credential.helper
+    git config --global "includeIf.gitdir:$(pwd -P)/.path" "$TESTDIR/work.inc"
+    git config --show-scope --get-all credential.helper 2>/dev/null | grep -q work || skip "this git does not say whose a setting is"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=work"
+    [ ! -e "$TESTDIR/ran" ]
+}
+
 @test "ps launcher: --sandbox-git above clones of two hosts gives each its own credential" {
     ps_install claude
     mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"

@@ -308,3 +308,53 @@ apptainer_fragment() {
         [ "$(session_parent)" = /tmp ] || fail_with "TMPDIR=$bad gave $(session_parent)"
     done
 }
+
+# ---------------------------------------------------------------------------
+# Asking git for a credential, with the real git. The project's .git/config is
+# the session's to write, and git runs what it names.
+# ---------------------------------------------------------------------------
+
+real_git() {
+    PATH=$(path_excluding "$REPO_ROOT/tests/fixtures/fakebin")
+    command -v git >/dev/null 2>&1 || skip "git is not installed"
+    mkdir -p "$TESTDIR/work/proj"
+    cd "$TESTDIR/work/proj"
+    git init -q .
+    git remote add origin https://example.invalid/x.git
+}
+
+@test "git: a credential helper or a prompt program left in the project is not run on the host" {
+    real_git
+    printf '#!/bin/sh\n: > "%s/ran"\necho planted\n' "$TESTDIR" > "$TESTDIR/planted"
+    chmod 755 "$TESTDIR/planted"
+    git config credential.helper "!f(){ '$TESTDIR/planted'; echo username=u; echo password=planted; }; f"
+    git config credential.https://example.invalid.helper "!'$TESTDIR/planted'"
+    git config core.askPass "$TESTDIR/planted"
+    printf '[credential]\n\thelper = "!%s/planted"\n' "$TESTDIR" > "$TESTDIR/work/proj/more"
+    git config include.path ../more
+    # As it would have been: the test plants something that works.
+    printf 'protocol=https\nhost=example.invalid\n\n' | GIT_TERMINAL_PROMPT=0 git credential fill >/dev/null 2>&1 || true
+    [ -e "$TESTDIR/ran" ] || fail_with "nothing planted here runs; the test proves nothing"
+    rm -f "$TESTDIR/ran"
+    ! git_resolve_cred example.invalid || fail_with "a credential came from the project: $GIT_CRED_TOKEN"
+    [ ! -e "$TESTDIR/ran" ] || fail_with "what the project named was run on the host"
+}
+
+@test "git: the user's own helper still answers, also one chosen by directory, and once" {
+    real_git
+    git config --global credential.helper "!f(){ echo asked >> '$TESTDIR/asked'; echo username=ada; echo password=first; }; f"
+    git_resolve_cred example.invalid || fail_with "the user's helper was not asked"
+    [ "$GIT_CRED_USER:$GIT_CRED_TOKEN" = ada:first ] || fail_with "got $GIT_CRED_USER:$GIT_CRED_TOKEN"
+    # A second account for the projects in one directory, as includeIf is used.
+    local v; v=$(git --version | sed 's/[^0-9]*\([0-9]*\.[0-9]*\).*/\1/')
+    ! version_gt 2.31 "$v" || skip "git $v cannot be handed settings in its environment"
+    printf '[credential]\n\thelper =\n\thelper = "!f(){ echo asked >> \\"%s/asked\\"; echo username=ada; echo password=work; }; f"\n' "$TESTDIR" > "$TESTDIR/work.inc"
+    git config --global "includeIf.gitdir:$(cd "$TESTDIR/work" && pwd -P)/.path" "$TESTDIR/work.inc"
+    [ "$(git config --get-all credential.helper | grep -c 'password=work')" -eq 1 ] || skip "this git does not take the condition"
+    : > "$TESTDIR/asked"
+    git_resolve_cred example.invalid || fail_with "nothing answered"
+    [ "$GIT_CRED_TOKEN" = work ] || fail_with "the account for this directory was not used: $GIT_CRED_TOKEN"
+    [ "$(grep -c asked "$TESTDIR/asked")" -eq 1 ] || fail_with "a helper was asked more than once"
+    # Nothing of this stays in the launcher's own environment.
+    [ -z "${GIT_CONFIG_COUNT:-}" ] || fail_with "GIT_CONFIG_COUNT was left set"
+}
