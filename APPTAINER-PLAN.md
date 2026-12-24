@@ -3108,14 +3108,14 @@ nothing outside it, as §6 says.
 | `--uninstall --purge` deleted the login of a running session. | Run. | Kept, with what that session shares, and said, as Docker keeps a volume in use. |
 | Smaller: three metadata addresses missing (Oracle Cloud, Scaleway, an EKS pod's role, all IPv6); PowerShell lost an empty `helper =`; the manual's script waited for ever for a proxy that did not start; six things no test held. | Run or read. | Each fixed. |
 
-**The macOS failures.** Doctor's test now brings the two tools it needs.
-PowerShell's `includeIf` test failed for a reason not established: it passes on
-Linux with git 2.55. The code it goes through looked for a newline by the rules
-of a language, and has been rewritten not to; whether that was it, CI will say.
-A launcher killed during Codex's install left something behind on that runner,
-and could not be made to here, with bash 3.2 and without `setsid`, `flock` or
-`/proc`. Sessions do not run on macOS, so that test and the new one beside it
-are now Linux's alone.
+**The macOS failures.** Doctor's test now brings the two tools it needs. The
+tests of a launcher killed outright fail there now and then, one or another of
+them: the watcher and the stand-in proxy both wait to read one fifo, and macOS
+seems to wake only one of them when it closes, where Linux wakes all (tried).
+Sessions do not run on macOS, and those three tests are now Linux's alone.
+PowerShell's `includeIf` test still fails there, and nowhere else it has run:
+Linux with git 2.43, 2.55 and 2.56. A first guess at the cause was wrong. The
+test now shows what git told PowerShell when it fails.
 
 **Left as it was:** what §8.5 lists about the translator and the proxy and
 nobody has ruled on. A repository's own helper is still passed over with only
@@ -3128,6 +3128,10 @@ run against the code as it was and failed there, but for two that hold what was
 right and untested. The refusal by a second name was also run against a real
 second mount. **Not run:** CI, so not macOS nor Apptainer 1.6.1; real NFS;
 native Windows; the owner's cluster; a logged-in session.
+
+**CI at `f6232f5`:** `apptainer` passes, on 1.6.1, and `lint-and-test`,
+`windows-smoke` and `generated-files-are-fresh`. `macos` failed as above.
+`e2e` failed because Docker Hub would not give the runner a token to pull with.
 
 ## 9. Testing
 

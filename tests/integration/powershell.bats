@@ -535,6 +535,28 @@ ps_argv_lacks() {
     ps_argv_lacks "--sandbox-git"
 }
 
+# For the log of a machine where the test below fails and this one does not:
+# the same questions, asked by this shell and by pwsh, with every byte shown.
+what_git_told_pwsh() {
+    {
+        git --version
+        printf 'shell: pwd %s, PWD %s\n' "$(pwd -P)" "$PWD"
+        git config --show-scope -z --get-regexp '^credential\.' | od -c | head -20
+        # shellcheck disable=SC2016  # pwsh's variables
+        "$PWSH" -NoProfile -Command '
+            "pwsh $($PSVersionTable.PSVersion): location $((Get-Location).ProviderPath), git $((Get-Command git).Source)"
+            foreach ($a in @(@("config"), @("-C", ".", "config"))) {
+                $r = @(& git @a --show-scope -z --get-regexp "^credential\." 2>&1)
+                "git $a : exit $LASTEXITCODE, $($r.Count) lines"
+                foreach ($l in $r) { "  [" + (("$l".ToCharArray() | ForEach-Object { if ([int]$_ -lt 32) { "<$([int]$_)>" } else { $_ } }) -join "") + "]" }
+            }
+            "git dir: $(& git rev-parse --absolute-git-dir 2>&1)"
+            $env:GIT_CONFIG_PARAMETERS = "'\''credential.helper='\'' '\''credential.helper=!f(){ echo username=u; echo password=handed; }; f'\''"
+            $o = @("protocol=https`nhost=example.invalid`n`n" | & git -C / credential fill 2>&1)
+            "handed over: exit $LASTEXITCODE, $o"'
+    } >&2 2>&1 || true
+}
+
 @test "ps launcher: a credential helper left in the project is not run on the host, and the user's own is" {
     # With the real git: what it runs, and from where, is the point.
     local real
@@ -562,6 +584,7 @@ ps_argv_lacks() {
     git config --show-scope --get-all credential.helper 2>/dev/null | grep -q work || skip "this git does not say whose a setting is"
     run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
     assert_success
+    grep -qxF "SANDBOX_GIT_TOKEN=work" "$FAKE_DOCKER_ENV" || what_git_told_pwsh
     container_env_has "SANDBOX_GIT_TOKEN=work"
     [ ! -e "$TESTDIR/ran" ]
     # And in place of the one for everywhere, not after it: the empty value.

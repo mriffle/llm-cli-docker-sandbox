@@ -162,9 +162,11 @@ gone() {
     ! kill -0 "$1" 2>/dev/null
 }
 # What becomes of a session whose launcher is killed with a pipeline still
-# around it is asked on Linux alone, the only place a session runs. On macOS's
-# runner such a session was once left, for a reason nobody has found, and what
-# was left of it held the whole job until its time limit.
+# around it, or killed outright, is asked on Linux alone, the only place a
+# session runs. The launcher's watcher and the stand-in proxy both wait to read
+# one fifo. When that closes Linux wakes every reader (tried, 300 rounds of
+# four), and macOS, it seems, one: on its runner now one of these tests failed
+# and now another, and what was left held the whole job until its time limit.
 linux_only() { [ "$(uname -s)" = Linux ] || skip "about Linux, where sessions run"; }
 # at_terminal COMMAND — run a shell command on a terminal that script(1)
 # makes, which stands for the user's. What it prints is in $output.
@@ -1004,6 +1006,7 @@ $TESTDIR/elsewhere" launch --sandbox-runtime=apptainer --sandbox-ro "$TESTDIR/to
 }
 
 @test "proxy: a launcher that is killed outright takes its session, its proxy and its directory with it" {
+    linux_only
     export FAKE_APPTAINER_SESSION_SLEEP=30 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
     bash "$LAUNCH" --sandbox-runtime=apptainer > "$TESTDIR/out" 2>&1 3>&- &
     local launcher=$! i=0
