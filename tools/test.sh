@@ -166,13 +166,22 @@ run_bats() {
     #                 test and then block instead of exiting.
     #   timeout     — and when it does block, an unguarded run wedges a CI job
     #                 until the six-hour limit. Fail loudly instead. `timeout`
-    #                 is GNU-only, so fall back to a plain run where it is absent.
+    #                 is GNU-only; where it is absent perl's alarm does, which
+    #                 every Mac has.
     local limit=${SANDBOX_TEST_TIMEOUT:-1800}
     local rc
     if have timeout; then
         timeout --foreground -k 30 "$limit" bats "$dir" </dev/null
         rc=$?
         if [ "$rc" -eq 124 ]; then
+            bad "$label: no result after ${limit}s — treating as failure"
+            return
+        fi
+    elif have perl; then
+        perl -e 'alarm shift; exec @ARGV or die "cannot run bats: $!\n"' "$limit" bats "$dir" </dev/null
+        rc=$?
+        # 128 and SIGALRM.
+        if [ "$rc" -eq 142 ]; then
             bad "$label: no result after ${limit}s — treating as failure"
             return
         fi

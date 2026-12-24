@@ -82,6 +82,13 @@ function Get-FileSha {
     (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLower()
 }
 
+# The launcher as it is written: with a byte order mark, the one file here that
+# has one. The .cmd beside it falls back to the PowerShell that comes with
+# Windows, 5.1, which takes a script without a mark to be in the machine's old
+# code page. There the last byte of a dash is a closing quote, and the launcher
+# did not parse. A character of the text, so that its hash is of what is written.
+function Get-LauncherText { return ([string][char]0xFEFF + $AssetLauncher) }
+
 # LF endings and no BOM: these files are read by Linux containers.
 function Write-AtomicText {
     param([string]$Path, [string]$Content)
@@ -605,7 +612,7 @@ function Invoke-Install {
     }
 
     Install-Asset (Join-Path $script:SrcDirPath 'Dockerfile') $AssetDockerfile 'dockerfile_sha' | Out-Null
-    Install-Asset (Join-Path $script:BinDirPath "$script:LauncherName.ps1") $AssetLauncher 'launcher_sha' | Out-Null
+    Install-Asset (Join-Path $script:BinDirPath "$script:LauncherName.ps1") (Get-LauncherText) 'launcher_sha' | Out-Null
     Install-Asset (Join-Path $script:BinDirPath "$script:LauncherName.cmd") $AssetShim 'shim_sha' | Out-Null
     Add-ToUserPath $script:BinDirPath
 
@@ -652,7 +659,7 @@ function Invoke-Check {
 
     $lp = Join-Path $script:BinDirPath "$script:LauncherName.ps1"
     if (Test-Path -LiteralPath $lp) {
-        if ((Get-FileSha $lp) -eq (Get-AssetSha $AssetLauncher)) { Write-Host "  launcher            current ($lp)" }
+        if ((Get-FileSha $lp) -eq (Get-AssetSha (Get-LauncherText))) { Write-Host "  launcher            current ($lp)" }
         else { Write-Host "  launcher            out of date ($lp)"; $rc = 1 }
     } else { Write-Host "  launcher            missing"; $rc = 1 }
 

@@ -1,12 +1,20 @@
 #!/usr/bin/env bats
 # The generated PowerShell installers and launchers, driven under pwsh with
-# the same fake docker the shell suite uses. Runs on Linux and on Windows.
+# the same fake docker the shell suite uses. They are for Windows alone, whose
+# CI runner cannot run what they start, so Linux stands in for it. Not macOS:
+# it has nothing to say about Windows, and runs these only because its runner
+# happens to have a pwsh.
+#
+# SANDBOX_TEST_PWSH names the pwsh to use. CI goes through this file twice, with
+# the vendored one and with a current one: they differ in what they do.
 
 load '../helper'
 
 setup() {
     common_setup
-    if [ -x "$REPO_ROOT/.bin/pwsh" ]; then PWSH="$REPO_ROOT/.bin/pwsh"
+    [ "$(uname -s)" != Darwin ] || skip "the PowerShell side is for Windows, and is tested on Linux"
+    if [ -n "${SANDBOX_TEST_PWSH:-}" ]; then PWSH=$SANDBOX_TEST_PWSH
+    elif [ -x "$REPO_ROOT/.bin/pwsh" ]; then PWSH="$REPO_ROOT/.bin/pwsh"
     elif command -v pwsh >/dev/null 2>&1; then PWSH=$(command -v pwsh)
     else skip "pwsh not available (run tools/fetch-tools.sh --with-pwsh)"; fi
 
@@ -30,6 +38,22 @@ teardown() { common_teardown; }
 ps_install() {
     local agent=$1; shift
     run "$PWSH" -NoProfile -File "$REPO_ROOT/install/$agent.ps1" "$@"
+}
+
+@test "ps: the launcher is written with a byte order mark, and nothing a container reads is" {
+    # Windows PowerShell 5.1 reads a script without one in the machine's old
+    # code page, where a dash ends in a quote, and the launcher did not parse.
+    local agent
+    for agent in claude codex; do
+        ps_install "$agent"
+        assert_success
+        [ "$(head -c 3 "$HOME/bin/$agent-sandbox.ps1" | od -An -tx1 | tr -d ' ')" = efbbbf ] || fail_with "$agent: no mark"
+        [ "$(head -c 3 "$HOME/$agent-sandbox/Dockerfile" | od -An -tx1 | tr -d ' ')" != efbbbf ] || fail_with "$agent: the Dockerfile has one"
+        # And it counts as what the installer wrote: no backup, no "modified".
+        ps_install "$agent"
+        assert_success
+        [ -z "$(ls "$HOME/bin" | grep -F .bak.)" ] || fail_with "a second install took it for edited"
+    done
 }
 
 # --- preflight -------------------------------------------------------------
@@ -535,28 +559,6 @@ ps_argv_lacks() {
     ps_argv_lacks "--sandbox-git"
 }
 
-# For the log of a machine where the test below fails and this one does not:
-# the same questions, asked by this shell and by pwsh, with every byte shown.
-what_git_told_pwsh() {
-    {
-        git --version
-        printf 'shell: pwd %s, PWD %s\n' "$(pwd -P)" "$PWD"
-        git config --show-scope -z --get-regexp '^credential\.' | od -c | head -20
-        # shellcheck disable=SC2016  # pwsh's variables
-        "$PWSH" -NoProfile -Command '
-            "pwsh $($PSVersionTable.PSVersion): location $((Get-Location).ProviderPath), git $((Get-Command git).Source)"
-            foreach ($a in @(@("config"), @("-C", ".", "config"))) {
-                $r = @(& git @a --show-scope -z --get-regexp "^credential\." 2>&1)
-                "git $a : exit $LASTEXITCODE, $($r.Count) lines"
-                foreach ($l in $r) { "  [" + (("$l".ToCharArray() | ForEach-Object { if ([int]$_ -lt 32) { "<$([int]$_)>" } else { $_ } }) -join "") + "]" }
-            }
-            "git dir: $(& git rev-parse --absolute-git-dir 2>&1)"
-            $env:GIT_CONFIG_PARAMETERS = "'\''credential.helper='\'' '\''credential.helper=!f(){ echo username=u; echo password=handed; }; f'\''"
-            $o = @("protocol=https`nhost=example.invalid`n`n" | & git -C / credential fill 2>&1)
-            "handed over: exit $LASTEXITCODE, $o"'
-    } >&2 2>&1 || true
-}
-
 @test "ps launcher: a credential helper left in the project is not run on the host, and the user's own is" {
     # With the real git: what it runs, and from where, is the point.
     local real
@@ -584,7 +586,6 @@ what_git_told_pwsh() {
     git config --show-scope --get-all credential.helper 2>/dev/null | grep -q work || skip "this git does not say whose a setting is"
     run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
     assert_success
-    grep -qxF "SANDBOX_GIT_TOKEN=work" "$FAKE_DOCKER_ENV" || what_git_told_pwsh
     container_env_has "SANDBOX_GIT_TOKEN=work"
     [ ! -e "$TESTDIR/ran" ]
     # And in place of the one for everywhere, not after it: the empty value.

@@ -6640,11 +6640,16 @@ apptainer_end_all() {
     local pid
     [ -n "$APT_SESS" ] || return 0
     # Each file is there only while what it names is running.
-    if pid=$(pid_in "$APT_SESS/session.pid"); then apptainer_end "$pid"; fi
+    if pid=$(pid_in "$APT_SESS/session.pid"); then
+        apptainer_end "$pid"; rm -f "$APT_SESS/session.pid"
+    fi
     if pid=$(pid_in "$APT_SESS/terminal.pid"); then
         wait_gone 20 "$pid" || kill -KILL "$pid" 2>/dev/null || true
+        rm -f "$APT_SESS/terminal.pid"
     fi
-    if pid=$(pid_in "$APT_SESS/aux.pid"); then apptainer_end "$pid"; fi
+    if pid=$(pid_in "$APT_SESS/aux.pid"); then
+        apptainer_end "$pid"; rm -f "$APT_SESS/aux.pid"
+    fi
 }
 
 # The EXIT trap is not certain to run. SIGKILL has none; and a terminal that
@@ -6668,6 +6673,11 @@ apptainer_watch() {
         trap '' HUP INT QUIT TERM
         exec 6>&- 8>&- 9>&- < /dev/null > /dev/null 2>&1
         read -r _ <&5
+        apptainer_end_all
+        # And once more. A launcher killed in the act of starting something
+        # leaves a shell that has yet to write down its process ID, and that
+        # goes on to become a container nobody ends.
+        sleep 0.5
         apptainer_end_all
         apptainer_remove_session "$APT_LOCK"
     ) &

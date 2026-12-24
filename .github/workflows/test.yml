@@ -25,7 +25,7 @@ jobs:
 
   lint-and-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Vendor the test toolchain
@@ -36,6 +36,14 @@ jobs:
           # a runner without it must fail here, not skip the trust boundary.
           SANDBOX_REQUIRE_NODE: "1"
         run: tools/test.sh build lint unit intg
+      # The suite above uses a pwsh of a fixed version. Windows users have
+      # whichever is current, and one release changed what an empty environment
+      # variable is.
+      - name: The PowerShell suite again, under the runner's own pwsh
+        run: |
+          own=$(command -v pwsh)
+          "$own" -NoProfile -Command '"pwsh $($PSVersionTable.PSVersion)"'
+          SANDBOX_TEST_PWSH="$own" timeout 900 .bin/bats tests/integration/powershell.bats
 
   # macOS matters for two reasons the Linux job cannot cover: BSD userland
   # (stat, sed, df) and bash 3.2, which is still what /bin/bash is there.
@@ -183,6 +191,15 @@ jobs:
           # These steps run commands that exit non-zero on purpose; GitHub's
           # pwsh shell fails the step on a stale $LASTEXITCODE otherwise.
           exit 0
+
+      # The launcher itself, under both PowerShells a Windows user may have: the
+      # one that comes with Windows, and a current one. No docker is needed.
+      - name: The launcher under Windows PowerShell 5.1
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/windows/launcher.ps1
+      - name: The launcher under a current PowerShell
+        shell: pwsh
+        run: pwsh -NoProfile -File tests/windows/launcher.ps1
 
       - name: Preflight refuses correctly on a real Windows host
         shell: pwsh

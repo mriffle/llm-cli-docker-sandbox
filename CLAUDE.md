@@ -201,7 +201,10 @@ test process otherwise hangs a job until the six-hour limit
 Windows CI cannot do a full install: GitHub's Windows runners offer only
 Windows containers and WSL1, and these are Linux images. That job therefore
 asserts the installer *refuses* correctly, and the PowerShell behavioural suite
-runs under `pwsh` on the Linux runner.
+runs under `pwsh` on the Linux runner: twice, under the vendored 7.4 and under
+the runner's own, which is current. It skips on macOS. What can be asked of real
+Windows without docker is asked there, under both PowerShells a user may have
+(`tests/windows/launcher.ps1`: the launchers start, and the credential lookup).
 
 ## Bugs worth not reintroducing
 
@@ -606,9 +609,22 @@ runs under `pwsh` on the Linux runner.
   exclusive one only on a file open for writing. The login lock was opened
   with `>>`, so on an NFS home no session held it, and a login in use could be
   deleted. Open a lock file with `<>`.
-- **In .NET, `IndexOf("`n")` is a question about a language.** With a string
-  it compares by culture, and what a control character is worth there differs
-  between platforms. Give it a `[char]`.
+- **PowerShell gives `$null` to a .NET string as an empty one, and what an
+  empty environment variable is changed in 7.5.** Up to .NET 8
+  `SetEnvironmentVariable(name, "")` removed the variable; from .NET 9 it sets
+  it to nothing. `Get-GitCredential` "removed" `GIT_DIR` that way, and git
+  stopped at the empty one for anybody whose configuration has an
+  `includeIf "gitdir:"`. The vendored pwsh is 7.4, so everything passed here;
+  the macOS job failed, because its runner has a newer one, and was taken for a
+  peculiarity of macOS until the test was run under 7.5 on Linux. When a test
+  fails on one runner alone, compare the versions of its tools first. Remove a
+  variable with `Set-ProcessVariable NAME $null`.
+- **Windows PowerShell 5.1 reads a script without a byte order mark in the
+  machine's old code page.** The launcher has dashes in its messages, and the
+  last byte of one is a closing quote there: up to v1.8.1 the installed
+  launcher did not parse on a machine with no pwsh, which is every Windows as
+  it comes. `Get-LauncherText` puts the mark in. Nothing had ever run it under
+  5.1; `tests/windows/launcher.ps1` does, on CI's Windows runner.
 - **The filters refuse two requests of `ioctl`, and must go on refusing
   them.** While a session was on the user's terminal, `ioctl(TIOCSTI)` let it
   type a command there and exit, and the user's shell ran it, outside every

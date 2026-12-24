@@ -2120,6 +2120,7 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
   there on purpose is told that no credential is stored. The user's own
   helpers answer as before, for the account that `credential.<url>.username`
   names there if it names one (§8.7). The PowerShell launcher likewise.
+- **On Windows without pwsh the launcher starts** (§8.7). It did not, in v1.8.1.
 - An error about Docker being unavailable gains a hint, **only on a machine
   where Apptainer is present** (D15). Everywhere else, macOS and Windows
   included, it is byte for byte today's.
@@ -3108,14 +3109,31 @@ nothing outside it, as §6 says.
 | `--uninstall --purge` deleted the login of a running session. | Run. | Kept, with what that session shares, and said, as Docker keeps a volume in use. |
 | Smaller: three metadata addresses missing (Oracle Cloud, Scaleway, an EKS pod's role, all IPv6); PowerShell lost an empty `helper =`; the manual's script waited for ever for a proxy that did not start; six things no test held. | Run or read. | Each fixed. |
 
-**The macOS failures.** Doctor's test now brings the two tools it needs. The
-tests of a launcher killed outright fail there now and then, one or another of
-them: the watcher and the stand-in proxy both wait to read one fifo, and macOS
-seems to wake only one of them when it closes, where Linux wakes all (tried).
-Sessions do not run on macOS, and those three tests are now Linux's alone.
-PowerShell's `includeIf` test still fails there, and nowhere else it has run:
-Linux with git 2.43, 2.55 and 2.56. A first guess at the cause was wrong. The
-test now shows what git told PowerShell when it fails.
+**The macOS failures**, the causes of two of them found by a further review of
+their own:
+
+- Doctor's test needed two tools a Mac has not, and now brings them.
+- The tests of a launcher killed outright failed there now and then. The watcher
+  and the stand-in proxy both wait to read one fifo, and macOS clears the end of
+  file when the first has read it (`fifo_read`, from its source); Linux tells
+  them all (tried). Sessions do not run on macOS, and those tests are now
+  Linux's alone. Looking for a counterpart on Linux found a window of a
+  millisecond in which a session that was only being started when its launcher
+  was killed was not ended. The watcher now looks twice.
+- PowerShell's `includeIf` test was not about macOS. That runner has pwsh 7.6,
+  and from 7.5 on the launcher left `GIT_DIR` empty where it meant to remove it,
+  at which git stops. New on this branch; v1.8.1 has not got it. The first fix
+  for it here was a guess, and wrong.
+
+**And one that no review had looked for:** under Windows PowerShell 5.1, which
+is what a Windows without pwsh has, the installed launcher did not parse, in
+v1.8.1 either. It had no byte order mark, and 5.1 took its dashes for quotes.
+Established by running 5.1. It has the mark now (`Get-LauncherText`), so on
+Windows an upgrade writes a launcher whose first three bytes are new.
+
+The PowerShell suite no longer runs on macOS. It runs twice on Linux, under 7.4
+and under a current pwsh, and `tests/windows/launcher.ps1` runs on real Windows
+under 5.1 and a current one.
 
 **Left as it was:** what §8.5 lists about the translator and the proxy and
 nobody has ruled on. A repository's own helper is still passed over with only
@@ -3129,9 +3147,12 @@ right and untested. The refusal by a second name was also run against a real
 second mount. **Not run:** CI, so not macOS nor Apptainer 1.6.1; real NFS;
 native Windows; the owner's cluster; a logged-in session.
 
-**CI at `f6232f5`:** `apptainer` passes, on 1.6.1, and `lint-and-test`,
-`windows-smoke` and `generated-files-are-fresh`. `macos` failed as above.
-`e2e` failed because Docker Hub would not give the runner a token to pull with.
+**CI at `8fe9828`:** all pass but `macos`, on the PowerShell test alone.
+
+**After the PowerShell fixes, here:** 164 unit, 626 integration and 50
+real-Apptainer tests; the PowerShell file whole under 7.4.6, 7.5.13, 7.6.11 and
+7.7.1; and `tests/windows/launcher.ps1` under a real Windows PowerShell 5.1. It
+fails on the code before, there and under 7.6.
 
 ## 9. Testing
 

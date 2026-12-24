@@ -122,6 +122,13 @@ function Get-FileSha {
     (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLower()
 }
 
+# The launcher as it is written: with a byte order mark, the one file here that
+# has one. The .cmd beside it falls back to the PowerShell that comes with
+# Windows, 5.1, which takes a script without a mark to be in the machine's old
+# code page. There the last byte of a dash is a closing quote, and the launcher
+# did not parse. A character of the text, so that its hash is of what is written.
+function Get-LauncherText { return ([string][char]0xFEFF + $AssetLauncher) }
+
 # LF endings and no BOM: these files are read by Linux containers.
 function Write-AtomicText {
     param([string]$Path, [string]$Content)
@@ -645,7 +652,7 @@ function Invoke-Install {
     }
 
     Install-Asset (Join-Path $script:SrcDirPath 'Dockerfile') $AssetDockerfile 'dockerfile_sha' | Out-Null
-    Install-Asset (Join-Path $script:BinDirPath "$script:LauncherName.ps1") $AssetLauncher 'launcher_sha' | Out-Null
+    Install-Asset (Join-Path $script:BinDirPath "$script:LauncherName.ps1") (Get-LauncherText) 'launcher_sha' | Out-Null
     Install-Asset (Join-Path $script:BinDirPath "$script:LauncherName.cmd") $AssetShim 'shim_sha' | Out-Null
     Add-ToUserPath $script:BinDirPath
 
@@ -692,7 +699,7 @@ function Invoke-Check {
 
     $lp = Join-Path $script:BinDirPath "$script:LauncherName.ps1"
     if (Test-Path -LiteralPath $lp) {
-        if ((Get-FileSha $lp) -eq (Get-AssetSha $AssetLauncher)) { Write-Host "  launcher            current ($lp)" }
+        if ((Get-FileSha $lp) -eq (Get-AssetSha (Get-LauncherText))) { Write-Host "  launcher            current ($lp)" }
         else { Write-Host "  launcher            out of date ($lp)"; $rc = 1 }
     } else { Write-Host "  launcher            missing"; $rc = 1 }
 
@@ -1298,6 +1305,17 @@ function Get-GitCredentialSettings {
     }
 }
 
+# Set a variable of this process's environment, or remove it when Value is
+# $null. Not SetEnvironmentVariable for the second: PowerShell hands a $null to
+# a .NET string as an empty one, which removed the variable up to .NET 8 and
+# from .NET 9 (PowerShell 7.5) sets it to nothing. git takes an empty GIT_DIR
+# for a repository with no name, and stops.
+function Set-ProcessVariable {
+    param([string]$Name, $Value)
+    if ($null -eq $Value) { Remove-Item -LiteralPath "Env:$Name" -ErrorAction SilentlyContinue }
+    else { [Environment]::SetEnvironmentVariable($Name, [string]$Value) }
+}
+
 # Returns @(user, token), or @() when nothing is available.
 function Get-GitCredential {
     param([string]$GitHost)
@@ -1322,13 +1340,13 @@ function Get-GitCredential {
     #
     # They go in one variable, GIT_CONFIG_PARAMETERS, which is where git keeps
     # its own `-c key=value`, each in single quotes. Not in a GIT_CONFIG_VALUE_n
-    # each: an empty value is how a setting clears the helpers before it, and
-    # .NET takes one for "remove the variable".
+    # each: an empty value is how a setting clears the helpers before it, and up
+    # to .NET 8 a variable cannot be given one.
     $saved = @{}
     $set = {
         param($Name, $Value)
         if (-not $saved.ContainsKey($Name)) { $saved[$Name] = [Environment]::GetEnvironmentVariable($Name) }
-        [Environment]::SetEnvironmentVariable($Name, $Value)
+        Set-ProcessVariable $Name $Value
     }
     try {
         $root = [IO.Path]::GetPathRoot((Get-Location -PSProvider FileSystem).ProviderPath)
@@ -1340,9 +1358,7 @@ function Get-GitCredential {
         # The empty value first, so that no helper is asked twice.
         $params = @("'credential.helper='")
         foreach ($entry in @(Get-GitCredentialSettings '.')) {
-            # By character: looked up as a string, a newline is found or not
-            # by the rules of a language.
-            $nl = "$entry".IndexOf([char]10)
+            $nl = $entry.IndexOf([char]10)
             if ($nl -lt 1) { continue }
             $key = $entry.Substring(0, $nl)
             # git splits this form at the first equals sign.
@@ -1357,7 +1373,7 @@ function Get-GitCredential {
         & $set 'GIT_TERMINAL_PROMPT' '0'
         $out = ("$ask`n" | & git -C $root credential fill 2>$null | Out-String)
     } catch { $out = '' } finally {
-        foreach ($name in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        foreach ($name in @($saved.Keys)) { Set-ProcessVariable $name $saved[$name] }
     }
 
     $u = ''; $p = ''

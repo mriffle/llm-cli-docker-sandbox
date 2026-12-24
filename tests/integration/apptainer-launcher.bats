@@ -60,6 +60,12 @@ teardown() {
         pid=$(cat "$f" 2>/dev/null)
         case "$pid" in ''|*[!0-9]*) ;; *) kill "$pid" 2>/dev/null || true ;; esac
     done
+    # Nor what takes no notice of being asked, as a launcher's watcher does.
+    # Under bash 3.2 one left behind has bats's own output open, and holds the
+    # whole run until something ends it.
+    # shellcheck disable=SC2009  # pgrep takes a pattern, and this is a path
+    ps -A -o pid= -o args= 2>/dev/null | grep -F -- "$TESTDIR/" | grep -v -F 'grep -F' \
+        | while read -r pid _; do [ "$pid" = "$$" ] || kill -KILL "$pid" 2>/dev/null || true; done
     common_teardown
 }
 
@@ -164,9 +170,10 @@ gone() {
 # What becomes of a session whose launcher is killed with a pipeline still
 # around it, or killed outright, is asked on Linux alone, the only place a
 # session runs. The launcher's watcher and the stand-in proxy both wait to read
-# one fifo. When that closes Linux wakes every reader (tried, 300 rounds of
-# four), and macOS, it seems, one: on its runner now one of these tests failed
-# and now another, and what was left held the whole job until its time limit.
+# one fifo. When its last writer goes, Linux tells every reader (tried, 300
+# rounds of four). macOS wakes them all and clears the end of file when the
+# first has read it (fifo_read in its fifo_vnops.c), so the other waits for
+# ever: now one of these tests failed there and now another.
 linux_only() { [ "$(uname -s)" = Linux ] || skip "about Linux, where sessions run"; }
 # at_terminal COMMAND — run a shell command on a terminal that script(1)
 # makes, which stands for the user's. What it prints is in $output.
@@ -1055,6 +1062,27 @@ $TESTDIR/elsewhere" launch --sandbox-runtime=apptainer --sandbox-ro "$TESTDIR/to
         while [ -n "$(ls -A "$BASE")" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
         no_session_left
     done
+}
+
+@test "proxy: what a killed launcher was only starting is ended too" {
+    # The shell that is to be the session writes its process ID down first.
+    # Here it does so when the launcher is already gone and has been noticed.
+    linux_only
+    mkdir -p "$TESTDIR/s.d/rt"; : > "$TESTDIR/s"; mkfifo "$TESTDIR/s.d/rt/life.fifo"
+    cat > "$TESTDIR/dying" <<EOF
+. "$REPO_ROOT/src/assets/launcher-common.sh"; . "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+AGENT=claude; APT_LOCK="$TESTDIR/s"; APT_SESS="$TESTDIR/s.d"; APT_RT="$TESTDIR/s.d/rt"
+exec 9<> "\$APT_RT/life.fifo"
+apptainer_watch
+( exec 9>&-; sleep 0.3; sh -c 'echo "\$PPID"' > "\$APT_SESS/session.pid"; cp "\$APT_SESS/session.pid" "$TESTDIR/late.pid"; exec sleep 60 ) &
+kill -KILL \$\$
+EOF
+    bash "$TESTDIR/dying" > /dev/null 2>&1 3>&- || true
+    wait_for "$TESTDIR/late.pid"
+    gone "$(cat "$TESTDIR/late.pid")" 60 || fail_with "it was started and nobody ended it"
+    local i=0
+    while [ -e "$TESTDIR/s" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    [ ! -e "$TESTDIR/s.d" ] || fail_with "its directory is still there"
 }
 
 @test "proxy: a session that is running is not swept by another launch" {

@@ -318,6 +318,17 @@ function Get-GitCredentialSettings {
     }
 }
 
+# Set a variable of this process's environment, or remove it when Value is
+# $null. Not SetEnvironmentVariable for the second: PowerShell hands a $null to
+# a .NET string as an empty one, which removed the variable up to .NET 8 and
+# from .NET 9 (PowerShell 7.5) sets it to nothing. git takes an empty GIT_DIR
+# for a repository with no name, and stops.
+function Set-ProcessVariable {
+    param([string]$Name, $Value)
+    if ($null -eq $Value) { Remove-Item -LiteralPath "Env:$Name" -ErrorAction SilentlyContinue }
+    else { [Environment]::SetEnvironmentVariable($Name, [string]$Value) }
+}
+
 # Returns @(user, token), or @() when nothing is available.
 function Get-GitCredential {
     param([string]$GitHost)
@@ -342,13 +353,13 @@ function Get-GitCredential {
     #
     # They go in one variable, GIT_CONFIG_PARAMETERS, which is where git keeps
     # its own `-c key=value`, each in single quotes. Not in a GIT_CONFIG_VALUE_n
-    # each: an empty value is how a setting clears the helpers before it, and
-    # .NET takes one for "remove the variable".
+    # each: an empty value is how a setting clears the helpers before it, and up
+    # to .NET 8 a variable cannot be given one.
     $saved = @{}
     $set = {
         param($Name, $Value)
         if (-not $saved.ContainsKey($Name)) { $saved[$Name] = [Environment]::GetEnvironmentVariable($Name) }
-        [Environment]::SetEnvironmentVariable($Name, $Value)
+        Set-ProcessVariable $Name $Value
     }
     try {
         $root = [IO.Path]::GetPathRoot((Get-Location -PSProvider FileSystem).ProviderPath)
@@ -360,9 +371,7 @@ function Get-GitCredential {
         # The empty value first, so that no helper is asked twice.
         $params = @("'credential.helper='")
         foreach ($entry in @(Get-GitCredentialSettings '.')) {
-            # By character: looked up as a string, a newline is found or not
-            # by the rules of a language.
-            $nl = "$entry".IndexOf([char]10)
+            $nl = $entry.IndexOf([char]10)
             if ($nl -lt 1) { continue }
             $key = $entry.Substring(0, $nl)
             # git splits this form at the first equals sign.
@@ -377,7 +386,7 @@ function Get-GitCredential {
         & $set 'GIT_TERMINAL_PROMPT' '0'
         $out = ("$ask`n" | & git -C $root credential fill 2>$null | Out-String)
     } catch { $out = '' } finally {
-        foreach ($name in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        foreach ($name in @($saved.Keys)) { Set-ProcessVariable $name $saved[$name] }
     }
 
     $u = ''; $p = ''
