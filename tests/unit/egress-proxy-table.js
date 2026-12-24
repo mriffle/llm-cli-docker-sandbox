@@ -225,6 +225,7 @@ function policyGroup() {
     refused('loopback, mapped in hex', '::ffff:7f00:1', 'loopback');
     refused('loopback, IPv4-compatible', '::127.0.0.1', 'loopback');
     refused('loopback, through NAT64', '64:ff9b::7f00:1', 'loopback');
+    refused('loopback, through the local NAT64 prefix', '64:ff9b:1::127.0.0.1', 'loopback');
 
     // "This host" addresses, which reach localhost on Linux.
     refused('unspecified', '0.0.0.0', 'unspecified');
@@ -241,6 +242,16 @@ function policyGroup() {
     allowed('just past IPv6 link-local', 'fec0::1');
     allowed('just before IPv4 link-local', '169.253.255.255');
     allowed('just past IPv4 link-local', '169.255.0.1');
+
+    // And the ones that are elsewhere, one address each.
+    refused('metadata, Alibaba Cloud', '100.100.100.200', 'metadata');
+    refused('metadata, Azure', '168.63.129.16', 'metadata');
+    refused('metadata, Azure, mapped', '::ffff:168.63.129.16', 'metadata');
+    refused('metadata, Azure, through NAT64', '64:ff9b::168.63.129.16', 'metadata');
+    refused('metadata, AWS over IPv6', 'fd00:ec2::254', 'metadata');
+    refused('metadata, Google Cloud over IPv6', 'fd20:ce::254', 'metadata');
+    allowed('beside a metadata address', '100.100.100.201');
+    allowed('beside a metadata address, IPv6', 'fd00:ec2::253');
 
     refused('multicast', '224.0.0.1', 'multicast');
     refused('multicast, top', '239.255.255.255', 'multicast');
@@ -268,6 +279,11 @@ function policyGroup() {
     check('policy: own IPv4, allowed by the setting', rule('10.20.30.40', true), null);
     check('policy: own IPv4, mapped', rule('::ffff:10.20.30.40', false), 'own-address');
     check('policy: own IPv4, mapped, allowed by the setting', rule('::ffff:10.20.30.40', true), null);
+    for (const by of ['64:ff9b::10.20.30.40', '64:ff9b:1::10.20.30.40', '::10.20.30.40']) {
+        check('policy: own IPv4, carried as ' + by, rule(by, false), 'own-address');
+        check('policy: own IPv4, carried as ' + by + ', allowed by the setting', rule(by, true), null);
+    }
+    check('policy: a neighbour, through NAT64', rule('64:ff9b::10.20.30.41', false), null);
     check('policy: own IPv6', rule('2001:db8:aa::40', false), 'own-address');
     check('policy: own IPv6, written out', rule('2001:0db8:00aa:0000:0000:0000:0000:0040', false), 'own-address');
     check('policy: own IPv6, allowed by the setting', rule('2001:db8:aa::40', true), null);
@@ -593,10 +609,20 @@ async function downInterfaceCase(address) {
     check('route: the kernel says it is this machine\'s', await ask(address), 'own');
     check('route: and that an address beside it is not', await ask('10.96.0.11'), 'other');
 
+    // A second address in one subnet, and a range made local with a source of
+    // its own: the kernel would send to either from another of the machine's
+    // addresses, which looks like "not this machine" and is not.
+    check('route: a second address in the same subnet is this machine\'s', await ask('10.98.0.6'), 'own');
+    check('route: and the first', await ask('10.98.0.5'), 'own');
+    check('route: a neighbour in that subnet is not', await ask('10.98.0.7'), 'other');
+    check('route: an address in a range routed to this machine is its own', await ask('10.55.1.1'), 'own');
+
     const seen = [];
     const service = await listen(net.createServer((c) => { seen.push(1); c.end('SERVICE-HELLO'); }), { port: 0, host: '0.0.0.0' });
     const target = address + ':' + service.address().port;
     const closed = await listen(proxy.createProxy({ allowHost: false }), { port: 0, host: '127.0.0.1' });
+    const second = await talk(closed.address().port, ['CONNECT 10.98.0.6:' + service.address().port + ' HTTP/1.1\r\n\r\n']);
+    check('route: the proxy refuses a service on the second address', second.split('\r\n')[0], 'HTTP/1.1 403 Forbidden');
     let got = await talk(closed.address().port, ['CONNECT ' + target + ' HTTP/1.1\r\n\r\n']);
     check('route: the proxy refuses a service on that address', got.split('\r\n')[0], 'HTTP/1.1 403 Forbidden');
     check('route: and names the setting', /--sandbox-host-services/.test(got), true);
@@ -640,7 +666,9 @@ async function routeGroup() {
     console.log('note: addresses on this machine that node leaves out: ' + hostCases);
 
     // And one made for the purpose, where a namespace may be made.
-    const setup = 'ip link set lo up && ip link add sbxdown type dummy && ip addr add 10.96.0.10/32 dev sbxdown';
+    const setup = 'ip link set lo up && ip link add sbxdown type dummy && ip addr add 10.96.0.10/32 dev sbxdown' +
+        ' && ip addr add 10.98.0.5/24 dev sbxdown && ip addr add 10.98.0.6/24 dev sbxdown' +
+        ' && ip route add local 10.55.0.0/16 dev lo src 10.98.0.5';
     if (spawnSync('unshare', ['-Urn', 'sh', '-c', setup], { stdio: 'ignore' }).status !== 0) {
         console.log('note: no network namespace can be made here; the proxy against an interface that is down was not tried');
         return;

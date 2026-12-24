@@ -71,12 +71,15 @@ common_setup() {
     unset FAKE_APPTAINER_VERSION FAKE_APPTAINER_NO_BUILD FAKE_APPTAINER_BUILD_RC FAKE_APPTAINER_BUILD_OUT
     unset FAKE_APPTAINER_RUN_ERR FAKE_APPTAINER_NO_NETNS FAKE_APPTAINER_NO_SECCOMP FAKE_APPTAINER_SUID
     unset FAKE_APPTAINER_PROBE_SECCOMP FAKE_APPTAINER_PROBE_CAPS FAKE_APPTAINER_PROBE_PRIVS FAKE_APPTAINER_PROBE_NET
+    unset FAKE_APPTAINER_PROBE_SYSFS
     unset FAKE_APPTAINER_SELFTEST_RC FAKE_APPTAINER_ARGV FAKE_APPTAINER_ENV
     unset APPTAINER_BIND APPTAINER_BINDPATH APPTAINER_TMPDIR APPTAINER_CACHEDIR SINGULARITY_BIND
     unset FAKE_APPTAINER_FDS FAKE_APPTAINER_FULLENV FAKE_APPTAINER_CONF FAKE_APPTAINER_LIBEXEC
     unset FAKE_APPTAINER_PROXY_RC FAKE_APPTAINER_PROXY_NO_SOCKET FAKE_APPTAINER_PROXY_PIDFILE
     unset FAKE_APPTAINER_SESSION_RC FAKE_APPTAINER_SESSION_SLEEP FAKE_APPTAINER_SESSION_PIDFILE
+    unset FAKE_APPTAINER_SESSION_STUBBORN FAKE_APPTAINER_SESSION_TTY
     unset FAKE_APPTAINER_GPUS FAKE_APPTAINER_ALWAYS_NV FAKE_APPTAINER_NO_USERNS
+    unset FAKE_APPTAINER_NPM_SLEEP FAKE_APPTAINER_NPM_PIDFILE FAKE_APPTAINER_RAWENV
     unset FAKE_APPTAINER_NPM_RC FAKE_APPTAINER_CONNECT
     unset SANDBOX_HOST_SERVICES
     export FAKE_APPTAINER_LOG="$TESTDIR/apptainer.log"
@@ -96,6 +99,8 @@ common_setup() {
     # /dev/fuse.
     export SANDBOX_FAKE_WSL_GPU=no
     export SANDBOX_FAKE_DEV_FUSE=yes
+    # And which filesystems it has mounted under /sys.
+    export SANDBOX_FAKE_MOUNTINFO="$REPO_ROOT/tests/fixtures/mountinfo"
     # An image is built under a directory with a fixed name in /tmp. Not the
     # real one, from a test.
     export SANDBOX_APPTAINER_TMPDIR="$TESTDIR/buildtmp"
@@ -166,7 +171,7 @@ path_without() {
     for t in bash sh env id date tr cut head tail find mkdir rmdir rm cp mv ln chmod \
              stat cat grep sed awk sort uniq wc basename dirname mktemp df cksum \
              sha256sum shasum touch tee pwd sleep timeout uname expr getent xargs pwsh \
-             mkfifo readlink setsid flock cmp; do
+             mkfifo readlink setsid flock script cmp; do
         case "$skip" in *" $t "*) continue ;; esac
         command -v "$t" >/dev/null 2>&1 && ln -sf "$(command -v "$t")" "$dir/$t"
     done

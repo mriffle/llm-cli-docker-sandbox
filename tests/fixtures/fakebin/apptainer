@@ -33,6 +33,7 @@
 #   FAKE_APPTAINER_PROBE_PRIVS    non-empty: it may gain privileges
 #   FAKE_APPTAINER_PROBE_NET      non-empty: it has a route out although it
 #                                 was started with --net --network=none
+#   FAKE_APPTAINER_PROBE_SYSFS    a path under /sys that stays writable
 #   FAKE_APPTAINER_SELFTEST_RC    exit code for the agent's own --version
 #                                 run from a new image           (default 0)
 #   FAKE_APPTAINER_SUID           non-empty: buildcfg reports a setuid install
@@ -42,6 +43,7 @@
 #                                 invocation was started with open
 #   FAKE_APPTAINER_FULLENV        file: the name of every variable each
 #                                 invocation was started with
+#   FAKE_APPTAINER_RAWENV         the same, with the names no shell variable has
 #   FAKE_APPTAINER_CONF           the site configuration file buildcfg names
 #   FAKE_APPTAINER_PROXY_RC       the proxy leaves with this before it is
 #                                 ready (1 is "cannot listen")
@@ -51,6 +53,10 @@
 #   FAKE_APPTAINER_SESSION_RC     exit status of a session        (default 0)
 #   FAKE_APPTAINER_SESSION_SLEEP  seconds a session lasts         (default 0)
 #   FAKE_APPTAINER_SESSION_PIDFILE  file a session's process ID goes to
+#   FAKE_APPTAINER_SESSION_STUBBORN  non-empty: a session ignores SIGTERM,
+#                                 SIGHUP and SIGINT
+#   FAKE_APPTAINER_SESSION_TTY    file: the terminal a session finds at its
+#                                 input, its output, its errors and /dev/tty
 #   FAKE_APPTAINER_GPUS           "NVIDIA A;NVIDIA B": what nvidia-smi lists
 #                                 in a container started with --nv
 #   FAKE_APPTAINER_ALWAYS_NV      non-empty: and in one started without it,
@@ -58,6 +64,8 @@
 #   FAKE_APPTAINER_NO_USERNS      non-empty: no container can make a user
 #                                 namespace, whatever its filter
 #   FAKE_APPTAINER_NPM_RC         exit code of `npm install` for Codex
+#   FAKE_APPTAINER_NPM_SLEEP      seconds that takes, and _PIDFILE: a file its
+#                                 process ID goes to
 #   FAKE_APPTAINER_CONNECT        what doctor's request through the proxy is
 #                                 answered with  (default HTTP/1.1 200 ...)
 #   FAKE_CODEX_VERSION            the version `npm install ...@latest` gets
@@ -87,6 +95,10 @@ fi
 if [ -n "${FAKE_APPTAINER_FULLENV:-}" ]; then
     printf -- '--- invocation ---\n' >> "$FAKE_APPTAINER_FULLENV"
     env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort >> "$FAKE_APPTAINER_FULLENV"
+fi
+if [ -n "${FAKE_APPTAINER_RAWENV:-}" ]; then
+    # Names bash would not list among its own: one line an invocation.
+    printf '%s %s\n' "${1:-}" "$(env | sed -n 's/^\([^= ]*\)=.*/\1/p' | tr '\n' ' ')" >> "$FAKE_APPTAINER_RAWENV"
 fi
 if [ -n "${FAKE_APPTAINER_FDS:-}" ]; then
     _open=''
@@ -306,6 +318,8 @@ exec|run)
             mount_src /egress >/dev/null || { printf 'npm error network request failed: no proxy\n' >&2; exit 1; }
             for v in "$@"; do :; done
             [ "$v" != latest ] || v=${FAKE_CODEX_VERSION:-1.2.3}
+            [ -z "${FAKE_APPTAINER_NPM_PIDFILE:-}" ] || printf '%s\n' "$$" > "$FAKE_APPTAINER_NPM_PIDFILE"
+            [ -z "${FAKE_APPTAINER_NPM_SLEEP:-}" ] || sleep "$FAKE_APPTAINER_NPM_SLEEP" > /dev/null 2>&1
             rc=${FAKE_APPTAINER_NPM_RC:-0}
             if [ "$rc" -ne 0 ]; then printf 'npm error code E503\nnpm error 503 Service Unavailable\n' >&2; exit "$rc"; fi
             mkdir -p "$dir/bin" "$dir/lib"
@@ -319,6 +333,15 @@ exec|run)
     esac
     # A session: the one container that is given a working directory.
     if [ "$cmd" = run ] && [ -n "$pwd_given" ]; then
+        [ -z "${FAKE_APPTAINER_SESSION_STUBBORN:-}" ] || trap '' TERM HUP INT
+        if [ -n "${FAKE_APPTAINER_SESSION_TTY:-}" ]; then
+            _in=no; _out=no; _err=no; _dev=no
+            [ ! -t 0 ] || _in=$(tty)
+            [ ! -t 1 ] || _out=yes
+            [ ! -t 2 ] || _err=yes
+            if ( : < /dev/tty ) 2>/dev/null; then _dev=yes; fi
+            printf 'in=%s\nout=%s\nerr=%s\ndev=%s\n' "$_in" "$_out" "$_err" "$_dev" > "$FAKE_APPTAINER_SESSION_TTY"
+        fi
         [ -z "${FAKE_APPTAINER_SESSION_PIDFILE:-}" ] || printf '%s\n' "$$" > "$FAKE_APPTAINER_SESSION_PIDFILE"
         if [ -n "${FAKE_APPTAINER_SESSION_SLEEP:-}" ]; then
             i=0
@@ -341,6 +364,9 @@ exec|run)
             else
                 printf 'interfaces=lo eth0 \nroute=open\n'
             fi
+            # The host's /sys is writable unless it was bound over read-only.
+            if [ -z "${FAKE_APPTAINER_PROBE_SYSFS:-}" ] && mount_src /sys >/dev/null; then printf 'sysfs=read-only\n'
+            else printf 'sysfs=%s\n' "${FAKE_APPTAINER_PROBE_SYSFS:-/sys}"; fi
             exit 0 ;;
         'claude --version'|'codex --version')
             rc=${FAKE_APPTAINER_SELFTEST_RC:-0}

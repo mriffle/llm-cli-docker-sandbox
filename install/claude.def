@@ -289,12 +289,36 @@ function formatAddress(a) {
 // The destination policy. Docker's bridge, in effect: anything but this
 // machine. Private ranges are allowed (a cluster's git server and package
 // mirror live there). Refused, always: loopback, the "this host" addresses
-// that reach it, link-local (where cloud metadata services are), multicast.
+// that reach it, link-local (where most cloud metadata services are), the
+// metadata services that are elsewhere, multicast.
 // Refused unless the session was started with --sandbox-host-services: any
 // address that belongs to one of this machine's own interfaces.
 // ---------------------------------------------------------------------------
 
+// Metadata services outside the link-local range. They hand a machine's own
+// credentials to whoever asks from it, and what usually keeps a container
+// from them, a limit of one network hop, does not hold here: this connects
+// from the machine itself.
+const METADATA = new Set([
+    '100.100.100.200',                                              // Alibaba Cloud
+    '168.63.129.16',                                                // Azure
+    'fd00:ec2:0:0:0:0:0:254',                                       // AWS, over IPv6
+    'fd20:ce:0:0:0:0:0:254',                                        // Google Cloud, over IPv6
+]);
+
+// The IPv4 address an IPv6 one carries: the deprecated ::a.b.c.d, and
+// NAT64's 64:ff9b::/96 and 64:ff9b:1::/48. null when it carries none.
+function carriedV4(a) {
+    if (a.family !== 6) return null;
+    const b = a.bytes;
+    const low = b.slice(0, 12).every((x) => x === 0);
+    const nat64 = b[0] === 0 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b &&
+        (b.slice(4, 12).every((x) => x === 0) || (b[4] === 0 && b[5] === 1));
+    return low || nat64 ? { family: 4, bytes: b.slice(12) } : null;
+}
+
 function refusalV4(b) {
+    if (METADATA.has(b.join('.'))) return 'metadata';
     if (b[0] === 0) return 'unspecified';
     if (b[0] === 127) return 'loopback';
     if (b[0] === 169 && b[1] === 254) return 'link-local';
@@ -317,11 +341,14 @@ function refusal(a, own, allowHost) {
         if (zeros === 15 && b[15] === 1) return 'loopback';
         if (b[0] === 0xfe && (b[1] & 0xc0) === 0x80) return 'link-local';
         if (b[0] === 0xff) return 'multicast';
-        // An IPv4 address carried in an IPv6 one, the deprecated ::a.b.c.d
-        // and NAT64's 64:ff9b::/96, is judged as the IPv4 address as well.
-        const nat64 = b[0] === 0 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b &&
-            b.slice(4, 12).every((x) => x === 0);
-        if (zeros >= 12 || nat64) fixed = refusalV4(b.slice(12));
+        if (METADATA.has(formatAddress(a))) return 'metadata';
+        // An IPv4 address carried in an IPv6 one is judged as the IPv4
+        // address as well, by every rule.
+        const v4 = carriedV4(a);
+        if (v4) {
+            fixed = refusalV4(v4.bytes);
+            if (!fixed && !allowHost && own.has(formatAddress(v4))) return 'own-address';
+        }
     }
     if (fixed) return fixed;
     if (!allowHost && own.has(formatAddress(a))) return 'own-address';
@@ -352,12 +379,60 @@ function ownAddresses(interfaces) {
 // interface is in, and to anywhere else from one that is not the
 // destination.
 //
+// Nearly. A route to one of the machine's own addresses can name another of
+// them to send from: every second address an interface has in one subnet is
+// such a one, and so is a whole range made local with `src`. So an answer of
+// "from elsewhere" is asked a second way: a socket is bound to the address,
+// which the kernel allows only for the machine's own. A machine can be set
+// to allow it for any (ip_nonlocal_bind, for a failover pair). There that
+// says nothing, which is found by trying it with an address that is nobody's,
+// and the first answer stands.
+//
 // cb gets 'own', 'other', or 'unknown' when the kernel's answer could not
 // be had, which callers treat as a refusal: the agent in the session can
 // make this process run out of descriptors, and must gain nothing by it.
 const NO_ROUTE = { ENETUNREACH: 1, EHOSTUNREACH: 1, EADDRNOTAVAIL: 1, EAFNOSUPPORT: 1, EACCES: 1 };
 
+const NOBODYS = { 4: '192.0.2.1', 6: '2001:db8:0:0:0:0:0:1' };   // set aside for documentation
+
+// cb gets 'yes', 'no' or 'unknown'.
+function canBind(family, address, cb) {
+    let sock = null;
+    let done = false;
+    const finish = (answer) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (sock) { try { sock.close(); } catch (e) { /* never opened */ } }
+        cb(answer);
+    };
+    const failed = (e) => finish(e && (e.code === 'EADDRNOTAVAIL' || e.code === 'EAFNOSUPPORT') ? 'no' : 'unknown');
+    const timer = setTimeout(() => finish('unknown'), ROUTE_TIMEOUT_MS);
+    try {
+        sock = dgram.createSocket(family === 4 ? 'udp4' : 'udp6');
+        sock.on('error', failed);
+        sock.bind({ port: 0, address, exclusive: true }, () => finish('yes'));
+    } catch (e) {
+        failed(e);
+    }
+}
+
 function routesToSelf(address, cb) {
+    routeAnswer(address, (answer) => {
+        if (answer !== 'other') return cb(answer);
+        const a = parseAddress(address);
+        const text = formatAddress(a);
+        canBind(a.family, text, (bound) => {
+            if (bound !== 'yes') return cb(bound === 'no' ? 'other' : 'unknown');
+            canBind(a.family, NOBODYS[a.family], (any) => {
+                if (any === 'unknown') return cb('unknown');
+                cb(any === 'yes' && text !== NOBODYS[a.family] ? 'other' : 'own');
+            });
+        });
+    });
+}
+
+function routeAnswer(address, cb) {
     const a = parseAddress(address);
     if (!a) return cb('unknown');
     const want = formatAddress(a);
@@ -498,6 +573,7 @@ const REASONS = {
     'loopback': "That is this machine's own loopback address, which a sandbox session does not reach.",
     'unspecified': 'That address means "this machine", which a sandbox session does not reach.',
     'link-local': 'That is a link-local address (where cloud metadata services live), which a sandbox session does not reach.',
+    'metadata': "That is a cloud provider's metadata service, which a sandbox session does not reach.",
     'multicast': 'That is a multicast address, which a sandbox session does not reach.',
     'reserved': 'That is a reserved address, which a sandbox session does not reach.',
     'own-address': 'That address belongs to the machine this session runs on. A sandbox session does not reach ' +
@@ -554,7 +630,12 @@ function createProxy(opts) {
         if (i >= addresses.length) return cb(null);
         toSelf(addresses[i], (answer) => {
             if (answer !== 'other') return cb(addresses[i], answer);
-            firstOwn(addresses, i + 1, cb);
+            const v4 = carriedV4(parseAddress(addresses[i]));
+            if (!v4) return firstOwn(addresses, i + 1, cb);
+            toSelf(formatAddress(v4), (carried) => {
+                if (carried !== 'other') return cb(addresses[i], carried);
+                firstOwn(addresses, i + 1, cb);
+            });
         });
     }
 

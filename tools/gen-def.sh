@@ -217,6 +217,10 @@ state == "skip" { if ($0 !~ /\\$/) state = ""; next }
             if ($1 == "ARG" && name ~ /^(UID|GID|EUID|PPID|HOME|PATH|IFS|PWD|SHELL|USER)$/)
                 fail("ARG " name " cannot become a shell variable; it belongs in a @docker-only block")
             check_value(name, value, $1 == "ENV")
+            # Docker gives a RUN the ENV value whichever line comes last. An
+            # export takes the last.
+            if ($1 == "ARG" && (name in envvalue))
+                fail("ARG " name " after an ENV of the same name: Docker keeps the ENV value and a shell would not")
             line = line " " name "=\"" value "\""
             if ($1 == "ENV") {
                 if (!(name in envvalue)) envorder[++nenv] = name

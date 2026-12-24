@@ -1233,6 +1233,7 @@ runtime_refusal() {
 ensure_runtime() {
     if [ "$RUNTIME" = apptainer ]; then
         require_sif
+        apptainer_terminal_check
         apptainer_mount_check
         ensure_login_dirs
     else

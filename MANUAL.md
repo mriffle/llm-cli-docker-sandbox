@@ -311,7 +311,7 @@ Notes:
   ```bash
   host=github.com
   eval "$(printf 'protocol=https\nhost=%s\n\n' "$host" \
-      | GIT_TERMINAL_PROMPT=0 git credential fill \
+      | GIT_TERMINAL_PROMPT=0 git -C / credential fill \
       | sed -n 's/^username=/u=/p; s/^password=/p=/p')"
   export SANDBOX_GIT_USER="$u" SANDBOX_GIT_TOKEN="$p"
   # ...then add to the docker run above (bumping GIT_CONFIG_COUNT to 3):
@@ -320,7 +320,7 @@ Notes:
   #   -e 'GIT_CONFIG_VALUE_2=!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER" "$SANDBOX_GIT_TOKEN"; }; f'
   ```
 
-  `GIT_TERMINAL_PROMPT=0` matters — without it a missing credential makes git prompt on the terminal instead of declining. Pass the two variables by name, as shown, never as `-e "SANDBOX_GIT_TOKEN=$p"`: docker copies a bare `-e NAME` from its own environment, whereas a value on the command line sits in the attached docker process's argv for the whole session, where any user on the machine can read it with `ps`. The helper key is scoped to one host, so the credential is never offered to another; within that host, the token's own permissions apply. For a second host, repeat the block with its own pair of variables and its own key: `SANDBOX_GIT_USER_2` / `SANDBOX_GIT_TOKEN_2`, named in that host's helper in place of the plain pair, so that neither helper can hand out the other's token. The installed launcher does all of this behind `--sandbox-git`, including the second host: started in a directory that is not a repository, it takes the hosts from the repositories directly below.
+  `-C /` matters: git runs whatever the repository it is started in names as a credential helper, and the project's `.git/config` is a file the agent can write. Asked from the project, git would run a command an earlier session had left there, on your machine and as you. `GIT_TERMINAL_PROMPT=0` matters too — without it a missing credential makes git prompt on the terminal instead of declining. Pass the two variables by name, as shown, never as `-e "SANDBOX_GIT_TOKEN=$p"`: docker copies a bare `-e NAME` from its own environment, whereas a value on the command line sits in the attached docker process's argv for the whole session, where any user on the machine can read it with `ps`. The helper key is scoped to one host, so the credential is never offered to another; within that host, the token's own permissions apply. For a second host, repeat the block with its own pair of variables and its own key: `SANDBOX_GIT_USER_2` / `SANDBOX_GIT_TOKEN_2`, named in that host's helper in place of the plain pair, so that neither helper can hand out the other's token. The installed launcher does all of this behind `--sandbox-git`, including the second host: started in a directory that is not a repository, it takes the hosts from the repositories directly below.
 - **To let the agent use Docker**, mount the host's socket and join its group. Two arguments, and they are the ones to think hardest about before adding:
 
   ```bash
@@ -764,7 +764,7 @@ curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main
 
 Apptainer reads the file on the host, before the container exists, so it cannot be inside the image.
 
-It differs from Docker's in what it lets `ioctl` do. Docker allows every request, because a container has a terminal of its own. A session under Apptainer is on yours, the one below included, and input it put there with `TIOCSTI` (or, on a virtual console, `TIOCLINUX`) would be read and run by your shell after it ended. The profile allows `ioctl` for every request but those two.
+It differs from Docker's in what it lets `ioctl` do. Docker allows every request, because a container has a terminal of its own. `apptainer run` gives a session none, and leaves it on yours; input put there with `TIOCSTI` (or, on a virtual console, `TIOCLINUX`) would be read and run by your shell after it ended. The profile allows `ioctl` for every request but those two. That is the second line of defence: the first is that a session is not left on your terminal at all, as below.
 
 ### A session
 
@@ -796,22 +796,40 @@ setsid apptainer exec "${BASE[@]}" \
     > "$S/proxy.log" 2>&1 9>&- < /dev/null &
 until [ -e "$S/sock/ready" ]; do sleep 0.1; done
 
+# The host's /sys, read-only, and each filesystem mounted under it: left as
+# Apptainer binds it, your own control groups are there to be written.
+SYS=(--mount type=bind,source=/sys,destination=/sys,ro)
+while read -r m; do
+    [ ! -e "$m" ] || SYS+=(--mount "type=bind,source=$m,destination=$m,ro")
+done < <(awk '$5 ~ /^\/sys\// { print $5 }' /proc/self/mountinfo | sort -u)
+
 # The session: no network of its own, the filter, a home and a /tmp of its
 # own on disk, the project at its own path, and the proxy's socket read-only.
 # The image's runscript starts a relay on 127.0.0.1:3128 to that socket.
 P=http://127.0.0.1:3128
-APPTAINERENV_HTTPS_PROXY=$P APPTAINERENV_HTTP_PROXY=$P \
-APPTAINERENV_https_proxy=$P APPTAINERENV_http_proxy=$P \
-APPTAINERENV_NO_PROXY=localhost,127.0.0.1,::1 APPTAINERENV_NODE_USE_ENV_PROXY=1 \
-apptainer run "${BASE[@]}" --net --network=none \
+export APPTAINERENV_HTTPS_PROXY=$P APPTAINERENV_HTTP_PROXY=$P \
+    APPTAINERENV_https_proxy=$P APPTAINERENV_http_proxy=$P \
+    APPTAINERENV_NO_PROXY=localhost,127.0.0.1,::1 APPTAINERENV_NODE_USE_ENV_PROXY=1
+RUN=(apptainer run "${BASE[@]}" --net --network=none "${SYS[@]}" \
     --security "seccomp:$STATE/seccomp-amd64.json" \
     --workdir "$S/work" --home "$S/home:/home/agent" \
     --bind "$STATE/claude-config:/home/agent/.claude" \
     --bind "$STATE/claude-local:/home/agent/.local" \
     --bind "$S/sock:/egress:ro" \
     --bind "$PWD:$PWD" --pwd "$PWD" \
-    "$STATE/claude.sif" claude "$@" 9>&-
-rc=$?
+    "$STATE/claude.sif" claude "$@")
+
+# On a terminal of its own, which script(1) makes, and never on yours. On
+# yours it could stop this script with a signal to its process group, and go
+# on reading what you then typed at your shell. With input or output
+# redirected it gets no terminal at all.
+if [ -t 0 ] && [ -t 1 ]; then
+    SHELL=/bin/bash script -qec "$(printf '%q ' "${RUN[@]}")" /dev/null 9>&-
+    rc=$?
+else
+    setsid --wait "${RUN[@]}" < /dev/null 2>&1 9>&- | cat 9>&-
+    rc=${PIPESTATUS[0]}
+fi
 
 exec 9>&-                                           # the proxy sees its lifeline close, and exits
 chmod -R u+w "$S"; rm -rf "$S"
@@ -825,7 +843,8 @@ What the installed launcher does beyond this, and why it is worth having:
 - It closes **every** descriptor above 2 for the proxy and for the session, not only the one it opened itself: Apptainer hands whatever it inherits to the container.
 - It forwards the git identity and, with `--sandbox-git`, a credential, exported only in the process that becomes the session and never on a command line.
 - It refuses to start a session at all if the proxy does not come up, and it never retries without `--net --network=none` or without the filter.
-- It removes what a session that was killed left in `/tmp`, by a lock and not by a process ID.
+- It ends the session when it ends itself, whatever ended it: a session that ignores being asked is killed, and a process beside it does the same when the launcher is killed outright or its terminal closes. What is left in `/tmp` even so is removed by a later launch, by a lock and not by a process ID.
+- It passes redirected input through to the session, and an interrupt; the script above does neither.
 - It probes for a GPU (`--nv`) and, for `--sandbox-apptainer`, swaps in the second filter and binds `/dev/fuse`.
 - It installs Codex, and each new release of it, into `codex-bin/` beside the image.
 - It keeps what Claude Code records per project (`projects`, `file-history`, `plans`, `paste-cache`) in a directory of its own, `claude-shared/`, and binds each of the four into every session over the login's own, so that every login shares them. They are not inside a login's directory because Apptainer follows a link at the source of a bind, and a session can write its login's directory: one session could leave a link there for the next one's bind to follow out of the sandbox. The script above keeps them in the login, where the launcher will not look for them.

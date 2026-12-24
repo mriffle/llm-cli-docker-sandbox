@@ -241,6 +241,17 @@ translate() {
 # The %post section of $output, as a script.
 post_of() { printf '%s\n' "$output" | awk '/^%post$/ { on = 1; next } /^%/ { on = 0 } on'; }
 
+@test "translator: an ARG after an ENV of the same name is refused, since Docker keeps the ENV" {
+    printf 'FROM a\nENV V=env\nARG V=arg\nRUN echo $V\n' > "$TESTDIR/D"
+    run "$REPO_ROOT/tools/gen-def.sh" "$TESTDIR/D" "$REPO_ROOT/src/assets/codex.def.in"
+    assert_failure
+    assert_output_contains 'ARG V after an ENV of the same name'
+    # The other way round is what both do.
+    printf 'FROM a\nARG V=arg\nENV V=env\nRUN echo $V\n' > "$TESTDIR/D"
+    run "$REPO_ROOT/tools/gen-def.sh" "$TESTDIR/D" "$REPO_ROOT/src/assets/codex.def.in"
+    assert_success
+}
+
 @test "translator: FROM, RUN, ENV and ARG become a definition file" {
     translate <<'EOF_DF'
 # A header nobody needs twice.

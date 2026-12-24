@@ -212,7 +212,7 @@ agent_apptainer_prepare() {
     apptainer_bind "$APT_RT/sock" /egress ro
     apptainer_bind "$new" /opt/agent-sandbox/codex rw
     # shellcheck disable=SC2016  # $1 is the container shell's
-    if out=$(apptainer_aux sh -c 'npm install -g --prefix /opt/agent-sandbox/codex --no-fund --no-audit --loglevel=error "@openai/codex@$1" >&2 && /opt/agent-sandbox/codex/bin/codex --version' sh "${latest:-latest}" 2>"$log"); then
+    if out=$(let_go; apptainer_aux sh -c 'npm install -g --prefix /opt/agent-sandbox/codex --no-fund --no-audit --loglevel=error "@openai/codex@$1" >&2 && /opt/agent-sandbox/codex/bin/codex --version' sh "${latest:-latest}" 2>"$log"); then
         version=$latest
         [ -n "$version" ] || version=$(printf '%s\n' "$out" | sed -n 's/^[^0-9]*\([0-9][0-9A-Za-z.+_-]*\).*/\1/p' | head -1)
     else

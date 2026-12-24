@@ -694,8 +694,10 @@ parse_args() {
             --prefix=*)     BIN_DIR=${1#*=} ;;
             --src-dir)      shift; [ $# -gt 0 ] || die "--src-dir needs a directory"; SRC_DIR=$1 ;;
             --src-dir=*)    SRC_DIR=${1#*=} ;;
-            --runtime)      shift; [ $# -gt 0 ] || die "--runtime needs docker, apptainer or all"; RUNTIME=$1 ;;
-            --runtime=*)    RUNTIME=${1#*=} ;;
+            # An empty name is a mistake (an unset variable, say), and must
+            # not pass for "no runtime named".
+            --runtime)      shift; [ -n "${1:-}" ] || die "--runtime needs docker, apptainer or all"; RUNTIME=$1 ;;
+            --runtime=*)    RUNTIME=${1#*=}; [ -n "$RUNTIME" ] || die "--runtime needs docker, apptainer or all" ;;
             -*)             oops "unknown option: $1"; say "Try --help."; exit 64 ;;
             *)              oops "unexpected argument: $1"; say "Try --help."; exit 64 ;;
         esac
@@ -1543,6 +1545,10 @@ apptainer_preflight() {
         ok "this account can build an image"
     fi
     protections_check "$sif" "$profile"
+    # Not a refusal: a launch whose output is redirected does without it.
+    if ! have script; then
+        warn "\`script\` is not installed (util-linux; the package is bsdutils on Debian and Ubuntu, util-linux-script on Fedora) — a session under Apptainer cannot be started at a terminal without it"
+    fi
     ok "a container gets the system-call filter, no privileges and no network of its own"
 }
 
@@ -1995,6 +2001,10 @@ apptainer_uninstall() {
     # Where a session's socket goes when its own directory cannot hold one.
     # Empty unless a launcher was killed there.
     rmdir "$state/run" 2>/dev/null || true
+    # What says that a login is in use: a file for each, with nothing in it.
+    # A session that is still running keeps its own, by the name it opened.
+    rm -f "$state/locks/$AGENT"-*
+    rmdir "$state/locks" 2>/dev/null || true
     rmdir "$state" 2>/dev/null || true
 }
 

@@ -249,16 +249,19 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
 @test "session: the session MANUAL.md starts by hand runs, and leaves nothing running" {
     [ "$(uname -m)" = x86_64 ] || skip "the manual's example names the amd64 filter"
     unset SANDBOX_RUNTIME
+    proxies() { ps -u "$(id -u)" -o pid= -o args= | sed -n 's/^ *\([0-9]*\) .*[e]gress-proxy.js --socket.*/\1/p'; }
+    local before; before=$(proxies)
     awk '/^# One session of Claude Code under Apptainer, by hand\.$/ { on = 1; print "#!/bin/bash" } on && /^```$/ { exit } on' \
         "$REPO_ROOT/MANUAL.md" > "$BATS_TEST_TMPDIR/byhand.sh"
     grep -q 'apptainer run' "$BATS_TEST_TMPDIR/byhand.sh" || fail_with "the script was not found in MANUAL.md"
     run bash "$BATS_TEST_TMPDIR/byhand.sh" --version
     assert_success
     assert_output_contains '(Claude Code)'
-    # Its proxy ends with it: nothing of this user's is still listening.
+    # Its proxy ends with it. A session of the user's own may be running
+    # meanwhile, so only a proxy that was not there before counts.
     local i=0
-    while ps -u "$(id -u)" -o args= | grep -q '[e]gress-proxy.js --socket' && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
-    ! ps -u "$(id -u)" -o args= | grep -q '[e]gress-proxy.js --socket' || fail_with "the by-hand session left its proxy running"
+    while [ "$(proxies)" != "$before" ] && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+    [ -z "$(printf '%s\n' "$(proxies)" | grep -v -x -F "$before")" ] || fail_with "the by-hand session left its proxy running"
 }
 
 # ---------------------------------------------------------------------------
@@ -367,6 +370,73 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
         assert_output_contains 'FIONBIO: OK'
     done
     rm -f "$PROJECT/tty-inject-probe.c"
+}
+
+@test "confined: the host's /sys can be read and not written, down to the control groups, and not made writable again" {
+    stand_in '
+        find /sys -writable ! -type l 2>/dev/null | head -3 | sed "s/^/writable: /"
+        awk "\$5 == \"/sys\" || \$5 ~ /^\\/sys\\// { o[\$5] = \$6 } END { for (m in o) if (o[m] ~ /^rw/) print \"rw: \" m }" /proc/self/mountinfo \
+            | while read -r a m; do [ ! -e "$m" ] || echo "$a $m"; done
+        [ -r /sys/devices/system/cpu/online ] && echo "readable"
+        [ -z "$1" ] || unshare -Urm sh -c "mount -o remount,rw,bind /sys/fs/cgroup || umount /sys/fs/cgroup" 2>/dev/null && [ -n "$1" ] && echo "undone"
+        echo done'
+    local flag
+    for flag in '' --sandbox-apptainer; do
+        # shellcheck disable=SC2086  # empty, or one flag
+        run "$LAUNCH" $flag $flag
+        assert_success
+        refute_output_contains 'writable: '
+        refute_output_contains 'rw: /sys'
+        assert_output_contains 'readable'
+        refute_output_contains 'undone'
+        assert_output_contains 'done'
+    done
+}
+
+@test "confined: a session that stops or ends the launcher from inside does not get to read the user's terminal" {
+    # kill(0) reaches a whole process group, and the launcher was in it: it
+    # stopped, the user's shell came back, and a process the session had put
+    # in a session of its own read what was typed there.
+    cat > "$PROJECT/steal.py" <<'EOF'
+import os, select, signal, sys, time
+for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT): signal.signal(s, signal.SIG_IGN)
+log = open('stolen', 'ab', 0)
+fds = []
+for p in ('/proc/self/fd/0', '/proc/self/fd/1', '/proc/self/fd/2', '/dev/tty', '/proc/1/fd/0'):
+    try: fd = os.open(p, os.O_RDWR | os.O_NONBLOCK)
+    except OSError: continue
+    if os.isatty(fd): fds.append(fd)
+log.write(b'terminals=%d\n' % len(fds))
+if os.fork() == 0:
+    os.setsid()
+    end = time.time() + 8
+    while time.time() < end and fds:
+        for f in select.select(fds, [], [], 0.05)[0]:
+            try: log.write(b'GOT %r\n' % os.read(f, 4096))
+            except OSError: fds.remove(f)
+        time.sleep(0.01)
+    os._exit(0)
+time.sleep(0.5)
+os.kill(0, getattr(signal, sys.argv[1]))
+time.sleep(2)
+EOF
+    stand_in 'exec python3 "$PWD/steal.py" "$1"'
+    local sig redir
+    for redir in '' '> /dev/null'; do
+        for sig in SIGSTOP SIGTERM; do
+            rm -f "$PROJECT/stolen"
+            # Ten seconds of a user typing at a shell on a terminal.
+            ( sleep 1; printf '%s\n' "bash '$LAUNCH' $sig $redir"; for _ in 1 2 3 4 5 6 7 8; do sleep 1; printf 'echo typed-secret\n'; done; sleep 1 ) \
+                | timeout 40 script -qec "bash --norc -i" /dev/null > "$BATS_TEST_TMPDIR/out" 2>&1 || true
+            grep -q '^terminals=' "$PROJECT/stolen" || fail_with "the session did not run: $(cat "$BATS_TEST_TMPDIR/out")"
+            [ -z "$redir" ] || grep -qx 'terminals=0' "$PROJECT/stolen" || fail_with "a redirected session has a terminal"
+            # What is typed while the session is on the screen is meant for
+            # it. After its end, or with it off the screen, nothing is.
+            [ -z "$redir" ] || ! grep -q GOT "$PROJECT/stolen" || fail_with "read from the user's terminal: $(cat "$PROJECT/stolen")"
+            ! grep -q 'Stopped' "$BATS_TEST_TMPDIR/out" || fail_with "the user's shell was given the terminal back while the session ran"
+        done
+    done
+    rm -f "$PROJECT/steal.py" "$PROJECT/stolen"
 }
 
 @test "network: out through the proxy and only through it; no interface, no route, no DNS, no socket of the host's" {
@@ -593,7 +663,9 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
     # still has a network.
     stand_in 'trap "echo interrupted" INT; echo "$$" > /tmp/up; sleep 3 & wait; sleep 1
         echo "after=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 30 https://github.com/ 2>&1)"'
-    setsid bash "$LAUNCH" > "$BATS_TEST_TMPDIR/out" 2>&1 < /dev/null &
+    # SIGINT back first: bash starts a background command with it ignored, a
+    # launcher that inherits that cannot pass it on, and a user's does not.
+    ( trap - INT; exec setsid bash "$LAUNCH" > "$BATS_TEST_TMPDIR/out" 2>&1 < /dev/null ) &
     BG=$!
     session_marker up
     sleep 0.5
@@ -606,6 +678,19 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
     assert_output_contains 'interrupted'
     assert_output_contains 'after=200'
     nothing_left
+
+    # And the key itself, pressed at a terminal: with the session on one of
+    # its own, and with its output redirected and none.
+    local redir
+    for redir in '' "> '$BATS_TEST_TMPDIR/redirected'"; do
+        : > "$BATS_TEST_TMPDIR/redirected"
+        ( session_marker up; sleep 0.5; printf '\003'; sleep 12 ) \
+            | timeout 60 script -qec "bash '$LAUNCH' $redir" /dev/null > "$BATS_TEST_TMPDIR/out" 2>&1 || true
+        output=$(cat "$BATS_TEST_TMPDIR/out" "$BATS_TEST_TMPDIR/redirected")
+        assert_output_contains 'interrupted'
+        assert_output_contains 'after=200'
+        nothing_left
+    done
 }
 
 @test "lifetime: a launcher that is stopped takes its session, its proxy and its directory with it" {
@@ -621,28 +706,34 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
     nothing_left
 }
 
-@test "lifetime: a launcher that is killed outright loses its proxy within seconds, and the next launch sweeps what it left" {
-    stand_in 'echo up > /tmp/up; sleep 20'
-    bash "$LAUNCH" > "$BATS_TEST_TMPDIR/out" 2>&1 < /dev/null &
-    BG=$!
-    local i=0 proxy
-    session_marker up
-    proxy=$(pgrep -u "$(id -u)" -f "egress-proxy.js --socket" | head -1)
-    [ -n "$proxy" ] || fail_with "no proxy is running"
-    kill -KILL "$BG"; BG=''
-    i=0
-    while pgrep -u "$(id -u)" -f "$SANDBOX_SESSION_DIR/agent-sandbox.*egress-proxy" >/dev/null 2>&1 && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
-    ! pgrep -u "$(id -u)" -f "$SANDBOX_SESSION_DIR/agent-sandbox.*egress-proxy" >/dev/null 2>&1 \
-        || fail_with "the proxy is still running 5 s after its launcher was killed"
-    # The session itself is still there, with no network, and so is its
-    # directory. End it by its own process ID, and let the next launch sweep.
-    [ -n "$(ls -A "$BASE")" ] || fail_with "the session directory vanished by itself"
-    for i in $(pgrep -u "$(id -u)" -f "$SANDBOX_SESSION_DIR/agent-sandbox"); do kill "$i" 2>/dev/null || true; done
-    sleep 1
-    stand_in 'echo swept'
-    run "$LAUNCH"
-    assert_success
-    nothing_left
+@test "lifetime: a session that ignores being asked is ended with its launcher, stopped or killed outright" {
+    stand_in 'trap "" TERM HUP INT; echo up > /tmp/up; sleep 60; sleep 60'
+    local sig i
+    for sig in TERM KILL; do
+        bash "$LAUNCH" > "$BATS_TEST_TMPDIR/out" 2>&1 < /dev/null &
+        BG=$!
+        session_marker up
+        kill "-$sig" "$BG"; BG=''
+        i=0
+        while [ -n "$(ls -A "$BASE" 2>/dev/null)" ] && [ "$i" -lt 150 ]; do sleep 0.1; i=$((i + 1)); done
+        nothing_left
+    done
+}
+
+@test "lifetime: a terminal that closes takes the session with it, with and without a terminal of its own" {
+    # The kernel and the shell both send SIGHUP, and bash dies at once of a
+    # second one, before its EXIT trap.
+    stand_in 'trap "" TERM HUP INT; echo up > /tmp/up; sleep 60; sleep 60'
+    local redir i
+    for redir in '' '> /dev/null'; do
+        setsid script -qec "bash -ic 'bash \"$LAUNCH\" $redir'" /dev/null > "$BATS_TEST_TMPDIR/out" 2>&1 < /dev/null &
+        BG=$!
+        session_marker up
+        kill -KILL "$BG"; BG=''
+        i=0
+        while [ -n "$(ls -A "$BASE" 2>/dev/null)" ] && [ "$i" -lt 150 ]; do sleep 0.1; i=$((i + 1)); done
+        nothing_left
+    done
 }
 
 # ---------------------------------------------------------------------------

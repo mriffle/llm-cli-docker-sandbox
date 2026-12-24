@@ -143,9 +143,29 @@ mount_arg() {
     if [ "${3:-rw}" = ro ]; then printf 'type=bind,"source=%s","destination=%s",ro' "$1" "$2"
     else printf 'type=bind,"source=%s","destination=%s"' "$1" "$2"; fi
 }
-# The destinations of the session's binds, in the order given.
+# The destinations of the session's binds, in the order given. Not those
+# under /sys: every container gets those, and they are looked at by themselves.
 session_destinations() {
-    sed -n 's/^type=bind,"source=.*","destination=\(.*\)"\(,ro\)\{0,1\}$/\1/p' "$TESTDIR/argv.$(session_n)"
+    sed -n 's/^type=bind,"source=.*","destination=\(.*\)"\(,ro\)\{0,1\}$/\1/p' "$TESTDIR/argv.$(session_n)" \
+        | grep -v -e '^/sys$' -e '^/sys/'
+}
+# wait_for FILE — until something is in it, for ten seconds at most.
+wait_for() {
+    local i=0
+    while [ ! -s "$1" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    [ -s "$1" ] || fail_with "nothing came to be in $1: $(cat "$TESTDIR/out" 2>/dev/null)"
+}
+# gone PID [tenths] — within ten seconds, or the time given.
+gone() {
+    local i=0
+    while kill -0 "$1" 2>/dev/null && [ "$i" -lt "${2:-100}" ]; do sleep 0.1; i=$((i + 1)); done
+    ! kill -0 "$1" 2>/dev/null
+}
+# at_terminal COMMAND — run a shell command on a terminal that script(1)
+# makes, which stands for the user's. What it prints is in $output.
+at_terminal() {
+    script --version 2>/dev/null | grep -q util-linux || skip "no util-linux script here to lend a terminal"
+    run script -qec "$1" /dev/null
 }
 no_session_left() {
     [ -z "$(ls -A "$BASE" 2>/dev/null)" ] || fail_with "left in $BASE: $(ls -A "$BASE")"
@@ -460,6 +480,33 @@ EOF
     [ "$(session_destinations | head -1)" = /egress ]
 }
 
+@test "session: the host's /sys is read-only, and every filesystem mounted under it, in each container a session's options are for" {
+    # Apptainer binds the host's as it is, and what is the user's own in it (a
+    # login's control groups) would be the session's to write. Read-only does
+    # not reach a mount under a mount: each is named, parents first.
+    launch --sandbox-runtime=apptainer
+    assert_success
+    local n; n=$(session_n)
+    [ "$(grep 'destination=/sys["/]' "$TESTDIR/argv.$n")" = "$(mount_arg /sys /sys ro)
+$(mount_arg /sys/fs/bpf /sys/fs/bpf ro)
+$(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'destination=/sys' "$TESTDIR/argv.$n")"
+    ! grep -q 'destination=/system' "$TESTDIR/argv.$n" || fail_with "a path that only begins like /sys was bound"
+    # With nothing to read about mounts, /sys itself all the same.
+    SANDBOX_FAKE_MOUNTINFO="$TESTDIR/none" launch --sandbox-runtime=apptainer
+    session_has "$(mount_arg /sys /sys ro)"
+    # The other containers with a session's options: here, Codex's install.
+    stage codex
+    launch_codex --sandbox-runtime=apptainer
+    assert_success
+    grep -qxF -- "$(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" "$(grep -l 'npm install' "$TESTDIR"/argv.*)" \
+        || fail_with "Codex was installed with a writable /sys"
+    launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains "  the host's /sys     read-only"
+    FAKE_APPTAINER_PROBE_SYSFS=/sys/fs/cgroup launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains "  the host's /sys     WRITABLE (/sys/fs/cgroup)"
+}
+
 @test "session: a read-only parent given after the project still comes before it" {
     mkdir -p "$TESTDIR/tree/proj" "$TESTDIR/tree/data"
     cd "$TESTDIR/tree/proj"
@@ -557,6 +604,15 @@ EOF
     ! grep -q '^APPTAINERENV_' "$TESTDIR/fullenv.$(proxy_n)" || fail_with "the proxy was given session variables"
 }
 
+@test "session: a variable whose name bash cannot hold does not reach apptainer either" {
+    # bash passes such a name on and cannot un-export it, and Apptainer's own
+    # script stops at one: the session came up with no proxy settings.
+    FAKE_APPTAINER_RAWENV="$TESTDIR/raw" env 'APPTAINERENV_ODD.NAME=x' 'SINGULARITYENV_a-b=y' \
+        "$(command -v bash)" "$LAUNCH" --sandbox-runtime=apptainer
+    [ -s "$TESTDIR/raw" ] || fail_with "the stand-in recorded nothing"
+    ! grep -E '^(run|exec) .*(ODD|a-b)' "$TESTDIR/raw" || fail_with "it was passed on: $(cat "$TESTDIR/raw")"
+}
+
 @test "session: no descriptor of the launcher's is open in the proxy or in the session" {
     # bats holds 3; the launcher itself holds 8 (its lock) and 9 (the lifeline).
     forget
@@ -577,6 +633,56 @@ EOF
     proxy_is_gone
     launch --sandbox-runtime=apptainer
     assert_success
+    no_session_left
+}
+
+# ---------------------------------------------------------------------------
+# The terminal: a session has one of its own, or none, and never the user's
+# ---------------------------------------------------------------------------
+
+@test "terminal: at a terminal the session gets another one, its exit status comes back, and an argument arrives whole" {
+    export FAKE_APPTAINER_SESSION_TTY="$TESTDIR/tty" FAKE_APPTAINER_SESSION_RC=42
+    at_terminal "tty > '$TESTDIR/users'; bash '$LAUNCH' --sandbox-runtime=apptainer --resume \"it's \\\$x \\\"b\\\"\""
+    assert_status 42
+    split_invocations
+    [ "$(sed -n 2,4p "$TESTDIR/tty" | tr '\n' ' ')" = 'out=yes err=yes dev=yes ' ] || fail_with "the session has no terminal: $(cat "$TESTDIR/tty")"
+    ! grep -qxF "in=$(tr -d '\r' < "$TESTDIR/users")" "$TESTDIR/tty" || fail_with "the session is on the user's terminal, $(cat "$TESTDIR/users")"
+    [ "$(tail -n 2 "$TESTDIR/argv.$(session_n)" | tr '\n' '|')" = "--resume|it's \$x \"b\"|" ] || fail_with "got: $(tail -n 2 "$TESTDIR/argv.$(session_n)")"
+    no_session_left
+}
+
+@test "terminal: with input or output redirected the session has no terminal at all, by any name" {
+    command -v setsid >/dev/null 2>&1 || skip "no setsid here"
+    export FAKE_APPTAINER_SESSION_TTY="$TESTDIR/tty" FAKE_APPTAINER_SESSION_RC=7
+    local how
+    for how in '> /dev/null' '< /dev/null' '2> /dev/null < /dev/null' '> /dev/null 2>&1' '| cat; exit ${PIPESTATUS[0]}'; do
+        rm -f "$TESTDIR/tty"
+        at_terminal "exec bash -c 'bash \"$LAUNCH\" --sandbox-runtime=apptainer $how'"
+        assert_status 7
+        [ "$(tr '\n' ' ' < "$TESTDIR/tty")" = 'in=no out=no err=no dev=no ' ] || fail_with "with \"$how\" the session has: $(cat "$TESTDIR/tty")"
+    done
+    no_session_left
+}
+
+@test "terminal: without script a launch at a terminal is refused before anything is made, and one that is redirected goes ahead" {
+    local path; path=$(path_without script)
+    at_terminal "PATH='$path' bash '$LAUNCH' --sandbox-runtime=apptainer"
+    assert_status 1
+    assert_output_contains '`script` is not installed'
+    refute_container
+    no_session_left
+    PATH="$path" launch --sandbox-runtime=apptainer
+    assert_success
+    assert_session
+}
+
+@test "terminal: a session that stops itself is set going again, and the launcher never gives the terminal back meanwhile" {
+    export FAKE_APPTAINER_SESSION_SLEEP=2 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid" FAKE_APPTAINER_SESSION_RC=5
+    # As kill(0, SIGSTOP) from inside: its whole process group.
+    ( wait_for "$TESTDIR/session.pid"; sleep 0.3
+      kill -STOP -- "-$(ps -o pgid= -p "$(cat "$TESTDIR/session.pid")" | tr -d ' ')" ) 3>&- &
+    at_terminal "bash -ic 'bash \"$LAUNCH\" --sandbox-runtime=apptainer; echo status=\$?; jobs'"
+    assert_output_contains 'status=5'
     no_session_left
 }
 
@@ -655,6 +761,40 @@ EOF
     assert_output_contains "where a session's own files are kept"
     refute_container
     ! grep -q new-session "$FAKE_TMUX_LOG"
+}
+
+@test "session: a project or a mount inside the sandbox's own files is refused too, at any depth" {
+    # From inside the shared store a session could put a link where the next
+    # session's bind has its source; from inside a login, read its credentials.
+    local dir
+    mkdir -p "$STATE/claude-shared/plans" "$STATE/claude-profile-work"
+    for dir in "$STATE" "$STATE/claude-shared" "$STATE/claude-shared/plans" "$STATE/claude-config" "$STATE/claude-profile-work"; do
+        cd "$dir"
+        launch --sandbox-runtime=apptainer
+        assert_status 1
+        assert_output_contains 'the project directory cannot be mounted'
+        assert_output_contains 'where the sandbox keeps its image and every login'
+        refute_container
+        launch --sandbox-runtime=apptainer --sandbox-tmux-detached
+        assert_status 1
+        ! grep -q new-session "$FAKE_TMUX_LOG" || fail_with "a tmux session was made for a refused launch"
+    done
+    cd "$PROJECT"
+    launch --sandbox-runtime=apptainer --sandbox-ro "$STATE/claude-config"
+    assert_status 1
+    assert_output_contains "--sandbox-ro: $(cd "$STATE" && pwd -P)/claude-config is inside "
+    refute_container
+    # And where the sessions' own files are.
+    mkdir -p "$BASE/x"
+    launch --sandbox-runtime=apptainer --sandbox-rw "$BASE/x"
+    assert_status 1
+    assert_output_contains "where sessions' own files are kept"
+    refute_container
+    # A neighbour whose name begins the same is not inside.
+    mkdir -p "$TESTDIR/near"; mkdir -p "$XDG_DATA_HOME/agent-sandbox/apptainer-notes"
+    cd "$XDG_DATA_HOME/agent-sandbox/apptainer-notes"
+    launch --sandbox-runtime=apptainer
+    assert_success
 }
 
 @test "session: that refusal sees through a link to where the session's files are kept" {
@@ -788,22 +928,43 @@ EOF
     no_session_left
 }
 
-@test "proxy: a launcher that is killed outright takes the proxy with it, and its directory is swept by the next launch" {
+@test "proxy: a session that ignores SIGTERM is ended all the same when its launcher is stopped" {
+    export FAKE_APPTAINER_SESSION_SLEEP=60 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid" FAKE_APPTAINER_SESSION_STUBBORN=1
+    bash "$LAUNCH" --sandbox-runtime=apptainer > "$TESTDIR/out" 2>&1 3>&- &
+    local launcher=$!
+    wait_for "$TESTDIR/session.pid"
+    kill -TERM "$launcher"
+    gone "$launcher" || fail_with "the launcher is still running 10 s after SIGTERM"
+    ! kill -0 "$(cat "$TESTDIR/session.pid")" 2>/dev/null || fail_with "the session outlived its launcher"
+    no_session_left
+}
+
+@test "proxy: a launcher that is killed outright takes its session, its proxy and its directory with it" {
     export FAKE_APPTAINER_SESSION_SLEEP=30 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
     bash "$LAUNCH" --sandbox-runtime=apptainer > "$TESTDIR/out" 2>&1 3>&- &
     local launcher=$! i=0
     while [ ! -s "$TESTDIR/session.pid" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
     [ -s "$TESTDIR/session.pid" ] || fail_with "no session came up: $(cat "$TESTDIR/out")"
     kill -KILL "$launcher"
-    # Nothing cleaned up. The proxy saw its lifeline close and left; the
-    # session is still there, without a network.
+    # The launcher cleaned up nothing. What waits for it to be gone did.
     proxy_is_gone
-    [ -n "$(ls -A "$BASE")" ] || fail_with "the session directory vanished by itself"
-    kill "$(cat "$TESTDIR/session.pid")" 2>/dev/null || true
-    command -v flock >/dev/null 2>&1 || skip "no flock here: a directory is never swept on a guess"
-    unset FAKE_APPTAINER_SESSION_SLEEP
-    launch --sandbox-runtime=apptainer
-    assert_success
+    gone "$(cat "$TESTDIR/session.pid")" || fail_with "the session outlived its launcher"
+    i=0
+    while [ -n "$(ls -A "$BASE")" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    no_session_left
+}
+
+@test "proxy: a launcher killed while something of its own runs takes that with it too" {
+    # Codex's install, in a container of its own before there is a session.
+    stage codex
+    export FAKE_APPTAINER_NPM_SLEEP=30 FAKE_APPTAINER_NPM_PIDFILE="$TESTDIR/npm.pid"
+    bash "$CODEX" --sandbox-runtime=apptainer > "$TESTDIR/out" 2>&1 3>&- &
+    local launcher=$! i=0
+    wait_for "$TESTDIR/npm.pid"
+    kill -KILL "$launcher"
+    gone "$(cat "$TESTDIR/npm.pid")" || fail_with "the install outlived its launcher"
+    proxy_is_gone
+    while [ -n "$(ls -A "$BASE")" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     no_session_left
 }
 
@@ -1021,11 +1182,25 @@ EOF
     assert_status 1
     assert_output_contains 'a session is still running under that profile'
     [ -d "$STATE/claude-profile-work" ]
+    # From a shell that keeps its sessions' files somewhere else, as a login
+    # shell does beside a scheduler's job.
+    mkdir -p "$TESTDIR/elsewhere"
+    SANDBOX_SESSION_DIR="$TESTDIR/elsewhere" launch --sandbox-runtime=apptainer --sandbox-delete-profile work --yes
+    assert_status 1
+    assert_output_contains 'a session is still running under that profile'
+    [ -d "$STATE/claude-profile-work" ]
     kill -TERM "$launcher"
     i=0
     while kill -0 "$launcher" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
     launch --sandbox-runtime=apptainer --sandbox-delete-profile work --yes
     assert_success
+}
+
+@test "profile: where it cannot be told whether one is in use, deleting it says so" {
+    mkdir -p "$STATE/claude-profile-work"
+    PATH="$(path_without flock)" launch --sandbox-runtime=apptainer --sandbox-delete-profile work --yes
+    assert_success
+    assert_output_contains 'whether a session is still running under work cannot be told here'
 }
 
 # ---------------------------------------------------------------------------
@@ -1208,7 +1383,7 @@ EOF
     local npm; npm=$(grep -l 'npm install' "$TESTDIR"/argv.*)
     grep -qx -- '--network=none' "$npm" && grep -qx -- '--security' "$npm" || fail_with "Codex was installed outside a session's confinement"
     grep -q 'destination=/egress",ro' "$npm"
-    [ "$(grep -c '^type=bind' "$npm")" -eq 2 ] || fail_with "the install was given more than the proxy and its own directory"
+    [ "$(grep '^type=bind' "$npm" | grep -c -v 'destination=/sys["/]')" -eq 2 ] || fail_with "the install was given more than the proxy and its own directory"
     [ "${npm##*.}" -gt "$(proxy_n)" ]
     # Not Docker's way of doing it.
     [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run: $(docker_log)"

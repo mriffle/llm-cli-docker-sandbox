@@ -184,6 +184,15 @@
 > audit found and nobody has ruled on is listed in §8.5 too**: the cloud
 > metadata addresses the proxy allows, and several things in the
 > translator. Nothing is released.
+>
+> **Reviewed a second time (2026-12-23), after those five fixes**, and §8.6 is
+> the record. It found that a session could still read what the user typed at
+> their own shell, that the launcher ran a git helper a session had planted
+> (in v1.8.1 as well), and gaps in two of the five fixes. **All of it is
+> fixed, on the owner's word.** Two things a user would see: a session has a
+> terminal of its own, made with the host's `script`, and Ctrl-Z no longer
+> puts it in the background; and the proxy refuses the cloud metadata services
+> that are not link-local. Nothing is released.
 
 ---
 
@@ -649,6 +658,28 @@ implementer's:
   got are reused, and the log says which case it was. The proxy is in the
   image, so an image built before this has the old rule until it is
   rebuilt; how it is started has not changed, and `SIF_OLDEST` stays.
+- **After the second review (§8.6), on the owner's "fix the issues you found,
+  use your recommendations":**
+  - **The session's terminal is made by the host's `script(1)`** (util-linux).
+    D5 says nothing beyond Apptainer, and this is one more thing asked of the
+    host, as `flock` and `setsid` are, but the first that a launch is refused
+    without. The image's own python could have made one, but not where the
+    session cannot reach the user's side of it. Nearly every Linux has
+    `script`; Fedora 42 and later has it in a package of its own. The
+    installer warns, the launcher refuses, doctor reports.
+  - **With input or output redirected there is no terminal at all**, and what
+    is still a terminal is put behind a pipe. A program that wants one says so.
+  - **A session that stops itself is set going again.** There is no shell on
+    its terminal to type `fg` at. Docker is the same.
+  - **The launcher's end is the session's, whatever the end was** (step 10 of
+    §5.6 had an orphan kept until the next sweep). A process waiting on the
+    lifeline does it.
+  - **What says a login is in use is a lock beside the logins**, `locks/`, not
+    a file among a session's own, which are found by `TMPDIR`.
+  - **The user's git settings that depend on the project are carried over** to
+    where git is asked from, with git 2.31 or later. An older one answers from
+    the unconditional settings only.
+  - **An empty `--runtime=` is refused** (it was taken for none).
 - **`tools/apptainer-cluster-check.sh` carries the new filters and asks the
   four terminal questions**, so that a run of it measures what a session
   now gets. Its earlier runs (§8.1, §8.2) loaded the filters without the
@@ -1654,7 +1685,7 @@ The launcher cannot `exec`, because it must own the proxy's lifetime.
 9. **If `--net --network=none` is rejected** (setuid installs, site config, old
    versions), **refuse the launch with an explanation. Never retry without
    `--net`.**
-10. **A launcher that dies without cleaning up** (SIGKILL) leaves the session
+10. *(Superseded, §8.6: the session is ended.)* **A launcher that dies without cleaning up** (SIGKILL) leaves the session
     running. The proxy sees EOF and exits, so the orphaned session loses its
     network rather than keeping an unsupervised way out; its directory waits
     for the next launch's sweep. That is the intended failure direction.
@@ -1745,7 +1776,8 @@ the steps above.
    `/egress` read-only, the `--sandbox-ro` and `--sandbox-rw` paths,
    `/dev/fuse` and the WSL2 GPU paths where asked for; sorted by depth, each
    a `--mount`.
-8. *The session* (`apptainer_container run ...`): in a subshell that
+8. *The session*, since §8.6 through `apptainer_on_pty` (under `script`) or
+   `apptainer_off_tty` (under `setsid`), after `apptainer_watch`: in a subshell that
    un-exports everything but six names, exports the list as
    `APPTAINERENV_*`, leaves its process ID in the session directory, closes
    every descriptor above 2, and execs `apptainer`. Ctrl-C is the session's
@@ -2076,6 +2108,10 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
 - `--help` gains the `--sandbox-runtime` line, and the installer's the
   `--runtime` line.
 - `--sandbox-doctor` gains one Apptainer line (§5.9).
+- **`--sandbox-git` and doctor no longer run a credential helper that the
+  project's own `.git/config` names** (§8.6). Somebody who configured one
+  there on purpose is told that no credential is stored. The user's own
+  helpers answer as before. The PowerShell launcher likewise.
 - An error about Docker being unavailable gains a hint, **only on a machine
   where Apptainer is present** (D15). Everywhere else, macOS and Windows
   included, it is byte for byte today's.
@@ -2180,7 +2216,8 @@ Rules 1 and 2 are the installer's, and M1's to test.
 | Secrets off the command line | bare `-e NAME` | `APPTAINERENV_*`, exported after the proxy starts |
 | Root filesystem | writable, ephemeral | read-only SIF (stricter); writable `/tmp` and home are per session |
 | Syscall filter | default seccomp profile | the same profile via `--security seccomp:` (Appendix B). `clone3` answers ENOSYS as under Docker, by a TRACE rule, and `ptrace` may not switch on seccomp events. 32-bit system calls kill the caller (stricter) |
-| The terminal | `-it`: a terminal of the container's own | the user's own terminal. `ioctl` is refused `TIOCSTI` and `TIOCLINUX`, so a session cannot leave input in it for the user's shell (Appendix B, step 6; §8.5) |
+| The terminal | `-it`: a terminal of the container's own | a terminal of its own, made by `script`; none when input or output is redirected (§8.6). `ioctl` is refused `TIOCSTI` and `TIOCLINUX` besides (Appendix B, step 6; §8.5) |
+| `/sys` | read-only | read-only, every filesystem mounted under it too (§8.6) |
 | What logins share cannot be redirected | `volume-subpath`, which refuses a link | a store no session is given whole, bound into every session (§5.3) |
 | Privilege ceiling on escape | daemon is root: a daemon or kernel escape can be root | no root anywhere: an escape is the user's own UID and nothing more |
 
@@ -2206,14 +2243,18 @@ Rules 1 and 2 are the installer's, and M1's to test.
 - **A program cannot type into its own terminal.** `ioctl` with `TIOCSTI`
   or `TIOCLINUX` is refused (EPERM); under Docker both are allowed, because
   the terminal is the container's own. Nothing in the image uses either.
-  The session still shares the user's terminal in every other way: it can
-  read what is typed while it runs and leave the terminal in whatever state
-  it likes, as any foreground program can.
+  The terminal is the session's own (§8.6).
 - **32-bit programs do not run.** Under any Apptainer seccomp profile a
   32-bit system call kills the process (SIGSYS). Docker filters them like
   the 64-bit ones. Nothing in the image is 32-bit; a project that builds and
   runs `-m32` binaries would notice.
-- The host's hostname (UTS) and `/sys` are shared.
+- The host's hostname (UTS) and `/sys` are shared, `/sys` read-only.
+- **Under `--sandbox-apptainer` a session can mount the control group it is
+  in**, and that is the one of the terminal it was started from, where
+  Docker's is the container's. On a systemd login the user owns it, so the
+  session could end what else runs in that terminal. The mount was seen to
+  work; the rest is from how systemd delegates. Nothing outside that group
+  is reachable.
 - Site `always use nv` binds GPU devices into every container. Where it is
   set, `--sandbox-no-gpu` cannot be honoured and is refused (D32); under
   Docker it always works.
@@ -2927,7 +2968,7 @@ own, a new root, and the old tree unmounted whole.
 **Found, and not fixed: nobody has ruled on these.** The first changes
 what the proxy refuses, which a user sees, so it is the owner's:
 
-- **Cloud metadata addresses other than 169.254.169.254 are allowed**:
+- *(Fixed, §8.6.)* **Cloud metadata addresses other than 169.254.169.254 are allowed**:
   `fd00:ec2::254`, `fd20:ce::254`, `100.100.100.200`, `168.63.129.16`. The
   proxy connects from the host, so the hop-limit protection that stops a
   bridged Docker container does not apply. The policy was confirmed by
@@ -2943,8 +2984,8 @@ what the proxy refuses, which a user sees, so it is the owner's:
 - **Smaller, in the proxy:** no deadline after the header, no cap on
   connections, a log that grows for as long as the session runs; a
   malformed request gets silence and then a close; the NAT64 form of one
-  of the host's own addresses passes the rule (from reading).
-- **A launch from inside a login's directory mounts it**: the launcher
+  of the host's own addresses passes the rule (from reading; *fixed, §8.6*).
+- *(Fixed, §8.6, and worse than this.)* **A launch from inside a login's directory mounts it**: the launcher
   refuses a path that contains the state directory, not one inside it.
 - **`--uninstall --purge` of one agent removes the download cache both
   agents share**, so the other's next build fetches its base image again.
@@ -2999,6 +3040,44 @@ Apptainer 1.4.5):
   this on the owner's cluster, whose kernel (5.15) is one the terminal
   finding applied to.
 
+
+### 8.6 The second review (2026-12-23)
+
+Of the branch at `6221fea`, by a model that had not worked on it, before it
+read §8.5. It ran every tier and its own attacks through the installed
+launcher on Apptainer 1.4.5. The Docker path was found unchanged: 26
+installer scenarios an agent against v1.8.1, and the parity comparison read
+for loosening. The five fixes of §8.5 were each undone in a copy, and each
+one's tests failed.
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| A session could stop or end the launcher with a signal to its own process group. The user's shell came back, and a process the session had put in another session read what was typed, a hidden password prompt included, with the proxy still up. | Run, on a pseudo-terminal. Docker: no. | A terminal of the session's own, or none (`apptainer_on_pty`, `apptainer_off_tty`). |
+| `git credential fill` was asked from the project and ran a helper that a session had left in `.git/config`, on the host. In v1.8.1 too, and under Docker. | Run, with a session that planted it, then `--sandbox-git`, then plain `--sandbox-doctor`; and v1.8.1's doctor. | Asked from `/` (`git_host_fill`), and in PowerShell from the drive's root. |
+| A launch from *inside* the state directory was allowed. From `claude-shared/` a session swapped a link in, and 6 of 25 later launches showed a file of the user's home. §8.5 had this as "from inside a login's directory" and small. | Run. | Refused both ways round (`apptainer_mount_refusal`). |
+| A second address in one subnet, on an interface that is down, passed the own-address rule: the kernel names the first as the source. | Run in a network namespace: a service there was reached. | A bind to the address is tried as well (`canBind`). |
+| A session that ignores SIGTERM outlived its launcher. | Run: still writing to the project 5 s later. | SIGKILL after 3 s, what apptainer started with it. |
+| `/sys` was the host's, writable. The user's own control groups are in it. | The mounts seen in a session. `cgroup.kill` across a PID namespace in a throwaway container. Not end to end: no user session of systemd on this machine. | Bound read-only, mount by mount. |
+| `--sandbox-delete-profile` from a shell with another `TMPDIR` deleted a login in use. | Run. | A lock beside the logins. |
+| Smaller: `--runtime=` meant none, with `--uninstall` too; a variable such as `APPTAINERENV_a.b` left a session with no proxy settings; an `ARG` after an `ENV` of the same name was mistranslated; the manual's test failed beside a session of the user's own. | Run, the last from reading. | Each fixed. |
+
+Of what §8.5 left open it recommended two, and they are done: **the metadata
+addresses are refused**, and the NAT64 form of an own address. The rest of
+that list stands as it was; none of it was thought to hold a release.
+
+**Found while fixing:** a terminal that closes sends SIGHUP twice, and bash
+dies of the second before its EXIT trap. A session that was no longer on that
+terminal then outlived the launcher. Hence `apptainer_watch`.
+
+**What was run after the fixes** (WSL2, Docker Desktop, Apptainer 1.4.5):
+`tools/test.sh` whole (162 unit, 617 integration, 76 against real Docker, 49
+against real Apptainer) and the Darwin sweep, all passing. The new tests of
+the unit and integration tiers were run against the code as it was, and failed
+there. By hand: the real Claude Code on the new terminal, not logged in (it
+draws, follows a resize, takes keys, Ctrl-Z and Ctrl-C), and nine ways for a
+launcher to go away, each leaving nothing. **Not run:** CI, so not macOS nor
+Apptainer 1.6.1; the owner's cluster; a logged-in session on the new terminal;
+native Windows; and the control-group half on a host with a systemd login.
 
 ## 9. Testing
 

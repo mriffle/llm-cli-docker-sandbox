@@ -141,7 +141,8 @@ names survive), and the fake is steered through its environment, so
 names through. It also pins what the launcher would otherwise read off the
 machine running the suite: `SANDBOX_SESSION_DIR` (or sessions would be kept
 under the real `TMPDIR` or `/tmp`), `SANDBOX_FAKE_WSL_GPU`, `SANDBOX_FAKE_DEV_FUSE`, and it
-unsets `XDG_RUNTIME_DIR`. The fake records every invocation one after
+unsets `XDG_RUNTIME_DIR`. `SANDBOX_FAKE_MOUNTINFO` is what it reads to find the
+filesystems under `/sys`. The fake records every invocation one after
 another, so a test that launches twice must look at the last launch alone:
 `launch` in `tests/integration/apptainer-launcher.bats` empties the records
 first and splits them by invocation, and `session_n` and `proxy_n` find the
@@ -543,10 +544,49 @@ runs under `pwsh` on the Linux runner.
   login's directory. The installer has the same duty: it seeds Codex's
   `config.toml` into a login's directory, and must not write through the
   name (`agent_apptainer_post_build`).
-- **An Apptainer session is on the user's own terminal.** Docker's `-it`
-  gives a container one of its own; `apptainer run` does not. With
-  `ioctl(TIOCSTI)` a session could type a command into that terminal and
-  exit, and the user's shell ran it, outside every protection. Docker's
+- **An Apptainer session must never have the user's terminal open.** Docker's
+  `-it` gives a container one of its own; `apptainer run` leaves it on the
+  user's, in the launcher's own process group, and no system-call filter
+  makes that safe. `kill(0, SIGSTOP)` from inside stopped the launcher as
+  well, the user's shell came back with its prompt, and a process the session
+  had put in a session of its own (`setsid`) read what was typed there, a
+  `sudo` password included: the kernel stops a background reader only when
+  the terminal is its own controlling one. So a session gets a terminal that
+  `script(1)` makes (`apptainer_on_pty`), or, with input or output
+  redirected, none at all (`apptainer_off_tty`: `setsid`, and a pipe in front
+  of whatever is still a terminal). `/dev/tty` cannot be hidden with a bind:
+  Apptainer skips one under `/dev` whose two ends differ. Anything else that
+  runs a login's files (`apptainer_aux`) gets no terminal either.
+- **An EXIT trap is not a promise.** SIGKILL has none, and a terminal that
+  closes sends SIGHUP twice, from the kernel and from the shell in it: bash
+  ends at once on the second, trap or no trap. A session that no longer hears
+  of the hang-up itself then outlived its launcher. `apptainer_watch` is a
+  process that waits on the lifeline and does the cleanup whichever way the
+  launcher went. It works only while nobody else holds the lifeline's writing
+  end, and every part of a pipeline and every `$( )` is a shell that inherits
+  it: hence `6>&- 8>&- 9>&-` on the one and `let_go` in the other. And ending a session means SIGKILL when SIGTERM
+  is ignored.
+- **Read-only does not reach a mount under a mount.** Apptainer binds the
+  host's `/sys` writable, and in it the control groups that are the user's
+  own: `cgroup.kill` ended processes outside the container's PID namespace.
+  Binding `/sys` over itself read-only leaves `/sys/fs/cgroup` as it was;
+  every filesystem under it is bound in turn (`apptainer_sys_args`).
+- **git runs what the repository it is started in tells it to.** The launcher
+  asked `git credential fill` from the project, whose `.git/config` a session
+  writes, so a `credential.helper` or `core.askPass` left there ran on the
+  host, as the user, at the next `--sandbox-git` or `--sandbox-doctor`. That
+  was so under Docker too, up to v1.8.1. `git_host_fill` asks from `/` and
+  hands over the user's own settings that depend on the project (`includeIf`),
+  by their scope. `git config --get` runs nothing and stays where it was. The
+  PowerShell launcher mirrors it. Tests of this need the real git.
+- **"Contains" is half of a refusal.** The check that keeps the state
+  directory out of a session refused a path that takes it in, and not one
+  inside it. A session started in `claude-shared/` put a link there, and the
+  next session followed it to the user's home.
+- **The filters refuse two requests of `ioctl`, and must go on refusing
+  them.** While a session was on the user's terminal, `ioctl(TIOCSTI)` let it
+  type a command there and exit, and the user's shell ran it, outside every
+  protection. A terminal of its own ends that too; this is the second lock. Docker's
   default profile allows `ioctl` whole, so the Apptainer profiles are that
   profile with two requests refused, `TIOCSTI` and `TIOCLINUX`, in all four
   files. The rules look odd for a reason: the kernel reads the request as 32
@@ -572,7 +612,9 @@ runs under `pwsh` on the Linux runner.
   `docker0` in it, which is how the test passed; `table route` in
   `tests/unit/proxy.bats` now runs the real proxy against a real interface
   that is down, in a network namespace where one can be made, and says in a
-  note when it could not.
+  note when it could not. The source address alone is not enough: for a
+  second address in one subnet the kernel's own route names the first one, so
+  "sent from elsewhere" is checked again by binding a socket to the address.
 - **Two empty strings are equal.** `[ "$latest" != "$current" ] || return`
   skipped the Codex install when the registry could not be reached and
   nothing was installed yet: both were empty. Test for "nothing installed"

@@ -18,6 +18,11 @@
 #       loopback and this machine's own addresses.
 #   --security seccomp:FILE
 #       Docker's default system-call filter, in the form Apptainer reads
+#   /sys, and every filesystem mounted under it, bound over itself read-only
+#       as Docker mounts it; Apptainer hands over the host's, writable
+#
+# And a terminal of its own, made here, where Docker's -it makes one. See "the
+# terminal" below.
 #
 # Nothing here falls back. A launch that asked for this runtime and cannot
 # have it stops and says why. It never starts a session without one of the
@@ -304,10 +309,18 @@ apptainer_mount_refusal() {
     base=$(session_base)
     parent=$(resolve_host_path "${base%/*}") || parent=${base%/*}
     base="${parent%/}/${base##*/}"
+    # Both ways round. From inside the state directory a session is given one
+    # login's files whichever login it runs under, or the shared store whole,
+    # and from there it can put a link where the next session's bind has its
+    # source.
     if path_within "$state" "$src"; then
         printf '%s contains %s, where the sandbox keeps its image and every login' "$src" "$state"
+    elif path_within "$src" "$state"; then
+        printf '%s is inside %s, where the sandbox keeps its image and every login' "$src" "$state"
     elif path_within "$base" "$src"; then
         printf "%s contains %s, where a session's own files are kept (SANDBOX_SESSION_DIR names another place)" "$src" "$base"
+    elif path_within "$src" "$base"; then
+        printf "%s is inside %s, where sessions' own files are kept (SANDBOX_SESSION_DIR names another place)" "$src" "$base"
     fi
 }
 
@@ -338,8 +351,22 @@ apptainer_mount_check() {
 #
 # SANDBOX_FAKE_KEEP_ENV is a test seam: a pattern of names to leave alone, for
 # a stand-in apptainer that is steered through its environment.
+#
+# A name that is no shell variable's (APPTAINERENV_a.b) is passed on by bash
+# and cannot be un-exported. Apptainer's own script stops at one, and the
+# session is left without its proxy settings. `env -u` in front of apptainer
+# takes those out: APT_CLEAN is that, or empty. It carries names, no values.
+APT_CLEAN=()
 apptainer_env_scrub() {
     local v keep=${SANDBOX_FAKE_KEEP_ENV:-}
+    APT_CLEAN=()
+    while IFS= read -r v; do
+        [ -n "$v" ] || continue
+        [ "${#APT_CLEAN[@]}" -gt 0 ] || APT_CLEAN=(env)
+        APT_CLEAN+=(-u "$v")
+    done <<EOF
+$(env | LC_ALL=C sed -n -e 's/^\(APPTAINER[^=]*\)=.*/\1/p' -e 's/^\(SINGULARITY[^=]*\)=.*/\1/p' | LC_ALL=C grep '[^A-Za-z0-9_]')
+EOF
     for v in $(compgen -e); do
         case "$v" in PATH|TERM|HOME|USER|LANG|XDG_RUNTIME_DIR) continue ;; esac
         if [ -n "$keep" ]; then
@@ -389,16 +416,185 @@ close_inherited_fds() {
 # descriptor of this script's. In the foreground; the status is apptainer's.
 # With APT_PIDFILE set, the process ID is left there first.
 APT_PIDFILE=''
-apptainer_container() {
+apptainer_container() { ( apptainer_become "$@" ); }
+
+# What the subshell that is to be apptainer does. APT_RUNNER goes in front of
+# it: nothing, or setsid.
+APT_RUNNER=()
+apptainer_become() {
+    apptainer_env_scrub
+    apptainer_env_export
+    # The ID this subshell has now is the one apptainer will have.
+    # shellcheck disable=SC2016  # $PPID is the inner shell's to expand
+    [ -z "$APT_PIDFILE" ] || sh -c 'echo "$PPID"' > "$APT_PIDFILE"
+    close_inherited_fds
+    exec ${APT_RUNNER[@]+"${APT_RUNNER[@]}"} ${APT_CLEAN[@]+"${APT_CLEAN[@]}"} apptainer "$@"
+}
+
+# --- the terminal --------------------------------------------------------------
+# A session never has the user's terminal, only one made for it, or none.
+#
+# Docker's -it makes a terminal for the container. `apptainer run` leaves the
+# session on the user's, in the launcher's own process group, and that is a
+# way out whatever the system-call filter says. A signal a process sends to
+# its group reaches the launcher, outside: a session could stop it, or end it,
+# and the user's shell came back with its prompt while a process the session
+# had moved into a session of its own (setsid) went on reading what was typed,
+# a password included. The kernel stops a background process that reads the
+# terminal only when the terminal is that process's own.
+#
+# So one of two things, and never a third:
+#   apptainer_on_pty   input and output are a terminal: script(1) makes a new
+#                      one and passes bytes between the two. The user's is
+#                      open in script alone, outside the container
+#   apptainer_off_tty  either is redirected: no terminal at all. In a session
+#                      of its own, so that /dev/tty names nothing, and with
+#                      whatever is still a terminal put behind a pipe
+# Both tools come with util-linux, as flock does.
+
+have_terminal() { [ -t 0 ] && [ -t 1 ]; }
+
+# Refused before anything is made, and before a tmux pane is.
+apptainer_terminal_check() {
+    if have_terminal; then
+        have script && return 0
+        lwarn "\`script\` is not installed, and an Apptainer session needs it for a terminal of its"
+        lwarn "  own: on yours it could read what you type after it has ended. It is part of"
+        ldie "  util-linux (the package is bsdutils on Debian and Ubuntu, util-linux-script on Fedora)"
+    fi
+    # Nothing to be kept from where the launcher has no terminal itself.
+    if have setsid || ! ( : < /dev/tty ) 2>/dev/null; then return 0; fi
+    lwarn "\`setsid\` is not installed, and without it an Apptainer session could read what is"
+    ldie "  typed at this terminal. It is part of util-linux"
+}
+
+# What script runs on the new terminal, as a file: its -c takes a string, and
+# a file needs no second layer of quoting. Job control is on in it, so that
+# apptainer has a process group of its own there. A session that stops itself
+# (Ctrl-Z, in a program that passes it on) is then noticed and set going
+# again: there is no shell on that terminal for the user to type `fg` at.
+apptainer_pty_script() {
+    local a
+    # shellcheck disable=SC2016  # written for the shell that runs the file
+    {
+        printf '%s\n' 'export -n APT_PTY_SHELL APT_PTY_RUN PWD OLDPWD SHLVL' 'set -m'
+        printf 'become() { sh -c '\''echo "$PPID"'\'' > %q; exec' "$APT_PIDFILE"
+        for a in ${APT_CLEAN[@]+"${APT_CLEAN[@]}"} apptainer "$@"; do printf ' %q' "$a"; done
+        printf '; }\nsession() { ( become ); }\n'
+        printf '%s\n' 'session; rc=$?' \
+            'while [ -n "$(jobs -s)" ]; do sleep 0.2; fg > /dev/null; rc=$?; done' \
+            'exit "$rc"'
+    }
+}
+
+apptainer_on_pty() {
     (
         apptainer_env_scrub
+        apptainer_pty_script "$@" > "$APT_SESS/run" || exit 1
         apptainer_env_export
-        # The ID this subshell has now is the one apptainer will have.
+        export APT_PTY_SHELL="$BASH" APT_PTY_RUN="$APT_SESS/run"
         # shellcheck disable=SC2016  # $PPID is the inner shell's to expand
-        [ -z "$APT_PIDFILE" ] || sh -c 'echo "$PPID"' > "$APT_PIDFILE"
+        sh -c 'echo "$PPID"' > "$APT_SESS/terminal.pid"
         close_inherited_fds
-        exec apptainer "$@"
+        # shellcheck disable=SC2016  # for the shell script starts
+        exec script -qec 'exec "$APT_PTY_SHELL" "$APT_PTY_RUN"' /dev/null
     )
+}
+
+# An interrupt still goes to the terminal's foreground, which is this
+# launcher and no longer the session: it is passed on to the session's group,
+# where it went before. One that has stopped is set going, to receive it.
+apptainer_off_run() {
+    local pid='' rc hit
+    # shellcheck disable=SC2034  # read below, set by the traps
+    hit=''
+    APT_RUNNER=()
+    if have setsid; then APT_RUNNER=(setsid); fi
+    trap 'hit=1; [ -z "$pid" ] || { kill -INT -- "-$pid" 2>/dev/null; kill -CONT -- "-$pid" 2>/dev/null; }' INT
+    trap 'hit=1; [ -z "$pid" ] || { kill -QUIT -- "-$pid" 2>/dev/null; kill -CONT -- "-$pid" 2>/dev/null; }' QUIT
+    # `<&0`, or bash gives a background command /dev/null; and the two
+    # signals back, which it has one ignore.
+    (
+        trap - INT QUIT
+        [ ! -t 0 ] || exec < /dev/null
+        apptainer_become "$@"
+    ) <&0 &
+    pid=$!
+    while :; do
+        hit=''
+        # Not bash's own line about a job that was killed.
+        wait "$pid" 2>/dev/null; rc=$?
+        [ -n "$hit" ] || break
+    done
+    trap - INT QUIT
+    APT_RUNNER=()
+    return "$rc"
+}
+
+# The far side of the pipe. It outlives an interrupt meant for the session,
+# or the session's last words would be lost. Only ever a part of a pipeline,
+# which is a shell of its own already: one more would hold the lifeline open.
+tty_copy() { trap '' INT QUIT; exec 6>&- 8>&- 9>&-; exec cat; }
+
+# A part of a pipeline is a shell of its own, and would keep the lifeline and
+# the locks open after the launcher had gone: hence the closing in each.
+apptainer_off_tty() {
+    local which=''
+    [ ! -t 1 ] || which="out"
+    [ ! -t 2 ] || which="$which err"
+    case "$which" in
+        '')
+            apptainer_off_run "$@"
+            return $? ;;
+        out)
+            apptainer_off_run "$@" 6>&- 8>&- 9>&- | tty_copy
+            return "${PIPESTATUS[0]}" ;;
+        ' err')
+            { apptainer_off_run "$@" 2>&1 >&4 4>&- 6>&- 8>&- 9>&- | tty_copy >&2
+              return "${PIPESTATUS[0]}"; } 4>&1 ;;
+        *)
+            { { apptainer_off_run "$@" 2>&1 >&4 4>&- | tty_copy >&2
+                exit "${PIPESTATUS[0]}"; } 4>&1; } 6>&- 8>&- 9>&- | tty_copy
+            return "${PIPESTATUS[0]}" ;;
+    esac
+}
+
+# The process ID in FILE, if there is one.
+pid_in() {
+    local pid
+    pid=$(cat "$1" 2>/dev/null)
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s' "$pid"
+}
+
+# wait_gone TENTHS PID...: whether they have all gone by then.
+wait_gone() {
+    local i=0 max=$1 p left
+    shift
+    while :; do
+        left=''
+        for p in "$@"; do if kill -0 "$p" 2>/dev/null; then left=1; fi; done
+        [ -n "$left" ] || return 0
+        [ "$i" -lt "$max" ] || return 1
+        sleep 0.1; i=$((i + 1))
+    done
+}
+
+# End the container whose apptainer is PID. Asked first, and then not asked: a
+# session may ignore SIGTERM, and must not go on, on its own, with the project
+# in its hands and nothing left that knows of it. What apptainer started is
+# killed by name with it. The container's first process is among that, and
+# the kernel ends the rest when that one goes.
+apptainer_end() {
+    local pid=$1 kids
+    kill "$pid" 2>/dev/null || true
+    kill -CONT "$pid" 2>/dev/null || true
+    if wait_gone 30 "$pid"; then return 0; fi
+    kids=$(cat "/proc/$pid/task"/*/children 2>/dev/null)
+    # shellcheck disable=SC2086  # one process ID a word
+    kill -KILL "$pid" $kids 2>/dev/null || true
+    # shellcheck disable=SC2086
+    wait_gone 50 "$pid" $kids || lwarn "the session (process $pid) could not be ended"
 }
 
 # --- the session directory ---------------------------------------------------
@@ -421,7 +617,6 @@ APT_LOCK=''         # the lock file; the directory is "$APT_LOCK.d"
 APT_SESS=''
 APT_RT=''           # where the socket and the lifeline are: normally in APT_SESS
 APT_PROXY_PID=''
-APT_LIVE=''         # non-empty while the session itself is running
 APT_SIF=''
 APT_SECCOMP=''      # the filter this session runs under, as a file in APT_SESS
 
@@ -538,27 +733,62 @@ apptainer_session_begin() {
     APT_SIF=$(sif_path)
 }
 
+# End whatever still runs of this session: the container, script, which then
+# puts the user's terminal back as it was, and a container started besides.
+apptainer_end_all() {
+    local pid
+    [ -n "$APT_SESS" ] || return 0
+    # Each file is there only while what it names is running.
+    if pid=$(pid_in "$APT_SESS/session.pid"); then apptainer_end "$pid"; fi
+    if pid=$(pid_in "$APT_SESS/terminal.pid"); then
+        wait_gone 20 "$pid" || kill -KILL "$pid" 2>/dev/null || true
+    fi
+    if pid=$(pid_in "$APT_SESS/aux.pid"); then apptainer_end "$pid"; fi
+}
+
+# The EXIT trap is not certain to run. SIGKILL has none; and a terminal that
+# closes sends SIGHUP twice, once from the kernel and once from the shell in
+# it, and bash ends at once on the second. The session does not hear of
+# either: it is not on that terminal. So a process of its own waits for the
+# launcher to be gone, however it went, and then does what the trap would
+# have. It learns of it as the proxy does, from the lifeline, whose reading
+# end it is given open: opened later, by a process whose launcher had gone
+# already, a fifo would never open at all.
+#
+# It learns nothing while anybody else has the writing end open, and a command
+# substitution is a shell that does: let_go is the first thing in each that
+# lasts any time.
+let_go() { exec 6>&- 7>&- 8>&- 9>&-; }
+APT_WATCH_PID=''
+apptainer_watch() {
+    exec 5< "$APT_RT/life.fifo" || ldie "cannot open $APT_RT/life.fifo"
+    (
+        trap - EXIT
+        trap '' HUP INT QUIT TERM
+        exec 6>&- 8>&- 9>&- < /dev/null > /dev/null 2>&1
+        read -r _ <&5
+        apptainer_end_all
+        apptainer_remove_session "$APT_LOCK"
+    ) &
+    APT_WATCH_PID=$!
+    disown "$APT_WATCH_PID" 2>/dev/null || true
+    exec 5<&-
+}
+
 # Also the EXIT trap. A launcher stopped by a signal arrives here with the
 # session still running: it is ended, since what follows takes its network
 # and its home away.
 apptainer_cleanup() {
-    local pid i
+    local i
     trap - EXIT
     # Whatever ended the launcher is often followed by something else that
     # would: a terminal that closes sends SIGTERM and then SIGHUP. The second
     # must not cut this short, or the session's directory is left for the
     # next launch to sweep.
     trap '' HUP TERM INT QUIT
-    if [ -n "$APT_LIVE" ] && [ -n "$APT_SESS" ] && [ -r "$APT_SESS/session.pid" ]; then
-        pid=$(cat "$APT_SESS/session.pid" 2>/dev/null)
-        case "$pid" in
-            ''|*[!0-9]*) ;;
-            *)  kill "$pid" 2>/dev/null || true
-                i=0
-                while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done ;;
-        esac
-    fi
-    APT_LIVE=''
+    apptainer_end_all
+    # From here on there is nothing left for it to do.
+    if [ -n "$APT_WATCH_PID" ]; then kill -KILL "$APT_WATCH_PID" 2>/dev/null || true; APT_WATCH_PID=''; fi
     # The proxy reads its lifeline four times a second, and this was the
     # only process that had it open for writing.
     exec 9>&-
@@ -573,7 +803,7 @@ apptainer_cleanup() {
         apptainer_remove_session "$APT_LOCK"
         APT_LOCK=''; APT_SESS=''; APT_RT=''
     fi
-    exec 8>&-
+    exec 8>&- 6>&-
     # For a caller that goes on: doctor, and the listing of logins.
     trap - HUP TERM INT QUIT
 }
@@ -686,7 +916,7 @@ apptainer_proxy_try() {
         (
             apptainer_env_scrub
             close_inherited_fds
-            exec ${pre[@]+"${pre[@]}"} apptainer exec "${APPTAINER_FLAGS[@]}" --security "seccomp:$APT_SESS/seccomp.json" \
+            exec ${pre[@]+"${pre[@]}"} ${APT_CLEAN[@]+"${APT_CLEAN[@]}"} apptainer exec "${APPTAINER_FLAGS[@]}" --security "seccomp:$APT_SESS/seccomp.json" \
                 "${APT_MOUNT_ARGS[@]}" "$APT_SIF" \
                 node /opt/agent-sandbox/egress-proxy.js "${opts[@]}"
         ) >> "$APT_SESS/proxy.log" 2>&1 < /dev/null &
@@ -698,6 +928,8 @@ apptainer_proxy_try() {
         done
         if [ -e "$cand/sock/ready" ]; then
             APT_RT=$cand
+            # The first thing that can outlive this launcher comes next.
+            apptainer_watch
             return 0
         fi
         rc=timeout
@@ -746,6 +978,28 @@ apptainer_network_env() {
 APT_SESSION_FLAGS=()
 apptainer_session_flags() {
     APT_SESSION_FLAGS=("${APPTAINER_FLAGS[@]}" --net --network=none --security "seccomp:$APT_SECCOMP")
+    apptainer_sys_args
+}
+
+# /sys as Docker has it: there to be read. Apptainer binds the host's as it
+# is, and in it whatever is the user's own is the session's to write. With a
+# systemd login that is the control groups their desktop and their other
+# sessions run in, and one word in cgroup.kill ends those, from inside a
+# container that cannot see a single one of their processes.
+#
+# Read-only does not reach the filesystems mounted under it, so each is bound
+# over itself in turn, parents first. One the user cannot reach is left out:
+# the session is the same user.
+apptainer_sys_args() {
+    local m
+    while IFS= read -r m; do
+        [ -n "$m" ] || continue
+        [ -n "${SANDBOX_FAKE_MOUNTINFO:-}" ] || [ -e "$m" ] || continue
+        APT_SESSION_FLAGS+=(--mount "$(apptainer_mount_arg "$m" "$m" ro)")
+    done <<EOF
+/sys
+$(awk '$5 ~ /^\/sys\// { print $5 }' "${SANDBOX_FAKE_MOUNTINFO:-/proc/self/mountinfo}" 2>/dev/null | LC_ALL=C sort -u)
+EOF
 }
 
 # apptainer_aux COMMAND...: a container like a session's, with the same
@@ -760,10 +1014,15 @@ apptainer_aux() {
     apptainer_mount_points "$APT_SESS/aux/home"
     apptainer_mount_args
     apptainer_session_flags
-    apptainer_container run "${APT_SESSION_FLAGS[@]}" \
+    # No terminal: what runs here is a login's own copy of the agent, which a
+    # session may have changed, or a package's install script.
+    APT_PIDFILE="$APT_SESS/aux.pid"
+    apptainer_off_tty run "${APT_SESSION_FLAGS[@]}" \
         --workdir "$APT_SESS/aux/work" --home "$APT_SESS/aux/home:/home/agent" \
-        "${APT_MOUNT_ARGS[@]}" "$APT_SIF" "$@"
+        "${APT_MOUNT_ARGS[@]}" "$APT_SIF" "$@" < /dev/null
     rc=$?
+    APT_PIDFILE=''
+    rm -f "$APT_SESS/aux.pid"
     chmod -R u+rwX "$APT_SESS/aux" 2>/dev/null || true
     rm -rf "$APT_SESS/aux"
     return "$rc"
@@ -948,6 +1207,7 @@ apptainer_session() {
     dst=$(container_workdir)
     apptainer_nest_precheck
     apptainer_session_begin
+    apptainer_login_hold
     apptainer_gpu_args
     apptainer_nest_args
     apptainer_proxy_start
@@ -977,11 +1237,7 @@ apptainer_session() {
     apptainer_mount_args
     apptainer_session_flags
 
-    # Which login this is, for a --sandbox-delete-profile that must not
-    # take one away from under a session.
-    printf '%s %s' "$AGENT" "${SANDBOX_PROFILE:-default}" > "$APT_SESS/login"
     APT_PIDFILE="$APT_SESS/session.pid"
-    APT_LIVE=1
     # From here Ctrl-C belongs to whatever is running in the session. A
     # launcher that died of it would take the proxy away from a session that
     # took the interrupt and carried on. SIGTERM and SIGHUP are left alone on
@@ -989,14 +1245,15 @@ apptainer_session() {
     # ended, and without one it ends now, through the EXIT trap, which ends
     # the session first.
     trap ':' INT QUIT
-    apptainer_container run "${APT_SESSION_FLAGS[@]}" \
+    set -- run "${APT_SESSION_FLAGS[@]}" \
         --workdir "$APT_SESS/work" --home "$APT_SESS/home:/home/agent" \
         ${GPU_ARGS[@]+"${GPU_ARGS[@]}"} "${APT_MOUNT_ARGS[@]}" \
         --pwd "$dst" "$APT_SIF" "$AGENT_BIN" "$@"
+    if have_terminal; then apptainer_on_pty "$@"; else apptainer_off_tty "$@"; fi
     rc=$?
     trap - INT QUIT
-    APT_LIVE=''
     APT_PIDFILE=''
+    rm -f "$APT_SESS/session.pid" "$APT_SESS/terminal.pid"
     session_env_reset
     # Apptainer's own status for a container it could not start. Its reason
     # is on the terminal already; this says where to look further.
@@ -1018,7 +1275,7 @@ apptainer_list_one() {
     fi
     # With proxy variables set, Claude Code says so first; that is this
     # launcher's doing and not something about the login.
-    status=$(apptainer_login_status "$dir" 2>&1 | tr -d '\r' | grep -v '^Proxy: ')
+    status=$(let_go; apptainer_login_status "$dir" 2>&1 | tr -d '\r' | grep -v '^Proxy: ')
     case "$status" in
         '') status='could not be determined' ;;
         'Not logged in'*) status='not logged in' ;;
@@ -1045,23 +1302,40 @@ apptainer_list_profiles() {
     apptainer_cleanup
 }
 
-# Whether a session of this agent is running under PROFILE on this machine.
-# Each session leaves its agent and login in its directory, and a session is
-# running when its lock cannot be taken. A session on another node of a
-# cluster is not looked for: see the note on the session directory.
-apptainer_profile_in_use() {
-    local profile=$1 lock
-    have flock || return 1
-    for lock in "$(session_base)/s.$(session_host)."????????; do
-        [ -f "$lock" ] || continue
-        [ "$(cat "$lock.d/login" 2>/dev/null)" = "$AGENT $profile" ] || continue
-        if ! ( exec 7< "$lock" && flock -n 7 ) 2>/dev/null; then return 0; fi
-    done
-    return 1
+# Each session holds a lock on the login it runs under, shared with any other
+# session of it, for as long as its launcher lives. The lock is a file beside
+# the logins and not among a session's own files: where those are depends on
+# TMPDIR, and a shell with another one would look in the wrong place and find
+# nobody. Descriptor 6, which no container is given.
+apptainer_login_lock() { printf '%s/locks/%s' "$(apptainer_state_dir)" "$1"; }
+
+apptainer_login_hold() {
+    local lock rc=0
+    have flock || return 0
+    lock=$(apptainer_login_lock "$(config_dir_name)")
+    private_dir "${lock%/*}"
+    exec 6>> "$lock" || ldie "cannot write $lock"
+    flock -s -n 6 || rc=$?
+    # 1 is "somebody else has it". Anything else is a filesystem with no
+    # locks, and the session goes on without one.
+    [ "$rc" -ne 1 ] || ldie "this login is being deleted: $CONFIG_DIR"
+    [ -d "$CONFIG_DIR" ] || ldie "this login has just been deleted: $CONFIG_DIR"
+}
+
+# 0 and the lock held: nobody is running under this login. 1: somebody is.
+# 2: this machine cannot say.
+apptainer_login_claim() {
+    local lock rc=0
+    have flock || return 2
+    lock=$(apptainer_login_lock "$1")
+    private_dir "${lock%/*}"
+    exec 6>> "$lock" || return 2
+    flock -n 6 || rc=$?
+    case "$rc" in 0|1) return "$rc" ;; *) return 2 ;; esac
 }
 
 apptainer_delete_profile() {
-    local name=${1:-} yes=${2:-} dir reply
+    local name=${1:-} yes=${2:-} dir reply claim=0
     [ -n "$name" ] || ldie "--sandbox-delete-profile needs a name"
     if [ "$name" = default ]; then
         lwarn "the default login is not a profile, and is not deleted this way"
@@ -1073,9 +1347,9 @@ apptainer_delete_profile() {
         lwarn "there is no profile called $name"
         ldie "  $(launcher_cmd) --sandbox-list-profiles shows the ones there are"
     fi
-    if apptainer_profile_in_use "$name"; then
-        ldie "could not delete $dir — a session is still running under that profile"
-    fi
+    apptainer_login_claim "$AGENT-profile-$name" || claim=$?
+    [ "$claim" -ne 1 ] || ldie "could not delete $dir — a session is still running under that profile"
+    [ "$claim" -eq 0 ] || lwarn "whether a session is still running under $name cannot be told here (no file locks)"
     if [ "$yes" != --yes ]; then
         lwarn "this deletes the $AGENT_NAME login \"$name\": its account, and the settings and"
         lwarn "  plugins set up under it (directory $dir)."
@@ -1105,6 +1379,7 @@ cat <<'PROBE'
 echo sandbox-probe
 sed -n -e 's/^Seccomp:[[:space:]]*/seccomp=/p' -e 's/^NoNewPrivs:[[:space:]]*/nonewprivs=/p' -e 's/^CapEff:[[:space:]]*/capeff=/p' /proc/self/status
 printf 'interfaces='; awk -F: 'NR > 2 { gsub(/ /, "", $1); printf "%s ", $1 }' /proc/net/dev; echo
+printf 'sysfs='; awk '$5 == "/sys" || $5 ~ /^\/sys\// { o[$5] = $6 } END { for (m in o) if (o[m] ~ /^rw(,|$)/) print m }' /proc/self/mountinfo | { n=read-only; while read -r m; do [ ! -e "$m" ] || n="$m"; done; echo "$n"; }
 node -e 'const s = require("net").connect({ host: "1.1.1.1", port: 443, timeout: 3000 }); const say = (r) => { console.log("route=" + r); process.exit(0); }; s.on("connect", () => say("open")); s.on("error", () => say("none")); s.on("timeout", () => say("none"));'
 PROBE
 }
@@ -1288,6 +1563,18 @@ $out"
         printf '  network of its own  PRESENT (interfaces: %s) — a session here would not be confined to the proxy\n' "${field:-unknown}"; rc=1
     fi
 
+    field=$(probe_field "$out" sysfs)
+    if [ "$field" = read-only ]; then
+        printf "  the host's /sys     read-only\n"
+    else
+        printf "  the host's /sys     WRITABLE (%s) — a session here could end your other processes\n" "${field:-unknown}"; rc=1
+    fi
+    if have script && have setsid; then
+        printf '  terminal            one of its own\n'
+    else
+        printf '  terminal            script or setsid is NOT INSTALLED (util-linux) — a session cannot start on a terminal\n'; rc=1
+    fi
+
     # The proxy, and a name resolved through it.
     host=${AGENT_API_HOST:-github.com}
     if ! apptainer_proxy_try; then
@@ -1299,7 +1586,7 @@ $out"
         apptainer_network_env
         APT_BINDS=()
         apptainer_bind "$APT_RT/sock" /egress ro
-        out=$(apptainer_aux node -e "$(apptainer_selftest_script)" "$host" 2>&1)
+        out=$(let_go; apptainer_aux node -e "$(apptainer_selftest_script)" "$host" 2>&1)
         session_env_reset
         field=$(probe_field "$out" proxy)
         case "$field" in

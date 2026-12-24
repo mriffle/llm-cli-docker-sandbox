@@ -584,6 +584,12 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
     done
     assert_file_contains "$f" 'exec 9<>"$S/life.fifo"'
     assert_file_contains "$f" '--bind "$S/sock:/egress:ro"'
+    # Its terminal and its /sys, which Apptainer would leave as the host's.
+    assert_file_contains "$f" 'script -qec'
+    grep -q 'exec script -qec' "$launcher"
+    assert_file_contains "$f" 'source=/sys,destination=/sys,ro'
+    # git asked for a credential from outside the project, in every copy.
+    assert_file_contains "$f" 'git -C / credential fill'
 }
 
 @test "MANUAL.md builds the image with the installer's command, from definition files that exist" {

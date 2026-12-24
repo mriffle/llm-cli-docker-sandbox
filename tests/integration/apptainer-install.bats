@@ -361,13 +361,22 @@ It keeps its own logins and memory, separate from Docker'"'"'s.' ] || fail_with 
     assert_status 64
     assert_output_contains 'unknown runtime: podman'
     assert_output_contains '--runtime takes docker, apptainer or all.'
-    run_install claude --runtime=
-    assert_success
-    rm -rf "$HOME/claude-sandbox" "$HOME/.local"
-    run_install claude --runtime
+    # An empty one is an unset variable in somebody's script, not a wish for
+    # Docker; and with --uninstall it is a runtime named all the same.
+    local flag
+    for flag in --runtime= --runtime; do
+        run_install claude "$flag"
+        assert_failure
+        assert_output_contains '--runtime needs docker, apptainer or all'
+        assert_file_missing "$(MANIFEST)"
+    done
+    run_install claude --runtime ''
     assert_failure
-    assert_output_contains '--runtime needs docker, apptainer or all'
-    assert_file_missing "$(MANIFEST)"
+    run_install claude
+    assert_success
+    run_install claude --uninstall --runtime=
+    assert_failure
+    [ -f "$(MANIFEST)" ] || fail_with "an --uninstall with an empty runtime went ahead"
 }
 
 @test "--help documents --runtime, and there is no way to import an image" {
