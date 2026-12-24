@@ -647,3 +647,14 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
     assert_file_contains "$f" 'export -n'
     grep -q 'export -n "\${v?}"' "$REPO_ROOT/src/assets/launcher-apptainer.sh"
 }
+
+@test "PowerShell: a program whose stderr is redirected is run in Invoke-Native" {
+    # Windows PowerShell 5.1 makes an error of each line on it, and under the
+    # scripts' 'Stop' the first one ends them. No test on Linux can show that.
+    # A call may go on over several lines, so they are joined first.
+    local bad
+    bad=$(cat "$REPO_ROOT"/src/ps/*.ps1 "$REPO_ROOT"/src/ps/assets/*.ps1 | grep -v '^[[:space:]]*#' \
+        | awk '{ if (sub(/`$/, "")) { printf "%s", $0 } else print }' \
+        | grep -E '2>(&1|\$null)' | grep -v 'Invoke-Native {.*2>') || true
+    [ -z "$bad" ] || fail_with "outside Invoke-Native: $bad"
+}

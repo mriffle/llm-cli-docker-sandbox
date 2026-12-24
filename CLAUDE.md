@@ -625,6 +625,13 @@ Windows without docker is asked there, under both PowerShells a user may have
   launcher did not parse on a machine with no pwsh, which is every Windows as
   it comes. `Get-LauncherText` puts the mark in. Nothing had ever run it under
   5.1; `tests/windows/launcher.ps1` does, on CI's Windows runner.
+- **5.1 does two more things of its own.** Each line a program writes to a
+  redirected stderr (`2>&1`, `2>$null` too) is an error, and under
+  `$ErrorActionPreference = 'Stop'` the first ends the script: a docker that
+  says "no such volume" did. Every program whose stderr is redirected is run in
+  `Invoke-Native { ... }`, and `tests/unit/docs.bats` fails on one that is not.
+  And in a console set to UTF-8, what is piped to a program begins with a byte
+  order mark, which git does not take for a protocol.
 - **The filters refuse two requests of `ioctl`, and must go on refusing
   them.** While a session was on the user's terminal, `ioctl(TIOCSTI)` let it
   type a command there and exit, and the user's shell ran it, outside every

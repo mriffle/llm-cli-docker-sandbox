@@ -102,6 +102,17 @@ function Get-StateDir {
 
 function Get-ManifestPath { Join-Path (Get-StateDir) "$script:Agent.manifest" }
 
+# Run a program whose errors are caught or thrown away here. Windows PowerShell
+# 5.1 makes an error of its own out of each line a program writes to a redirected
+# stderr, and under 'Stop' the first one ends the script: a docker that says "no
+# such image" would, and a gh that is not logged in. The preference is this
+# function's alone, and the block runs under it.
+function Invoke-Native {
+    param([scriptblock]$Command)
+    $ErrorActionPreference = 'Continue'
+    & $Command
+}
+
 # ---- hashing and atomic writes -------------------------------------------
 
 function Get-StringSha256 {
@@ -180,7 +191,7 @@ function Assert-Wsl2 {
         exit $script:ExitNoWsl
     }
 
-    $listing = (& wsl.exe -l -v 2>&1 | Out-String) -replace "`0", ''
+    $listing = (Invoke-Native { & wsl.exe -l -v 2>&1 } | Out-String) -replace "`0", ''
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($listing)) {
         Warn "could not query WSL distributions; continuing"
         return
@@ -214,7 +225,7 @@ function Assert-Docker {
         exit $script:ExitMissingDocker
     }
 
-    $info = (& docker info 2>&1 | Out-String)
+    $info = (Invoke-Native { & docker info 2>&1 } | Out-String)
     if ($LASTEXITCODE -ne 0) {
         Oops "Docker is installed but not responding."
         Say ''
@@ -227,7 +238,7 @@ function Assert-Docker {
         exit $script:ExitDockerUnreachable
     }
 
-    $osType = (& docker info -f '{{.OSType}}' 2>&1 | Out-String).Trim()
+    $osType = (Invoke-Native { & docker info -f '{{.OSType}}' 2>&1 } | Out-String).Trim()
     if ($osType -and $osType -ne 'linux') {
         Oops "Docker is in Windows-container mode; these images are Linux images."
         Remedy @(
@@ -241,12 +252,12 @@ function Assert-Docker {
 
 # ---- docker helpers -------------------------------------------------------
 
-function Test-DockerImage { param([string]$Image) & docker image inspect $Image 2>&1 | Out-Null; return $LASTEXITCODE -eq 0 }
-function Test-DockerVolume { param([string]$Volume) & docker volume inspect $Volume 2>&1 | Out-Null; return $LASTEXITCODE -eq 0 }
+function Test-DockerImage { param([string]$Image) Invoke-Native { & docker image inspect $Image 2>&1 } | Out-Null; return $LASTEXITCODE -eq 0 }
+function Test-DockerVolume { param([string]$Volume) Invoke-Native { & docker volume inspect $Volume 2>&1 } | Out-Null; return $LASTEXITCODE -eq 0 }
 
 function Get-ImageLabel {
     param([string]$Image, [string]$Label)
-    $v = (& docker image inspect -f "{{index .Config.Labels `"$Label`"}}" $Image 2>&1 | Out-String).Trim()
+    $v = (Invoke-Native { & docker image inspect -f "{{index .Config.Labels `"$Label`"}}" $Image 2>&1 } | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) { return '' }
     return $v
 }
@@ -261,7 +272,7 @@ function Get-ProfileVolumes {
     $prefix = "$script:Agent-profile-"
     $suffix = "-$(Get-SandboxUser)"
     $found = @()
-    $out = (& docker volume ls -q 2>&1 | Out-String)
+    $out = (Invoke-Native { & docker volume ls -q 2>&1 } | Out-String)
     if ($LASTEXITCODE -ne 0) { return ,$found }
     foreach ($v in ($out -split "`n")) {
         $v = "$v".Trim()
@@ -286,7 +297,7 @@ function New-DockerVolume {
 # builds do not pass UID args, so this is whatever the Dockerfile defaulted to.
 function Get-ImageAgentUid {
     param([string]$Image)
-    $uid = (& docker run --rm --entrypoint id $Image -u 2>&1 | Out-String).Trim()
+    $uid = (Invoke-Native { & docker run --rm --entrypoint id $Image -u 2>&1 } | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $uid -notmatch '^\d+$') { return '1001' }
     return $uid
 }
@@ -712,7 +723,7 @@ function Invoke-Check {
     else { Write-Host "  PATH                $script:BinDirPath is not on your user PATH"; $rc = 1 }
 
     if (-not (Test-HaveCommand 'docker')) { Write-Host "  docker              not installed"; return 1 }
-    & docker info 2>&1 | Out-Null
+    Invoke-Native { & docker info 2>&1 } | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Host "  docker              installed but unreachable"; return 1 }
     Write-Host "  docker              ok"
 
@@ -761,7 +772,7 @@ function Invoke-Uninstall {
     Remove-AgentExtra
 
     if ((Test-HaveCommand 'docker') -and (Test-DockerImage $script:Image)) {
-        & docker image rm $script:Image 2>&1 | Out-Null
+        Invoke-Native { & docker image rm $script:Image 2>&1 } | Out-Null
         if ($LASTEXITCODE -eq 0) { Ok "removed image $script:Image" }
         else { Warn "could not remove image $script:Image (a container may still be using it)" }
     }
@@ -777,7 +788,7 @@ function Invoke-Uninstall {
         if (Confirm-Action 'Delete them?') {
             foreach ($vol in $purgeVols) {
                 if (-not (Test-DockerVolume $vol)) { continue }
-                & docker volume rm $vol 2>&1 | Out-Null
+                Invoke-Native { & docker volume rm $vol 2>&1 } | Out-Null
                 if ($LASTEXITCODE -eq 0) { Ok "removed volume $vol" } else { Warn "could not remove volume $vol" }
             }
         } else { Say 'Volumes kept.' }
@@ -931,6 +942,17 @@ function Get-User {
     return 'user'
 }
 
+# Run a program whose errors are caught or thrown away here. Windows PowerShell
+# 5.1 makes an error of its own out of each line a program writes to a redirected
+# stderr, and under 'Stop' the first one ends the script: a docker that says "no
+# such image" would, and a gh that is not logged in. The preference is this
+# function's alone, and the block runs under it.
+function Invoke-Native {
+    param([scriptblock]$Command)
+    $ErrorActionPreference = 'Continue'
+    & $Command
+}
+
 # --- login profiles --------------------------------------------------------
 # A profile is a second login for the same user: its own config volume and
 # nothing else. Both agents keep a login, and everything recorded under it, in
@@ -962,7 +984,7 @@ function Get-ProfileNames {
     $prefix = "$Agent-profile-"
     $suffix = "-$(Get-User)"
     $names = @()
-    $out = (& docker volume ls -q 2>&1 | Out-String)
+    $out = (Invoke-Native { & docker volume ls -q 2>&1 } | Out-String)
     if ($LASTEXITCODE -ne 0) { return ,$names }
     foreach ($v in ($out -split "`n")) {
         $v = "$v".Trim()
@@ -986,14 +1008,14 @@ function Get-ProfileNames {
 function Assert-ProfileVolume {
     if (-not $script:SandboxProfile) { return }
     Initialize-AgentProfile
-    & docker volume inspect $script:ConfigVol 2>&1 | Out-Null
+    Invoke-Native { & docker volume inspect $script:ConfigVol 2>&1 } | Out-Null
     if ($LASTEXITCODE -eq 0) {
         Write-Note "profile $($script:SandboxProfile)"
         return
     }
     Write-Note "profile $($script:SandboxProfile) is new: it starts with no login and no settings of its own"
     Write-Note "  (not the name you meant? remove it with: $LauncherName --sandbox-delete-profile $($script:SandboxProfile))"
-    & docker volume create $script:ConfigVol 2>&1 | Out-Null
+    Invoke-Native { & docker volume create $script:ConfigVol 2>&1 } | Out-Null
     if ($LASTEXITCODE -ne 0) { Stop-Launcher "could not create the docker volume $($script:ConfigVol)" }
 }
 
@@ -1005,7 +1027,7 @@ function Initialize-AgentProfile { }
 # daemon have agreed to speak, so it is too low when either of them is too old.
 $script:DockerSubpathApi = '1.45'
 function Get-DockerApiVersion {
-    $v = (& docker version -f '{{.Client.APIVersion}}' 2>&1 | Out-String).Trim()
+    $v = (Invoke-Native { & docker version -f '{{.Client.APIVersion}}' 2>&1 } | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) { return '' }
     return $v
 }
@@ -1136,9 +1158,9 @@ function Assert-Image {
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
         Stop-Launcher "docker is not installed or not on PATH — see $RepoUrl"
     }
-    & docker image inspect $Image 2>&1 | Out-Null
+    Invoke-Native { & docker image inspect $Image 2>&1 } | Out-Null
     if ($LASTEXITCODE -eq 0) { return }
-    & docker info 2>&1 | Out-Null
+    Invoke-Native { & docker info 2>&1 } | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Stop-Launcher "cannot reach the docker daemon — is Docker Desktop running?"
     }
@@ -1188,7 +1210,7 @@ function Get-GitCredHelper {
 function Get-GitConfigValue {
     param([string]$Key)
     # `git config --get` exits 1 for an unset key; that is normal, not an error.
-    $v = (& git config --get $Key 2>$null | Out-String).Trim()
+    $v = (Invoke-Native { & git config --get $Key 2>$null } | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) { return '' }
     return $v
 }
@@ -1212,7 +1234,7 @@ function Get-GitOriginHosts {
     $script:GitHostsBelow = $false
     $found = @()
 
-    $url = (& git config --get remote.origin.url 2>$null | Out-String).Trim()
+    $url = (Invoke-Native { & git config --get remote.origin.url 2>$null } | Out-String).Trim()
     if ($LASTEXITCODE -eq 0 -and $url) {
         $h = Get-GitUrlHost $url
         if ($h) { $found += $h }
@@ -1224,7 +1246,7 @@ function Get-GitOriginHosts {
         # A .git entry first, so git is never asked about a plain directory —
         # there it would answer for whatever repository encloses this one.
         if (-not (Test-Path -LiteralPath (Join-Path $d.FullName '.git'))) { continue }
-        $url = (& git -C $d.FullName config --get remote.origin.url 2>$null | Out-String).Trim()
+        $url = (Invoke-Native { & git -C $d.FullName config --get remote.origin.url 2>$null } | Out-String).Trim()
         if ($LASTEXITCODE -ne 0 -or -not $url) { continue }
         $h = Get-GitUrlHost $url
         if ($h -and ($found -cnotcontains $h)) { $found += $h }
@@ -1236,7 +1258,7 @@ function Get-GitOriginHosts {
 # each as "key`nvalue". Nothing from a git that cannot say whose a setting is.
 function Get-GitCredentialSettings {
     param([string]$Dir)
-    $text = (& git -C $Dir config --show-scope -z --get-regexp '^credential\.' 2>$null) -join "`n"
+    $text = (Invoke-Native { & git -C $Dir config --show-scope -z --get-regexp '^credential\.' 2>$null }) -join "`n"
     $fields = @($text -split "`0")
     for ($i = 0; $i + 1 -lt $fields.Count; $i += 2) {
         if ($fields[$i] -cin @('system', 'global', 'command')) { $fields[$i + 1] }
@@ -1261,7 +1283,7 @@ function Get-GitCredential {
     if ($GitHost -eq 'github.com' -and $envToken) { return @('x-access-token', $envToken) }
 
     if (Get-Command gh -ErrorAction SilentlyContinue) {
-        $t = (& gh auth token --hostname $GitHost 2>$null | Out-String).Trim()
+        $t = (Invoke-Native { & gh auth token --hostname $GitHost 2>$null } | Out-String).Trim()
         if ($LASTEXITCODE -eq 0 -and $t) { return @('x-access-token', $t) }
     }
 
@@ -1280,6 +1302,7 @@ function Get-GitCredential {
     # its own `-c key=value`, each in single quotes. Not in a GIT_CONFIG_VALUE_n
     # each: an empty value is how a setting clears the helpers before it, and up
     # to .NET 8 a variable cannot be given one.
+    $encoding = $null
     $saved = @{}
     $set = {
         param($Name, $Value)
@@ -1290,7 +1313,7 @@ function Get-GitCredential {
         $root = [IO.Path]::GetPathRoot((Get-Location -PSProvider FileSystem).ProviderPath)
         # Whose account the project belongs to: the one setting taken from the
         # repository as well, because it only names somebody.
-        $user = (& git config --get-urlmatch credential.username "https://$GitHost" 2>$null | Out-String).Trim()
+        $user = (Invoke-Native { & git config --get-urlmatch credential.username "https://$GitHost" 2>$null } | Out-String).Trim()
         $ask = "protocol=https`nhost=$GitHost`n"
         if ($user -and $user -notmatch '[\r\n]') { $ask += "username=$user`n" }
         # The empty value first, so that no helper is asked twice.
@@ -1309,9 +1332,17 @@ function Get-GitCredential {
         }
         foreach ($name in @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')) { & $set $name $null }
         & $set 'GIT_TERMINAL_PROMPT' '0'
-        $out = ("$ask`n" | & git -C $root credential fill 2>$null | Out-String)
+        # In a console set to UTF-8, Windows PowerShell 5.1 begins what it pipes
+        # to a program with a byte order mark, and git finds no protocol in
+        # that. The console's own setting is put back below.
+        if ([Console]::InputEncoding.GetPreamble().Length -gt 0) {
+            $encoding = [Console]::InputEncoding
+            [Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false
+        }
+        $out = (Invoke-Native { "$ask`n" | & git -C $root credential fill 2>$null } | Out-String)
     } catch { $out = '' } finally {
         foreach ($name in @($saved.Keys)) { Set-ProcessVariable $name $saved[$name] }
+        if ($encoding) { [Console]::InputEncoding = $encoding }
     }
 
     $u = ''; $p = ''
@@ -1519,12 +1550,10 @@ function Invoke-GpuProbe {
     # Each stderr line arrives as an ErrorRecord. Its Exception.Message is the
     # line's text; "$_" is not, because an *empty* line stringifies as
     # "System.Management.Automation.RemoteException", and docker puts one right
-    # before its footer, where it would pass for the reason. Under Windows
-    # PowerShell 5.1 with ErrorActionPreference Stop, redirected native stderr
-    # throws instead, so the catch keeps the reason either way.
+    # before its footer, where it would pass for the reason.
     try {
-        $lines = @(& docker run --rm --gpus all --cap-drop=ALL --security-opt=no-new-privileges `
-                       $Image nvidia-smi -L 2>&1 | ForEach-Object {
+        $lines = @(Invoke-Native { & docker run --rm --gpus all --cap-drop=ALL --security-opt=no-new-privileges `
+                       $Image nvidia-smi -L 2>&1 } | ForEach-Object {
                            if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
                        })
     } catch { $lines = @($_.Exception.Message) }
@@ -1964,7 +1993,7 @@ function Write-SeccompProfile {
 }
 
 function Test-ImageHasApptainer {
-    $v = (& docker image inspect -f '{{index .Config.Labels "sandbox.apptainer"}}' $Image 2>$null | Out-String).Trim()
+    $v = (Invoke-Native { & docker image inspect -f '{{index .Config.Labels "sandbox.apptainer"}}' $Image 2>$null } | Out-String).Trim()
     return ($LASTEXITCODE -eq 0 -and [bool]$v)
 }
 
@@ -1976,8 +2005,8 @@ function Invoke-NestProbe {
     param([string[]]$Options)
     $ok = $false
     try {
-        $lines = @(& docker run --rm @Options --cap-drop=ALL --security-opt=no-new-privileges `
-                       $Image unshare -Urpfm --mount-proc true 2>&1 | ForEach-Object {
+        $lines = @(Invoke-Native { & docker run --rm @Options --cap-drop=ALL --security-opt=no-new-privileges `
+                       $Image unshare -Urpfm --mount-proc true 2>&1 } | ForEach-Object {
                            if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
                        })
         $ok = ($LASTEXITCODE -eq 0)
@@ -2001,7 +2030,7 @@ function Resolve-NestArgs {
     }
     $base = @("--security-opt=seccomp=$file", '--security-opt=systempaths=unconfined', '--device=/dev/fuse')
 
-    $secopts = (& docker info --format '{{.SecurityOptions}}' 2>$null | Out-String)
+    $secopts = (Invoke-Native { & docker info --format '{{.SecurityOptions}}' 2>$null } | Out-String)
     if ($secopts -notmatch 'name=apparmor') {
         $p = Invoke-NestProbe $base
         if ($p.Ok) { $r.Ok = $true; $r.Args = $base; return $r }
@@ -2122,7 +2151,7 @@ function Get-ProfileLoginStatus { param([string]$Volume) return @() }
 function Show-OneProfile {
     param([string]$Name, [string]$Volume)
     Write-Host ("  {0,-14} {1}" -f $Name, $Volume)
-    & docker volume inspect $Volume 2>&1 | Out-Null
+    Invoke-Native { & docker volume inspect $Volume 2>&1 } | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "                 no volume yet: never used"
         return
@@ -2160,7 +2189,7 @@ function Remove-Profile {
     }
     if (-not (Test-ProfileName $Name)) { Stop-Launcher "`"$Name`" is not a profile name" }
     $vol = "$Agent-profile-$Name-$(Get-User)"
-    & docker volume inspect $vol 2>&1 | Out-Null
+    Invoke-Native { & docker volume inspect $vol 2>&1 } | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Note "there is no profile called $Name"
         Stop-Launcher "  $LauncherName --sandbox-list-profiles shows the ones there are"
@@ -2173,7 +2202,7 @@ function Remove-Profile {
         $reply = Read-Host 'sandbox: delete it? [y/N]'
         if ($reply -notmatch '^(y|yes)$') { Write-Note 'kept'; exit 1 }
     }
-    $out = (& docker volume rm $vol 2>&1 |
+    $out = (Invoke-Native { & docker volume rm $vol 2>&1 } |
         ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } } |
         Out-String).Trim()
     if ($LASTEXITCODE -eq 0) { Write-Note "deleted profile $Name"; exit 0 }
@@ -2214,13 +2243,13 @@ function Show-Doctor {
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
         Write-Host "  docker              NOT INSTALLED"; return
     }
-    & docker info 2>&1 | Out-Null
+    Invoke-Native { & docker info 2>&1 } | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Host "  docker              UNREACHABLE"; return }
     Write-Host "  docker              ok"
 
-    & docker image inspect $Image 2>&1 | Out-Null
+    Invoke-Native { & docker image inspect $Image 2>&1 } | Out-Null
     if ($LASTEXITCODE -eq 0) {
-        $built = (& docker image inspect -f '{{index .Config.Labels "sandbox.installer_version"}}' $Image 2>&1 | Out-String).Trim()
+        $built = (Invoke-Native { & docker image inspect -f '{{index .Config.Labels "sandbox.installer_version"}}' $Image 2>&1 } | Out-String).Trim()
         Write-Host "  image               $Image"
         Write-Host "  image built by      installer v$built"
     } else {
@@ -2228,7 +2257,7 @@ function Show-Doctor {
     }
 
     # Whether a session would get a GPU, probed whatever the host gate says.
-    & docker image inspect $Image 2>&1 | Out-Null
+    Invoke-Native { & docker image inspect $Image 2>&1 } | Out-Null
     if ($LASTEXITCODE -eq 0) {
         $probe = Invoke-GpuProbe
         if ($probe.Names) {
@@ -2248,7 +2277,7 @@ function Show-Doctor {
 
     # Whether --sandbox-apptainer would work, and whether there is an Apptainer
     # for it to run. Probed whether or not the flag was given.
-    & docker image inspect $Image 2>&1 | Out-Null
+    Invoke-Native { & docker image inspect $Image 2>&1 } | Out-Null
     if ($LASTEXITCODE -eq 0) {
         if (Test-ImageHasApptainer) { Write-Host "  apptainer in image  yes" }
         else { Write-Host "  apptainer in image  no — re-run the installer with -WithApptainer to add it" }
@@ -2271,7 +2300,7 @@ function Show-Doctor {
     }
 
     foreach ($v in $Volumes) {
-        & docker volume inspect $v 2>&1 | Out-Null
+        Invoke-Native { & docker volume inspect $v 2>&1 } | Out-Null
         if ($LASTEXITCODE -eq 0) { Write-Host "  volume $v ok" }
         elseif ($script:SandboxProfile -and $v -eq $ConfigVol) {
             Write-Host "  volume $v not created yet — the first launch under this profile does it"
@@ -2308,9 +2337,9 @@ function Show-Doctor {
     # directory named for the old fixed mount. Nothing can attribute any of it
     # back to a project, so it is reported, never migrated.
     if ($Agent -eq 'claude') {
-        & docker image inspect $Image 2>&1 | Out-Null
+        Invoke-Native { & docker image inspect $Image 2>&1 } | Out-Null
         if ($LASTEXITCODE -eq 0) {
-            & docker run --rm --user 0:0 -v "${ConfigVol}:/v" $Image sh -c 'test -d /v/projects/-workspace' 2>&1 | Out-Null
+            Invoke-Native { & docker run --rm --user 0:0 -v "${ConfigVol}:/v" $Image sh -c 'test -d /v/projects/-workspace' 2>&1 } | Out-Null
             if ($LASTEXITCODE -eq 0) {
                 Write-Host "  legacy state        projects/-workspace holds sessions and memory recorded"
                 Write-Host "                      before the mount mirrored the host path, pooled across"
@@ -2678,8 +2707,8 @@ function Set-AgentVolumes {
 
 function Get-ProfileLoginStatus {
     param([string]$Volume)
-    return @(& docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
-        -v "${Volume}:/home/agent/.codex" $Image codex login status 2>&1 |
+    return @(Invoke-Native { & docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
+        -v "${Volume}:/home/agent/.codex" $Image codex login status 2>&1 } |
         ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } })
 }
 
@@ -2709,7 +2738,7 @@ function Invoke-PreRun {
     }
     if (-not $latest) { return }
 
-    $current = (& docker image inspect -f '{{index .Config.Labels "codex_version"}}' $Image 2>&1 | Out-String).Trim()
+    $current = (Invoke-Native { & docker image inspect -f '{{index .Config.Labels "codex_version"}}' $Image 2>&1 } | Out-String).Trim()
     if ($current -eq $latest) { return }
 
     $src = Get-CodexSrcDir
@@ -2808,12 +2837,12 @@ function Invoke-AgentPostBuild {
     $cfg = Join-Path $script:SrcDirPath 'config.toml'
 
     Step "Seeding config.toml into $vol"
-    & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image test -f /cfg/config.toml 2>&1 | Out-Null
+    Invoke-Native { & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image test -f /cfg/config.toml 2>&1 } | Out-Null
     $present = ($LASTEXITCODE -eq 0)
 
     if ($script:Force -or -not $present) {
-        & docker run --rm --user 0:0 -v "${vol}:/cfg" -v "${cfg}:/src/config.toml:ro" `
-            $script:Image cp /src/config.toml /cfg/config.toml 2>&1 | Out-Null
+        Invoke-Native { & docker run --rm --user 0:0 -v "${vol}:/cfg" -v "${cfg}:/src/config.toml:ro" `
+            $script:Image cp /src/config.toml /cfg/config.toml 2>&1 } | Out-Null
         if ($LASTEXITCODE -ne 0) {
             Warn "could not seed config.toml into $vol — Codex may prompt for approvals"
             return
@@ -2823,7 +2852,7 @@ function Invoke-AgentPostBuild {
         Info 'config.toml already present in the volume — left alone'
     }
 
-    & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image chown -R "${uid}:${uid}" /cfg 2>&1 | Out-Null
+    Invoke-Native { & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image chown -R "${uid}:${uid}" /cfg 2>&1 } | Out-Null
     if ($LASTEXITCODE -eq 0) { Ok "volume contents owned by $uid (the image's agent user)" }
     else { Warn "could not set ownership on $vol; see the troubleshooting notes in MANUAL.md" }
 }

@@ -62,6 +62,17 @@ function Get-StateDir {
 
 function Get-ManifestPath { Join-Path (Get-StateDir) "$script:Agent.manifest" }
 
+# Run a program whose errors are caught or thrown away here. Windows PowerShell
+# 5.1 makes an error of its own out of each line a program writes to a redirected
+# stderr, and under 'Stop' the first one ends the script: a docker that says "no
+# such image" would, and a gh that is not logged in. The preference is this
+# function's alone, and the block runs under it.
+function Invoke-Native {
+    param([scriptblock]$Command)
+    $ErrorActionPreference = 'Continue'
+    & $Command
+}
+
 # ---- hashing and atomic writes -------------------------------------------
 
 function Get-StringSha256 {
@@ -140,7 +151,7 @@ function Assert-Wsl2 {
         exit $script:ExitNoWsl
     }
 
-    $listing = (& wsl.exe -l -v 2>&1 | Out-String) -replace "`0", ''
+    $listing = (Invoke-Native { & wsl.exe -l -v 2>&1 } | Out-String) -replace "`0", ''
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($listing)) {
         Warn "could not query WSL distributions; continuing"
         return
@@ -174,7 +185,7 @@ function Assert-Docker {
         exit $script:ExitMissingDocker
     }
 
-    $info = (& docker info 2>&1 | Out-String)
+    $info = (Invoke-Native { & docker info 2>&1 } | Out-String)
     if ($LASTEXITCODE -ne 0) {
         Oops "Docker is installed but not responding."
         Say ''
@@ -187,7 +198,7 @@ function Assert-Docker {
         exit $script:ExitDockerUnreachable
     }
 
-    $osType = (& docker info -f '{{.OSType}}' 2>&1 | Out-String).Trim()
+    $osType = (Invoke-Native { & docker info -f '{{.OSType}}' 2>&1 } | Out-String).Trim()
     if ($osType -and $osType -ne 'linux') {
         Oops "Docker is in Windows-container mode; these images are Linux images."
         Remedy @(
@@ -201,12 +212,12 @@ function Assert-Docker {
 
 # ---- docker helpers -------------------------------------------------------
 
-function Test-DockerImage { param([string]$Image) & docker image inspect $Image 2>&1 | Out-Null; return $LASTEXITCODE -eq 0 }
-function Test-DockerVolume { param([string]$Volume) & docker volume inspect $Volume 2>&1 | Out-Null; return $LASTEXITCODE -eq 0 }
+function Test-DockerImage { param([string]$Image) Invoke-Native { & docker image inspect $Image 2>&1 } | Out-Null; return $LASTEXITCODE -eq 0 }
+function Test-DockerVolume { param([string]$Volume) Invoke-Native { & docker volume inspect $Volume 2>&1 } | Out-Null; return $LASTEXITCODE -eq 0 }
 
 function Get-ImageLabel {
     param([string]$Image, [string]$Label)
-    $v = (& docker image inspect -f "{{index .Config.Labels `"$Label`"}}" $Image 2>&1 | Out-String).Trim()
+    $v = (Invoke-Native { & docker image inspect -f "{{index .Config.Labels `"$Label`"}}" $Image 2>&1 } | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) { return '' }
     return $v
 }
@@ -221,7 +232,7 @@ function Get-ProfileVolumes {
     $prefix = "$script:Agent-profile-"
     $suffix = "-$(Get-SandboxUser)"
     $found = @()
-    $out = (& docker volume ls -q 2>&1 | Out-String)
+    $out = (Invoke-Native { & docker volume ls -q 2>&1 } | Out-String)
     if ($LASTEXITCODE -ne 0) { return ,$found }
     foreach ($v in ($out -split "`n")) {
         $v = "$v".Trim()
@@ -246,7 +257,7 @@ function New-DockerVolume {
 # builds do not pass UID args, so this is whatever the Dockerfile defaulted to.
 function Get-ImageAgentUid {
     param([string]$Image)
-    $uid = (& docker run --rm --entrypoint id $Image -u 2>&1 | Out-String).Trim()
+    $uid = (Invoke-Native { & docker run --rm --entrypoint id $Image -u 2>&1 } | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $uid -notmatch '^\d+$') { return '1001' }
     return $uid
 }
@@ -672,7 +683,7 @@ function Invoke-Check {
     else { Write-Host "  PATH                $script:BinDirPath is not on your user PATH"; $rc = 1 }
 
     if (-not (Test-HaveCommand 'docker')) { Write-Host "  docker              not installed"; return 1 }
-    & docker info 2>&1 | Out-Null
+    Invoke-Native { & docker info 2>&1 } | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Host "  docker              installed but unreachable"; return 1 }
     Write-Host "  docker              ok"
 
@@ -721,7 +732,7 @@ function Invoke-Uninstall {
     Remove-AgentExtra
 
     if ((Test-HaveCommand 'docker') -and (Test-DockerImage $script:Image)) {
-        & docker image rm $script:Image 2>&1 | Out-Null
+        Invoke-Native { & docker image rm $script:Image 2>&1 } | Out-Null
         if ($LASTEXITCODE -eq 0) { Ok "removed image $script:Image" }
         else { Warn "could not remove image $script:Image (a container may still be using it)" }
     }
@@ -737,7 +748,7 @@ function Invoke-Uninstall {
         if (Confirm-Action 'Delete them?') {
             foreach ($vol in $purgeVols) {
                 if (-not (Test-DockerVolume $vol)) { continue }
-                & docker volume rm $vol 2>&1 | Out-Null
+                Invoke-Native { & docker volume rm $vol 2>&1 } | Out-Null
                 if ($LASTEXITCODE -eq 0) { Ok "removed volume $vol" } else { Warn "could not remove volume $vol" }
             }
         } else { Say 'Volumes kept.' }

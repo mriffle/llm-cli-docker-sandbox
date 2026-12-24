@@ -48,14 +48,14 @@ function Initialize-AgentProfile {
         Write-Note "  (API $($script:DockerSubpathApi)) or later, and this docker speaks API $api."
         Stop-Launcher "  upgrade docker to use a profile; the default login works as it is"
     }
-    & docker volume inspect $script:StoreVol 2>&1 | Out-Null
+    Invoke-Native { & docker volume inspect $script:StoreVol 2>&1 } | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        & docker volume create $script:StoreVol 2>&1 | Out-Null
+        Invoke-Native { & docker volume create $script:StoreVol 2>&1 } | Out-Null
         if ($LASTEXITCODE -ne 0) { Stop-Launcher "could not create the docker volume $($script:StoreVol)" }
     }
-    $out = (& docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
+    $out = (Invoke-Native { & docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
         -v "$($script:StoreVol):/home/agent/.claude" $Image `
-        sh -c "cd /home/agent/.claude && mkdir -p $($script:SharedDirs -join ' ')" 2>&1 |
+        sh -c "cd /home/agent/.claude && mkdir -p $($script:SharedDirs -join ' ')" 2>&1 } |
         ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } } |
         Out-String).Trim()
     if ($LASTEXITCODE -ne 0) {
@@ -71,9 +71,9 @@ function Initialize-AgentProfile {
 # it and install one before answering.
 function Get-ProfileLoginStatus {
     param([string]$Volume)
-    return @(& docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
+    return @(Invoke-Native { & docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
         -v "${Volume}:/home/agent/.claude" -v "$($script:LocalVol):/home/agent/.local" `
-        $Image claude auth status --text 2>&1 |
+        $Image claude auth status --text 2>&1 } |
         ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } })
 }
 

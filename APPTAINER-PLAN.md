@@ -3130,6 +3130,9 @@ is what a Windows without pwsh has, the installed launcher did not parse, in
 v1.8.1 either. It had no byte order mark, and 5.1 took its dashes for quotes.
 Established by running 5.1. It has the mark now (`Get-LauncherText`), so on
 Windows an upgrade writes a launcher whose first three bytes are new.
+Two more things of 5.1's came out once it started, the second in CI: a line on
+the stderr of docker, git or `gh` ended the launcher (`Invoke-Native`), and in a
+console set to UTF-8 git was sent a byte order mark. Both reproduced under 5.1.
 
 The PowerShell suite no longer runs on macOS. It runs twice on Linux, under 7.4
 and under a current pwsh, and `tests/windows/launcher.ps1` runs on real Windows

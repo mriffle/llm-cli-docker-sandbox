@@ -86,12 +86,12 @@ function Invoke-AgentPostBuild {
     $cfg = Join-Path $script:SrcDirPath 'config.toml'
 
     Step "Seeding config.toml into $vol"
-    & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image test -f /cfg/config.toml 2>&1 | Out-Null
+    Invoke-Native { & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image test -f /cfg/config.toml 2>&1 } | Out-Null
     $present = ($LASTEXITCODE -eq 0)
 
     if ($script:Force -or -not $present) {
-        & docker run --rm --user 0:0 -v "${vol}:/cfg" -v "${cfg}:/src/config.toml:ro" `
-            $script:Image cp /src/config.toml /cfg/config.toml 2>&1 | Out-Null
+        Invoke-Native { & docker run --rm --user 0:0 -v "${vol}:/cfg" -v "${cfg}:/src/config.toml:ro" `
+            $script:Image cp /src/config.toml /cfg/config.toml 2>&1 } | Out-Null
         if ($LASTEXITCODE -ne 0) {
             Warn "could not seed config.toml into $vol — Codex may prompt for approvals"
             return
@@ -101,7 +101,7 @@ function Invoke-AgentPostBuild {
         Info 'config.toml already present in the volume — left alone'
     }
 
-    & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image chown -R "${uid}:${uid}" /cfg 2>&1 | Out-Null
+    Invoke-Native { & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image chown -R "${uid}:${uid}" /cfg 2>&1 } | Out-Null
     if ($LASTEXITCODE -eq 0) { Ok "volume contents owned by $uid (the image's agent user)" }
     else { Warn "could not set ownership on $vol; see the troubleshooting notes in MANUAL.md" }
 }
