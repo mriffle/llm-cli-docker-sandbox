@@ -43,7 +43,7 @@ function Show-NextSteps {
     Say ''
     Say 'Next steps'
     Write-PathStep
-    Say "  1. Log in once — the token persists in claude-config-$(Get-SandboxUser):"
+    Say "  1. Log in once — the token persists in claude-config-$(Get-VolumeUser):"
     Say '       cd C:\code\some-project'
     Say '       claude-sandbox'
     Say ''
@@ -58,8 +58,8 @@ function Show-NextSteps {
 }
 
 function Invoke-Main {
-    if ($Help)    { Show-Usage; exit 0 }
-    if ($Version) { Write-Host $script:InstallerVersion; exit 0 }
+    if ($Help)    { Show-Usage; Stop-Installer 0 }
+    if ($Version) { Write-Host $script:InstallerVersion; Stop-Installer 0 }
     Assert-Runtime $Runtime
 
     $script:Force      = [bool]$Force
@@ -78,12 +78,12 @@ function Invoke-Main {
     $home_ = Get-SandboxHome
     $script:BinDirPath = if ($Prefix) { $Prefix } else { Join-Path $home_ 'bin' }
     $script:SrcDirPath = if ($SrcDir) { $SrcDir } else { Join-Path $home_ 'claude-sandbox' }
-    $script:Image      = "$script:ImageBasename-$(Get-SandboxUser)"
+    $script:Image      = "$script:ImageBasename-$(Get-ImageUser)"
     $script:WithApptainer = Resolve-Apptainer ([bool]$WithApptainer) ([bool]$WithoutApptainer)
 
-    if ($Check)     { exit (Invoke-Check) }
-    if ($Uninstall) { Invoke-Uninstall; exit 0 }
+    if ($Check)     { Stop-Installer (Invoke-Check) }
+    if ($Uninstall) { Invoke-Uninstall; Stop-Installer 0 }
     Invoke-Install
 }
 
-Invoke-Main
+Invoke-Installer

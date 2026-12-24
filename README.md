@@ -20,12 +20,16 @@ curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main
 curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.sh  | bash
 ```
 
-**Windows (native, no WSL) — in PowerShell:**
+**Windows (native, no WSL) — in PowerShell 7.3 or later:**
 
 ```powershell
 irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.ps1 | iex
 irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.ps1  | iex
 ```
+
+That is `pwsh`, not the Windows PowerShell 5.1 that comes with Windows, which
+the installer and the launchers refuse. `winget install --id Microsoft.PowerShell --source winget`
+installs it; see [WINDOWS.md](WINDOWS.md).
 
 The installer puts the launcher in `~/.local/bin`, and no script can change
 the `PATH` of the shell that ran it. If that directory wasn't already on your
@@ -691,7 +695,7 @@ With `--runtime apptainer`, in place of the Dockerfile and the image in Docker's
 
 The login directories listed under [What persists where](#what-persists-where) are beside them. The launchers are the same files under both runtimes.
 
-On native Windows the launchers land in `%USERPROFILE%\bin` as a `.ps1` plus a `.cmd` shim (so they work from `cmd.exe` and never trip PowerShell's execution policy), and the manifest lives under `%LOCALAPPDATA%\agent-sandbox`.
+On native Windows the launchers land in `%USERPROFILE%\bin` as a `.ps1` plus a `.cmd` shim (so they work from `cmd.exe` and never trip PowerShell's execution policy), and the manifest lives under `%LOCALAPPDATA%\agent-sandbox`. Both need PowerShell 7.3 or later.
 
 Nothing outside these paths is touched, except one guarded two-line block appended to your shell rc file if `~/.local/bin` isn't already on `PATH` — and to your login rc file as well when that one wouldn't otherwise read it.
 

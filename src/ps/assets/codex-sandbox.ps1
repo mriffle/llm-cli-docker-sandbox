@@ -19,7 +19,7 @@ $LauncherName   = 'codex-sandbox'
 
 # @include ps/assets/launcher-common.ps1
 
-$Image = "codex-sandbox-$(Get-User)"
+$Image = "codex-sandbox-$(Get-ImageUser)"
 
 # Called by Invoke-LauncherMain once it knows the login profile: the config
 # volume is the login, so --sandbox-profile picks a different one.
@@ -31,8 +31,8 @@ function Set-AgentVolumes {
 
 function Get-ProfileLoginStatus {
     param([string]$Volume)
-    return @(Invoke-Native { & docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
-        -v "${Volume}:/home/agent/.codex" $Image codex login status 2>&1 } |
+    return @(& docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
+        -v "${Volume}:/home/agent/.codex" $Image codex login status 2>&1 |
         ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } })
 }
 
@@ -62,7 +62,7 @@ function Invoke-PreRun {
     }
     if (-not $latest) { return }
 
-    $current = (Invoke-Native { & docker image inspect -f '{{index .Config.Labels "codex_version"}}' $Image 2>&1 } | Out-String).Trim()
+    $current = (& docker image inspect -f '{{index .Config.Labels "codex_version"}}' $Image 2>&1 | Out-String).Trim()
     if ($current -eq $latest) { return }
 
     $src = Get-CodexSrcDir

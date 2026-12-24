@@ -77,7 +77,7 @@ function Get-AgentBuildArgs {
 # ownership for Windows bind mounts, but named volumes are real Linux
 # filesystems, so this still matters on this route.
 function Invoke-AgentPostBuild {
-    $vol = "codex-config-$(Get-SandboxUser)"
+    $vol = "codex-config-$(Get-VolumeUser)"
     if ($script:NoBuild -and -not (Test-DockerImage $script:Image)) {
         Warn 'skipping config.toml seeding (no image available)'
         return
@@ -86,12 +86,12 @@ function Invoke-AgentPostBuild {
     $cfg = Join-Path $script:SrcDirPath 'config.toml'
 
     Step "Seeding config.toml into $vol"
-    Invoke-Native { & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image test -f /cfg/config.toml 2>&1 } | Out-Null
+    & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image test -f /cfg/config.toml 2>&1 | Out-Null
     $present = ($LASTEXITCODE -eq 0)
 
     if ($script:Force -or -not $present) {
-        Invoke-Native { & docker run --rm --user 0:0 -v "${vol}:/cfg" -v "${cfg}:/src/config.toml:ro" `
-            $script:Image cp /src/config.toml /cfg/config.toml 2>&1 } | Out-Null
+        & docker run --rm --user 0:0 -v "${vol}:/cfg" -v "${cfg}:/src/config.toml:ro" `
+            $script:Image cp /src/config.toml /cfg/config.toml 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) {
             Warn "could not seed config.toml into $vol — Codex may prompt for approvals"
             return
@@ -101,7 +101,7 @@ function Invoke-AgentPostBuild {
         Info 'config.toml already present in the volume — left alone'
     }
 
-    Invoke-Native { & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image chown -R "${uid}:${uid}" /cfg 2>&1 } | Out-Null
+    & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image chown -R "${uid}:${uid}" /cfg 2>&1 | Out-Null
     if ($LASTEXITCODE -eq 0) { Ok "volume contents owned by $uid (the image's agent user)" }
     else { Warn "could not set ownership on $vol; see the troubleshooting notes in MANUAL.md" }
 }
@@ -139,8 +139,8 @@ function Show-NextSteps {
 }
 
 function Invoke-Main {
-    if ($Help)    { Show-Usage; exit 0 }
-    if ($Version) { Write-Host $script:InstallerVersion; exit 0 }
+    if ($Help)    { Show-Usage; Stop-Installer 0 }
+    if ($Version) { Write-Host $script:InstallerVersion; Stop-Installer 0 }
     Assert-Runtime $Runtime
 
     $script:Force      = [bool]$Force
@@ -159,12 +159,12 @@ function Invoke-Main {
     $home_ = Get-SandboxHome
     $script:BinDirPath = if ($Prefix) { $Prefix } else { Join-Path $home_ 'bin' }
     $script:SrcDirPath = if ($SrcDir) { $SrcDir } else { Join-Path $home_ 'codex-sandbox' }
-    $script:Image      = "$script:ImageBasename-$(Get-SandboxUser)"
+    $script:Image      = "$script:ImageBasename-$(Get-ImageUser)"
     $script:WithApptainer = Resolve-Apptainer ([bool]$WithApptainer) ([bool]$WithoutApptainer)
 
-    if ($Check)     { exit (Invoke-Check) }
-    if ($Uninstall) { Invoke-Uninstall; exit 0 }
+    if ($Check)     { Stop-Installer (Invoke-Check) }
+    if ($Uninstall) { Invoke-Uninstall; Stop-Installer 0 }
     Invoke-Install
 }
 
-Invoke-Main
+Invoke-Installer

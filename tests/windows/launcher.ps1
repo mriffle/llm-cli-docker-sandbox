@@ -1,16 +1,29 @@
-# The PowerShell launchers on real Windows, under whichever PowerShell runs
-# this: do they start, does a launch get as far as docker, is a docker that is
-# not running reported, and does a git credential chosen by directory come out of
-# the real git? Needs no docker and no login: a batch file stands in for docker,
-# and one for a gh that nobody has logged in to. ASCII only: Windows PowerShell 5.1
-# reads a file without a byte order mark in the machine's old code page.
+# The PowerShell launchers and installers on real Windows, under whichever
+# PowerShell runs this.
+#
+# Under Windows PowerShell 5.1, or any other older than 7.3: both refuse, in
+# words that can be read, and nothing is installed or started.
+#
+# Under 7.3 or later: what reaches docker is what was meant, argument for
+# argument, when the project's own git settings are hostile; the real git is
+# asked for a credential from where no project can answer; and git is read as
+# the UTF-8 it writes.
+#
+# Needs no docker and no login. docker, gh and wsl are stand-ins, first on PATH:
+# one small program, compiled here, that records each argument it was given on a
+# line of its own. A batch file would not do: it cannot show where one argument
+# ends. Everything is in a directory of this script's own, with a git
+# configuration of its own. ASCII only: Windows PowerShell 5.1 reads a file
+# without a byte order mark in the machine's old code page.
 $ErrorActionPreference = 'Stop'
+if ($env:OS -ne 'Windows_NT') { throw 'this is for Windows' }
 $repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
 $work = Join-Path ([IO.Path]::GetTempPath()) ('sbx-win-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-New-Item -ItemType Directory -Force -Path (Join-Path $work 'proj') | Out-Null
 $engine = (Get-Process -Id $PID).Path
-# On Linux, for a look while editing, the parts with batch files are left out.
-$onWindows = ($env:OS -eq 'Windows_NT')
+$old = ($PSVersionTable.PSVersion.Major -lt 7 -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -lt 3))
+$utf8 = New-Object System.Text.UTF8Encoding $false
+$drive = ''
+$console = $null
 Write-Host "PowerShell $($PSVersionTable.PSVersion)"
 
 function Get-Tree([string]$Text) {
@@ -24,96 +37,337 @@ function Get-FunctionText($Ast, [string]$Name) {
     if (-not $f) { throw "no function $Name" }
     return $f.Extent.Text
 }
+function Get-Asset($Ast, [string]$Name) {
+    $a = $Ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $Name }.GetNewClosure(), $true)
+    if (-not $a) { throw "no $Name" }
+    return $a.Extent.Text
+}
+
+# One argument, quoted as a Windows program reads its command line.
+function Q([string]$Arg) {
+    return '"' + (($Arg -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"'
+}
+
+# Start a program with a command line written out here, so that nothing in
+# this script depends on how the PowerShell running it passes arguments. What
+# is given as Typed is its input, and then its input ends.
+function Invoke-Child {
+    param([string]$Exe, [string]$Arguments, [string]$Typed = '', [string]$Dir = $work)
+    $si = New-Object System.Diagnostics.ProcessStartInfo
+    $si.FileName = $Exe
+    $si.Arguments = $Arguments
+    $si.WorkingDirectory = $Dir
+    $si.UseShellExecute = $false
+    $si.RedirectStandardInput = $true
+    $si.RedirectStandardOutput = $true
+    $si.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($si)
+    $out = $p.StandardOutput.ReadToEndAsync()
+    $err = $p.StandardError.ReadToEndAsync()
+    $bytes = [Text.Encoding]::ASCII.GetBytes($Typed)
+    $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $p.StandardInput.Close()
+    if (-not $p.WaitForExit(180000)) { $p.Kill(); throw "no end after three minutes: $Exe $Arguments" }
+    $p.WaitForExit()
+    return @{ Code = $p.ExitCode; Text = ($out.Result + $err.Result) }
+}
+
+function Start-Launcher {
+    param([string]$File, [string[]]$Words = @(), [string]$Dir = $proj)
+    $line = '-NoProfile -ExecutionPolicy Bypass -File ' + (Q $File)
+    foreach ($w in $Words) { $line += ' ' + (Q $w) }
+    return (Invoke-Child $engine $line '' $Dir)
+}
+
+# What the stand-ins were given since the record was last emptied: one line for
+# each argument, "arg " and the argument, and "env NAME=value" for a variable
+# docker was told to pass on by name.
+function Get-Record { if (Test-Path -LiteralPath $env:FAKE_LOG) { return @([IO.File]::ReadAllLines($env:FAKE_LOG, $utf8)) }; return @() }
+function Clear-Record { if (Test-Path -LiteralPath $env:FAKE_LOG) { Remove-Item -LiteralPath $env:FAKE_LOG -Force } }
+function Assert-Recorded([string]$Line, [string]$What) {
+    if ((Get-Record) -cnotcontains $Line) { throw "${What}: no line '$Line' in what docker was given:`n$((Get-Record) -join "`n")" }
+}
+function Assert-NotRecorded([string]$Line, [string]$What) {
+    if ((Get-Record) -ccontains $Line) { throw "${What}: '$Line' reached docker as an argument of its own:`n$((Get-Record) -join "`n")" }
+}
 
 try {
+    $proj = Join-Path $work 'proj'
+    $bin = Join-Path $work 'bin'
+    foreach ($d in @($proj, $bin, (Join-Path $work 'home'))) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
     $env:SANDBOX_STATE_DIR = Join-Path $work 'state'
+    $env:SANDBOX_FAKE_HOME = Join-Path $work 'home'
+    $env:SANDBOX_FAKE_USERPATH_FILE = Join-Path $work 'userpath'
     $env:SANDBOX_NO_UPDATE_CHECK = '1'
-    $want = ([IO.File]::ReadAllText((Join-Path $repo 'VERSION'))).Trim()
+    $env:SANDBOX_FAKE_UPSTREAM = 'fail'
+    $env:SANDBOX_NO_GPU = '1'
+    $env:GIT_CONFIG_NOSYSTEM = '1'
+    $env:GIT_CONFIG_GLOBAL = Join-Path $work 'gitconfig'
+    $env:GIT_TERMINAL_PROMPT = '0'
+    $env:FAKE_LOG = Join-Path $work 'record.txt'
+    foreach ($name in @('GH_TOKEN', 'GITHUB_TOKEN', 'SANDBOX_GIT', 'SANDBOX_PROFILE', 'SANDBOX_RUNTIME', 'SANDBOX_WORKDIR', 'GIT_DIR', 'GIT_WORK_TREE')) {
+        Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+    }
+    [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
+
+    # The stand-in. Compiled by Windows PowerShell, which every Windows has and
+    # which can make a program; a current PowerShell cannot.
+    [IO.File]::WriteAllText((Join-Path $work 'standin.cs'), @'
+using System;
+using System.IO;
+using System.Text;
+public static class StandIn {
+    static string Line(string s) { return s.Replace("\r", "<CR>").Replace("\n", "<LF>"); }
+    public static int Main(string[] args) {
+        string name = Path.GetFileNameWithoutExtension(System.Reflection.Assembly.GetExecutingAssembly().Location).ToLowerInvariant();
+        string log = Environment.GetEnvironmentVariable("FAKE_LOG");
+        if (!String.IsNullOrEmpty(log)) {
+            StringBuilder sb = new StringBuilder();
+            sb.Append("--- " + name + "\n");
+            for (int i = 0; i < args.Length; i++) {
+                sb.Append("arg " + Line(args[i]) + "\n");
+                if (i > 0 && args[i - 1] == "-e" && args[i].IndexOf('=') < 0) {
+                    string v = Environment.GetEnvironmentVariable(args[i]);
+                    if (v != null) sb.Append("env " + args[i] + "=" + Line(v) + "\n");
+                }
+            }
+            File.AppendAllText(log, sb.ToString(), new UTF8Encoding(false));
+        }
+        if (name == "gh") { Console.Error.WriteLine("no oauth token found"); return 1; }
+        if (name == "wsl") { Console.WriteLine("  NAME      STATE           VERSION"); Console.WriteLine("* Ubuntu    Running         2"); return 0; }
+        if (Environment.GetEnvironmentVariable("FAKE_DOWN") != null) {
+            Console.Error.WriteLine("error during connect: this error may indicate that the docker daemon is not running");
+            return 1;
+        }
+        if (args.Length > 1 && args[0] == "volume" && args[1] == "inspect") {
+            Console.Error.WriteLine("Error response from daemon: no such volume");
+            return 1;
+        }
+        if (args.Length > 0 && args[0] == "run") { Console.WriteLine("the session ran"); return 7; }
+        return 0;
+    }
+}
+'@)
+    [IO.File]::WriteAllText((Join-Path $work 'build.ps1'), @'
+$ErrorActionPreference = 'Stop'
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))) -OutputAssembly (Join-Path $here 'bin\docker.exe') -OutputType ConsoleApplication
+'@)
+    $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $r = Invoke-Child $windowsPowerShell ('-NoProfile -ExecutionPolicy Bypass -File ' + (Q (Join-Path $work 'build.ps1')))
+    if ($r.Code -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $bin 'docker.exe'))) { throw "the stand-in was not compiled: $($r.Text)" }
+    Copy-Item -LiteralPath (Join-Path $bin 'docker.exe') -Destination (Join-Path $bin 'gh.exe')
+    Copy-Item -LiteralPath (Join-Path $bin 'docker.exe') -Destination (Join-Path $bin 'wsl.exe')
+    $env:PATH = "$bin;$env:PATH"
+    # And it tells arguments apart: this line is three, the second with a quote in it.
+    $r = Invoke-Child (Join-Path $bin 'docker.exe') ('one ' + (Q 'two "2" \') + ' three')
+    Assert-Recorded 'arg two "2" \' 'the stand-in'
+    Clear-Record
+
+    # The launchers and the shims as the installer writes them, by the
+    # installer's own code.
     foreach ($agent in @('claude', 'codex')) {
-        # The launcher as the installer writes it, by the installer's own code.
         $ast = Get-Tree ([IO.File]::ReadAllText((Join-Path $repo "install\$agent.ps1"), [Text.Encoding]::UTF8))
-        $asset = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$AssetLauncher' }, $true)
-        . ([scriptblock]::Create($asset.Extent.Text))
+        . ([scriptblock]::Create((Get-Asset $ast '$AssetLauncher')))
+        . ([scriptblock]::Create((Get-Asset $ast '$AssetShim')))
         . ([scriptblock]::Create((Get-FunctionText $ast 'Get-LauncherText')))
         . ([scriptblock]::Create((Get-FunctionText $ast 'Write-AtomicText')))
-        $file = Join-Path $work "$agent-sandbox.ps1"
-        Write-AtomicText $file (Get-LauncherText)
+        Write-AtomicText (Join-Path $work "$agent-sandbox.ps1") (Get-LauncherText)
+        Write-AtomicText (Join-Path $work "$agent-sandbox.cmd") $AssetShim
+    }
+    $claude = Join-Path $work 'claude-sandbox.ps1'
+    $want = ([IO.File]::ReadAllText((Join-Path $repo 'VERSION'))).Trim()
 
-        $v = (& $engine -NoProfile -ExecutionPolicy Bypass -File $file --sandbox-version | Out-String).Trim()
-        if ($LASTEXITCODE -ne 0 -or $v -ne $want) { throw "$agent launcher: --sandbox-version gave '$v' (exit $LASTEXITCODE), expected '$want'" }
-        $h = & $engine -NoProfile -ExecutionPolicy Bypass -File $file --sandbox-help | Out-String
-        if ($LASTEXITCODE -ne 0 -or $h -notmatch '--sandbox-profile') { throw "$agent launcher: --sandbox-help failed (exit $LASTEXITCODE)" }
+    # From cmd.exe on a machine with no pwsh, the shim says what is needed.
+    $path = $env:PATH
+    $env:PATH = Join-Path $env:SystemRoot 'System32'
+    $r = Invoke-Child (Join-Path $env:SystemRoot 'System32\cmd.exe') ('/d /c ' + (Q (Join-Path $work 'claude-sandbox.cmd')) + ' --sandbox-version')
+    $env:PATH = $path
+    if ($r.Code -ne 1 -or $r.Text -notmatch 'needs PowerShell 7\.3 or later' -or $r.Text -notmatch 'winget install --id Microsoft\.PowerShell --source winget') {
+        throw "the shim without pwsh (exit $($r.Code)): $($r.Text)"
+    }
+    Write-Host 'shim: says what is needed where there is no pwsh'
+
+    if ($old) {
+        # A current pwsh on this machine is pointed to; with none, the command
+        # that installs one is given.
+        $pointer = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'is installed on this machine' } else { 'winget install --id Microsoft\.PowerShell --source winget' }
+        $still = "Write-Host `"window still open: `$LASTEXITCODE`"`r`n"
+
+        foreach ($agent in @('claude', 'codex')) {
+            $file = Join-Path $work "$agent-sandbox.ps1"
+            foreach ($word in @('', '--sandbox-version', '--sandbox-help', '--sandbox-doctor')) {
+                $r = Start-Launcher $file @($word | Where-Object { $_ })
+                if ($r.Code -ne 1 -or $r.Text -notmatch "sandbox: $agent-sandbox needs PowerShell 7\.3 or later, and this is Windows PowerShell 5\.1" -or $r.Text -notmatch $pointer) {
+                    throw "$agent launcher $word did not refuse as it should (exit $($r.Code)): $($r.Text)"
+                }
+            }
+            # Typed in a window, which is how the .ps1 comes to run here at all.
+            $r = Invoke-Child $engine ('-NoProfile -ExecutionPolicy Bypass -NoExit -Command ' + (Q "& '$file'")) $still
+            if ($r.Text -notmatch 'needs PowerShell 7\.3 or later' -or $r.Text -notmatch 'window still open: 1') { throw "$agent launcher, typed: $($r.Text)" }
+
+            # The installer as most people run it: its text, piped into iex.
+            $text = "iex ([IO.File]::ReadAllText('$(Join-Path $repo "install\$agent.ps1")', [Text.Encoding]::UTF8))"
+            $r = Invoke-Child $engine ('-NoProfile -ExecutionPolicy Bypass -Command ' + (Q $text))
+            if ($r.Code -ne 78 -or $r.Text -notmatch 'This installer needs PowerShell 7\.3 or later, and this is Windows PowerShell 5\.1' -or
+                $r.Text -notmatch $pointer -or $r.Text -notmatch 'Nothing was installed') {
+                throw "$agent installer did not refuse as it should (exit $($r.Code)): $($r.Text)"
+            }
+            # In a window that stays, the refusal stays with it.
+            $r = Invoke-Child $engine ('-NoProfile -ExecutionPolicy Bypass -NoExit -Command ' + (Q $text)) $still
+            if ($r.Text -notmatch 'This installer needs PowerShell 7\.3 or later' -or $r.Text -notmatch 'window still open: 78') { throw "$agent installer, in a window: $($r.Text)" }
+            $r = Invoke-Child $engine '-NoProfile -ExecutionPolicy Bypass' ($text + "`r`n" + $still)
+            if ($r.Text -notmatch 'This installer needs PowerShell 7\.3 or later' -or $r.Text -notmatch 'window still open: 78') { throw "$agent installer, typed: $($r.Text)" }
+        }
+        $left = @(Get-ChildItem -Force -Recurse -LiteralPath (Join-Path $work 'home')) + @(Get-ChildItem -Force -LiteralPath $work | Where-Object { $_.Name -in @('state', 'userpath') })
+        if ($left.Count -gt 0) { throw "something was installed: $($left.FullName -join ', ')" }
+        if ((Get-Record).Count -gt 0) { throw "docker, gh or wsl was run:`n$((Get-Record) -join "`n")" }
+        Write-Host 'launchers and installers: refuse, readably, and install and start nothing'
+        return
+    }
+
+    foreach ($agent in @('claude', 'codex')) {
+        $file = Join-Path $work "$agent-sandbox.ps1"
+        $r = Start-Launcher $file @('--sandbox-version')
+        if ($r.Code -ne 0 -or $r.Text.Trim() -ne $want) { throw "$agent launcher: --sandbox-version gave '$($r.Text)' (exit $($r.Code)), expected '$want'" }
+        $r = Start-Launcher $file @('--sandbox-help')
+        if ($r.Code -ne 0 -or $r.Text -notmatch '--sandbox-profile') { throw "$agent launcher: --sandbox-help failed (exit $($r.Code))" }
         Write-Host "$agent launcher: starts"
     }
 
-    # Both stand-ins say something on stderr, as the real ones do. Under 5.1
-    # that has ended the launcher.
-    $bin = Join-Path $work 'bin'
-    New-Item -ItemType Directory -Force -Path $bin | Out-Null
-    [IO.File]::WriteAllText((Join-Path $bin 'gh.cmd'), "@echo no oauth token found 1>&2`r`n@exit /b 1`r`n")
-    [IO.File]::WriteAllText((Join-Path $bin 'docker.cmd'), (@(
-        '@echo off',
-        'if defined FAKE_DOWN echo error during connect: this error may indicate that the docker daemon is not running 1>&2',
-        'if defined FAKE_DOWN exit /b 1',
-        'if "%1"=="volume" if "%2"=="inspect" echo Error response from daemon: no such volume 1>&2',
-        'if "%1"=="volume" if "%2"=="inspect" exit /b 1',
-        'if "%1"=="run" echo the session ran',
-        'if "%1"=="run" exit /b 7',
-        'exit /b 0') -join "`r`n") + "`r`n")
-    $env:PATH = "$bin;$env:PATH"
-    $env:SANDBOX_NO_GPU = '1'
-    $claude = Join-Path $work 'claude-sandbox.ps1'
-    Set-Location (Join-Path $work 'proj')
-    if ($onWindows) {
-        $ErrorActionPreference = 'Continue'
-        $out = & $engine -NoProfile -ExecutionPolicy Bypass -File $claude --sandbox-git 2>&1 | Out-String
-        $code = $LASTEXITCODE
-        $ErrorActionPreference = 'Stop'
-        if ($code -ne 7 -or $out -notmatch 'the session ran') { throw "a launch did not reach docker (exit $code): $out" }
-        $env:FAKE_DOWN = '1'
-        $ErrorActionPreference = 'Continue'
-        $out = & $engine -NoProfile -ExecutionPolicy Bypass -File $claude 2>&1 | Out-String
-        $code = $LASTEXITCODE
-        $doc = & $engine -NoProfile -ExecutionPolicy Bypass -File $claude --sandbox-doctor 2>&1 | Out-String
-        $ErrorActionPreference = 'Stop'
-        Remove-Item Env:FAKE_DOWN
-        if ($code -ne 1 -or $out -notmatch 'cannot reach the docker daemon') { throw "a docker that is down was not reported (exit $code): $out" }
-        if ($doc -notmatch 'UNREACHABLE') { throw "doctor did not report a docker that is down: $doc" }
-        Write-Host 'launch: reaches docker, and says when it cannot'
+    # A project whose own git settings are written to do harm: a name with a
+    # quote in it, which once ended the argument and made options of the rest,
+    # and one that ends in a backslash, which swallowed the quote after it.
+    $hostileName = 'x" --privileged -v "C:\Users:/host'
+    $hostileMail = 'a b\'
+    $helper = '!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER" "$SANDBOX_GIT_TOKEN"; }; f'
+    $r = Invoke-Child 'git.exe' 'init -q .' '' $proj
+    if ($r.Code -ne 0) { throw "git init: $($r.Text)" }
+    $marker = (Join-Path $work 'planted-ran').Replace('\', '/')
+    $planted = "!f(){ : > '$marker'; echo username=u; echo password=planted; }; f"
+    function Set-ProjectConfig([string]$Dir, [string]$Extra) {
+        $cfg = "[core]`n`trepositoryformatversion = 0`n`tbare = false`n[remote `"origin`"]`n`turl = https://example.invalid/x.git`n" + $Extra
+        [IO.File]::WriteAllText((Join-Path $Dir '.git\config'), $cfg)
+    }
+    function ConvertTo-GitValue([string]$Value) { return '"' + $Value.Replace('\', '\\').Replace('"', '\"') + '"' }
+    Set-ProjectConfig $proj ("[user]`n`tname = $(ConvertTo-GitValue $hostileName)`n`temail = $(ConvertTo-GitValue $hostileMail)`n")
+    [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, "[credential]`n`thelper = `"!f(){ echo username=ada; echo password=mine; }; f`"`n")
+
+    Clear-Record
+    $r = Start-Launcher $claude @('--sandbox-git', '-p', 'say "hi" there', 'C:\some dir\')
+    if ($r.Code -ne 7 -or $r.Text -notmatch 'the session ran') { throw "a launch did not reach docker (exit $($r.Code)): $($r.Text)" }
+    Assert-Recorded "arg GIT_CONFIG_VALUE_0=$hostileName" 'the git name'
+    Assert-Recorded "arg GIT_CONFIG_VALUE_1=$hostileMail" 'the git email'
+    Assert-NotRecorded 'arg --privileged' 'the git name'
+    Assert-Recorded "arg GIT_CONFIG_VALUE_2=$helper" 'the credential helper'
+    Assert-Recorded 'env SANDBOX_GIT_TOKEN=mine' "the user's own credential"
+    Assert-Recorded 'arg say "hi" there' "the user's argument"
+    Assert-Recorded 'arg C:\some dir\' "the user's argument"
+    # The session's own arguments end as they were given: nothing was split off.
+    $rec = Get-Record
+    if ($rec[-1] -cne 'arg C:\some dir\' -or $rec[-2] -cne 'arg say "hi" there' -or $rec[-3] -cne 'arg -p' -or $rec[-4] -cne 'arg claude') {
+        throw "the end of the session's arguments: $($rec[-5..-1] -join ' | ')"
+    }
+    Write-Host 'launch: a hostile name, the helper and quoted arguments reach docker whole'
+
+    Clear-Record
+    $r = Start-Launcher $claude @('--sandbox-doctor')
+    if ($r.Code -ne 0) { throw "doctor (exit $($r.Code)): $($r.Text)" }
+    Assert-Recorded 'arg {{index .Config.Labels "sandbox.installer_version"}}' 'the label template'
+    Write-Host 'doctor: the label template reaches docker whole'
+
+    $env:FAKE_DOWN = '1'
+    $r = Start-Launcher $claude
+    $doc = Start-Launcher $claude @('--sandbox-doctor')
+    Remove-Item Env:FAKE_DOWN
+    if ($r.Code -ne 1 -or $r.Text -notmatch 'cannot reach the docker daemon') { throw "a docker that is down was not reported (exit $($r.Code)): $($r.Text)" }
+    if ($doc.Text -notmatch 'UNREACHABLE') { throw "doctor did not report a docker that is down: $($doc.Text)" }
+    Write-Host 'launch: says when docker cannot be reached'
+
+    # A credential helper the project names, and none of the user's own to
+    # answer before it. It must not run: not for a launch, not for doctor.
+    [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
+    Set-ProjectConfig $proj "[credential]`n`thelper = $(ConvertTo-GitValue $planted)`n"
+    Clear-Record
+    $r = Start-Launcher $claude @('--sandbox-git')
+    $doc = Start-Launcher $claude @('--sandbox-doctor')
+    if (Test-Path -LiteralPath $marker) { throw "the helper the project names was run: $($r.Text) $($doc.Text)" }
+    if ($r.Code -ne 7 -or $r.Text -notmatch 'no credential stored for example\.invalid') { throw "a launch with a planted helper (exit $($r.Code)): $($r.Text)" }
+    if (@(Get-Record | Where-Object { $_ -like '*SANDBOX_GIT_TOKEN*' }).Count -gt 0) { throw 'a credential was forwarded' }
+    # That it would have run, had git been asked in the project: without this,
+    # the check above passes for a helper that could never run.
+    $env:SANDBOX_FAKE_SYSTEM_DIR = $proj
+    $r = Start-Launcher $claude @('--sandbox-git')
+    Remove-Item Env:SANDBOX_FAKE_SYSTEM_DIR
+    if (-not (Test-Path -LiteralPath $marker)) { throw "the planted helper does not run even where it should: $($r.Text)" }
+    Remove-Item -LiteralPath $marker -Force
+    Write-Host 'git credential: a helper the project names is not run'
+
+    # The project as the root of a drive, where git was once asked: a drive
+    # letter of this script's own, for as long as this takes.
+    $free = @('Z', 'Y', 'X', 'W', 'V', 'U', 'T', 'S', 'R', 'Q') | Where-Object { [IO.Directory]::GetLogicalDrives() -notcontains "${_}:\" } | Select-Object -First 1
+    $rootDir = Join-Path $work 'drive'
+    New-Item -ItemType Directory -Force -Path $rootDir | Out-Null
+    $subst = Join-Path $env:SystemRoot 'System32\subst.exe'
+    $r = if ($free) { Invoke-Child $subst "${free}: $(Q $rootDir)" } else { @{ Code = 1; Text = 'no drive letter is free' } }
+    if ($r.Code -ne 0) {
+        if (-not $env:SANDBOX_WINTEST_NO_DRIVE) { throw "could not make a drive to be a project's root: $($r.Text)" }
+        Write-Host "note: no drive could be made ($($r.Text.Trim())); a project at a drive's root was not tried"
+    } else {
+        $drive = "${free}:"
+        $r = Invoke-Child 'git.exe' 'init -q .' '' "$drive\"
+        if ($r.Code -ne 0) { throw "git init at ${drive}\: $($r.Text)" }
+        Set-ProjectConfig "$drive\" "[credential]`n`thelper = $(ConvertTo-GitValue $planted)`n"
+        $r = Start-Launcher $claude @('--sandbox-git') "$drive\"
+        $doc = Start-Launcher $claude @('--sandbox-doctor') "$drive\"
+        if (Test-Path -LiteralPath $marker) { throw "at a drive's root, the helper the project names was run: $($r.Text) $($doc.Text)" }
+        if ($r.Code -ne 7 -or $r.Text -notmatch 'no credential stored for example\.invalid') { throw "a launch at a drive's root (exit $($r.Code)): $($r.Text)" }
+        Write-Host "git credential: nor is it for a project that is the root of a drive ($drive)"
     }
 
-    # A git configuration of this script's own: two accounts, one of them for
-    # the project's directory, as someone with a work and a private login has.
-    $env:GIT_CONFIG_NOSYSTEM = '1'
-    $env:GIT_CONFIG_GLOBAL = Join-Path $work 'gitconfig'
-    $proj = (Join-Path $work 'proj')
-    Set-Location $proj
-    & git init -q .
-    $slashes = ((& git rev-parse --show-toplevel | Out-String).Trim())
-    $one = '!f(){ echo username=ada; echo password=everywhere; }; f'
-    $two = '!f(){ echo username=ada; echo password=here; }; f'
-    [IO.File]::WriteAllText((Join-Path $work 'here.inc'), "[credential]`n`thelper =`n`thelper = `"$two`"`n")
-    [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, "[credential]`n`thelper = `"$one`"`n[includeIf `"gitdir/i:$slashes/`"]`n`tpath = here.inc`n")
-    # And one the project names, which must not be run.
-    & git config credential.helper '!f(){ echo username=u; echo password=planted; }; f'
+    # A credential helper kept under a directory with an accented letter, and a
+    # name with one, on a console that is not set to UTF-8. git writes UTF-8
+    # whatever the console is set to. And the console is left as it was.
+    $e = [string][char]0xE9
+    $accented = Join-Path $work "h${e}lpers"
+    New-Item -ItemType Directory -Force -Path $accented | Out-Null
+    [IO.File]::WriteAllText((Join-Path $accented 'cred'), "#!/bin/sh`necho username=ada`necho password=accented`n")
+    [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, "[user]`n`tname = Jos$e`n[credential]`n`thelper = `"$((Join-Path $accented 'cred').Replace('\', '/'))`"`n", $utf8)
+    Set-ProjectConfig $proj ''
+    try { $console = [Console]::OutputEncoding; [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(437) }
+    catch { $console = $null; Write-Host 'note: there is no console here to set to another encoding' }
+    Clear-Record
+    $r = Start-Launcher $claude @('--sandbox-git')
+    if ($r.Code -ne 7) { throw "a launch with an accented helper (exit $($r.Code)): $($r.Text)" }
+    Assert-Recorded "arg GIT_CONFIG_VALUE_0=Jos$e" 'a name with an accent'
+    Assert-Recorded 'env SANDBOX_GIT_TOKEN=accented' 'a helper under a directory with an accent'
+    if ($console -and [Console]::OutputEncoding.CodePage -ne 437) { throw "the console was left set to code page $([Console]::OutputEncoding.CodePage)" }
+    Write-Host 'git: read as UTF-8, and the console is as it was'
 
-    $tree = Get-Tree ([IO.File]::ReadAllText($file, [Text.Encoding]::UTF8))
-    foreach ($name in @('Invoke-Native', 'Set-ProcessVariable', 'Get-GitCredentialSettings', 'Get-GitCredential')) {
+    # Two accounts, one of them for the project's directory, as someone with a
+    # work and a private login has: the one for this directory answers, and the
+    # environment is as it was afterwards.
+    # The directory as git names it, which is how it compares it.
+    $slashes = (Invoke-Child 'git.exe' 'rev-parse --show-toplevel' '' $proj).Text.Trim()
+    [IO.File]::WriteAllText((Join-Path $work 'here.inc'), "[credential]`n`thelper =`n`thelper = `"!f(){ echo username=ada; echo password=here; }; f`"`n")
+    [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, "[credential]`n`thelper = `"!f(){ echo username=ada; echo password=everywhere; }; f`"`n[includeIf `"gitdir/i:$slashes/`"]`n`tpath = here.inc`n")
+    Set-ProjectConfig $proj "[credential]`n`thelper = $(ConvertTo-GitValue $planted)`n"
+    $tree = Get-Tree ([IO.File]::ReadAllText($claude, [Text.Encoding]::UTF8))
+    foreach ($name in @('Invoke-Git', 'Set-ProcessVariable', 'Get-GitCredentialSettings', 'Get-GitAskDir', 'Get-GitCredential')) {
         . ([scriptblock]::Create((Get-FunctionText $tree $name)))
     }
-    $before = (Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_*' } | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join '|'
-    # Under the launcher's own 'Stop', and in a console set to UTF-8 as well:
-    # there 5.1 begins what it pipes to a program with a byte order mark.
-    foreach ($utf8 in @($false, $true)) {
-        if ($utf8) { try { [Console]::InputEncoding = [Text.Encoding]::UTF8 } catch { Write-Host 'note: no console here to set to UTF-8' } }
-        $got = @(Get-GitCredential 'example.invalid')
-        if ($got.Count -ne 2 -or $got[1] -ne 'here') { throw "the credential for this directory did not come (UTF-8 console: $utf8): '$($got -join ' ')'" }
-    }
-    $after = (Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_*' } | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join '|'
+    Set-Location $proj
+    $before = (Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_*' } | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join '|'
+    $got = @(Get-GitCredential 'example.invalid')
+    $after = (Get-ChildItem Env: | Where-Object { $_.Name -like 'GIT_*' } | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join '|'
+    if ($got.Count -ne 2 -or $got[1] -ne 'here') { throw "the credential for this directory did not come: '$($got -join ' ')'" }
     if ($before -ne $after) { throw "the environment was not put back: $after" }
+    if (Test-Path -LiteralPath $marker) { throw 'the helper the project names was run' }
     Write-Host 'git credential by directory: ok'
 } finally {
+    if ($console) { [Console]::OutputEncoding = $console }
     Set-Location $repo
+    if ($drive) { & (Join-Path $env:SystemRoot 'System32\subst.exe') $drive /d | Out-Null }
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
 exit 0

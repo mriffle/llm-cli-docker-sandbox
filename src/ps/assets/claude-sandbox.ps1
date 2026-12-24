@@ -15,7 +15,7 @@ $LauncherName   = 'claude-sandbox'
 
 # @include ps/assets/launcher-common.ps1
 
-$Image = "claude-sandbox-$(Get-User)"
+$Image = "claude-sandbox-$(Get-ImageUser)"
 
 # Called by Invoke-LauncherMain once it knows the login profile. The config
 # volume is the login, so --sandbox-profile picks a different one; the volume
@@ -28,8 +28,8 @@ $script:SharedDirs = @('projects', 'file-history', 'plans', 'paste-cache')
 
 function Set-AgentVolumes {
     $script:ConfigVol = Get-ConfigVolumeName
-    $script:StoreVol  = "claude-config-$(Get-User)"
-    $script:LocalVol  = "claude-local-$(Get-User)"
+    $script:StoreVol  = "claude-config-$(Get-VolumeUser)"
+    $script:LocalVol  = "claude-local-$(Get-VolumeUser)"
     $script:Volumes   = @($script:ConfigVol, $script:LocalVol)
     $script:MountArgs = @('-v', "$($script:ConfigVol):/home/agent/.claude", '-v', "$($script:LocalVol):/home/agent/.local")
 }
@@ -48,14 +48,14 @@ function Initialize-AgentProfile {
         Write-Note "  (API $($script:DockerSubpathApi)) or later, and this docker speaks API $api."
         Stop-Launcher "  upgrade docker to use a profile; the default login works as it is"
     }
-    Invoke-Native { & docker volume inspect $script:StoreVol 2>&1 } | Out-Null
+    & docker volume inspect $script:StoreVol 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        Invoke-Native { & docker volume create $script:StoreVol 2>&1 } | Out-Null
+        & docker volume create $script:StoreVol 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { Stop-Launcher "could not create the docker volume $($script:StoreVol)" }
     }
-    $out = (Invoke-Native { & docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
+    $out = (& docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
         -v "$($script:StoreVol):/home/agent/.claude" $Image `
-        sh -c "cd /home/agent/.claude && mkdir -p $($script:SharedDirs -join ' ')" 2>&1 } |
+        sh -c "cd /home/agent/.claude && mkdir -p $($script:SharedDirs -join ' ')" 2>&1 |
         ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } } |
         Out-String).Trim()
     if ($LASTEXITCODE -ne 0) {
@@ -71,9 +71,9 @@ function Initialize-AgentProfile {
 # it and install one before answering.
 function Get-ProfileLoginStatus {
     param([string]$Volume)
-    return @(Invoke-Native { & docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
+    return @(& docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
         -v "${Volume}:/home/agent/.claude" -v "$($script:LocalVol):/home/agent/.local" `
-        $Image claude auth status --text 2>&1 } |
+        $Image claude auth status --text 2>&1 |
         ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } })
 }
 

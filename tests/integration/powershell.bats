@@ -28,6 +28,7 @@ setup() {
     export FAKE_DOCKER_ARGV="$TESTDIR/docker.argv"
     export FAKE_DOCKER_ENV="$TESTDIR/docker.env"
     : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_ENV"
+    unset SANDBOX_FAKE_PSVERSION SANDBOX_FAKE_PWSH SANDBOX_FAKE_SYSTEM_DIR SANDBOX_FAKE_INSTALLER
     DF="$HOME/claude-sandbox/Dockerfile"
     LAUNCHER="$HOME/bin/claude-sandbox.ps1"
     SHIM="$HOME/bin/claude-sandbox.cmd"
@@ -41,8 +42,9 @@ ps_install() {
 }
 
 @test "ps: the launcher is written with a byte order mark, and nothing a container reads is" {
-    # Windows PowerShell 5.1 reads a script without one in the machine's old
-    # code page, where a dash ends in a quote, and the launcher did not parse.
+    # The launcher refuses Windows PowerShell 5.1, and 5.1 has to be able to
+    # read it to be told so: it takes a script without a mark to be in the
+    # machine's old code page, where a dash ends in a quote.
     local agent
     for agent in claude codex; do
         ps_install "$agent"
@@ -1293,6 +1295,22 @@ ps_profile_setup() {
     refute_docker_ran 'volume rm claude-profile-a-work-testuser'
 }
 
+@test "ps: -Purge deletes every one of several login profiles" {
+    # With two or more, v1.8.1 took the list for one name and deleted none.
+    ps_install claude
+    docker volume create claude-profile-work-testuser >/dev/null
+    docker volume create claude-profile-home-testuser >/dev/null
+    docker volume create claude-profile-x_1-testuser >/dev/null
+    ps_install claude -Uninstall -Purge -Yes
+    assert_success
+    assert_output_contains '    claude-profile-work-testuser'
+    assert_output_contains '    claude-profile-home-testuser'
+    assert_docker_ran 'volume rm claude-profile-work-testuser'
+    assert_docker_ran 'volume rm claude-profile-home-testuser'
+    assert_docker_ran 'volume rm claude-profile-x_1-testuser'
+    [ -z "$(docker volume ls -q | grep profile)" ] || fail_with "left behind: $(docker volume ls -q)"
+}
+
 # --- what every Claude login shares ----------------------------------------
 # The mount strings must be the shell launcher's own: a profile used from WSL
 # and from PowerShell is one login with one memory.
@@ -1614,3 +1632,378 @@ ps_profile_setup() {
     assert_output_contains '  settings            REFUSED — SANDBOX_RUNTIME is set to apptainer'
     assert_output_contains '  docker '
 }
+
+# --- the PowerShell it needs -------------------------------------------------
+# 7.3 is the first that hands a program an argument with a quote in it whole.
+# SANDBOX_FAKE_PSVERSION says which PowerShell this is, and SANDBOX_FAKE_PWSH
+# which pwsh is on PATH ("none" for none). Windows PowerShell 5.1 itself runs
+# tests/windows/launcher.ps1.
+
+ps_nothing_installed() {
+    assert_file_missing "$DF"
+    assert_file_missing "$LAUNCHER"
+    assert_file_missing "$SHIM"
+    assert_file_missing "$MANIFEST"
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run: $(cat "$FAKE_DOCKER_LOG")"
+}
+
+@test "ps: an older PowerShell is refused with the command that installs a current one, and nothing is installed" {
+    local v agent
+    for agent in claude codex; do
+        for v in 5.1 7.2; do
+            SANDBOX_FAKE_PSVERSION=$v SANDBOX_FAKE_PWSH=none ps_install "$agent"
+            assert_status 78
+            assert_output_contains 'This installer needs PowerShell 7.3 or later'
+            assert_output_contains 'winget install --id Microsoft.PowerShell --source winget'
+            assert_output_contains 'Nothing was installed.'
+            ps_nothing_installed
+            assert_file_missing "$HOME/$agent-sandbox/Dockerfile"
+        done
+    done
+    SANDBOX_FAKE_PSVERSION=5.1 SANDBOX_FAKE_PWSH=none ps_install claude
+    assert_output_contains 'this is Windows PowerShell 5.1.'
+    SANDBOX_FAKE_PSVERSION=7.2 SANDBOX_FAKE_PWSH=7.2.24 ps_install claude
+    assert_output_contains 'this is PowerShell 7.2.'
+    assert_output_contains 'winget install'
+    # Every option is refused alike: nothing of the installer is known to work there.
+    for v in -Check -Uninstall -Help -Version; do
+        SANDBOX_FAKE_PSVERSION=5.1 SANDBOX_FAKE_PWSH=none ps_install claude "$v"
+        assert_status 78
+    done
+}
+
+@test "ps: where a current pwsh is installed already, the refusal says to use it" {
+    SANDBOX_FAKE_PSVERSION=5.1 SANDBOX_FAKE_PWSH=7.5.4 ps_install claude
+    assert_status 78
+    assert_output_contains 'PowerShell 7.5.4 is installed on this machine. Start it:  pwsh'
+    refute_output_contains 'winget'
+    ps_nothing_installed
+}
+
+@test "ps: 7.3 itself, and anything later, installs" {
+    local v
+    for v in 7.3 7.4 7.10 8.0; do
+        SANDBOX_FAKE_PSVERSION=$v ps_install claude -Version
+        assert_success
+    done
+    SANDBOX_FAKE_PSVERSION=7.3 ps_install claude
+    assert_success
+    assert_file_exists "$LAUNCHER"
+}
+
+@test "ps launcher: an older PowerShell is refused before docker is asked anything" {
+    ps_install claude
+    ps_install codex
+    : > "$FAKE_DOCKER_LOG"
+    local l v
+    for l in "$LAUNCHER" "$HOME/bin/codex-sandbox.ps1"; do
+        for v in 5.1 7.2; do
+            SANDBOX_FAKE_PSVERSION=$v SANDBOX_FAKE_PWSH=none run "$PWSH" -NoProfile -File "$l"
+            assert_status 1
+            assert_output_contains 'needs PowerShell 7.3 or later'
+            assert_output_contains 'winget install --id Microsoft.PowerShell --source winget'
+        done
+    done
+    SANDBOX_FAKE_PSVERSION=5.1 SANDBOX_FAKE_PWSH=none run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_output_contains 'sandbox: claude-sandbox needs PowerShell 7.3 or later, and this is Windows PowerShell 5.1.'
+    SANDBOX_FAKE_PSVERSION=5.1 SANDBOX_FAKE_PWSH=7.6.1 run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_status 1
+    assert_output_contains 'PowerShell 7.6.1 is installed on this machine: start it with  pwsh  and run claude-sandbox there.'
+    refute_output_contains 'winget'
+    # Whatever was asked for: help and the version too.
+    for v in --sandbox-help --sandbox-version --sandbox-doctor --sandbox-upgrade; do
+        SANDBOX_FAKE_PSVERSION=5.1 SANDBOX_FAKE_PWSH=none run "$PWSH" -NoProfile -File "$LAUNCHER" "$v"
+        assert_status 1
+    done
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run: $(cat "$FAKE_DOCKER_LOG")"
+}
+
+# --- a refusal in a window ---------------------------------------------------
+# `irm ... | iex` runs the installer in the window it was typed in, and `exit`
+# there closes the window, message and all. These type into a PowerShell that
+# goes on reading: the line after the installer still has to run.
+
+ps_window() {
+    # $1: what is typed first. The second line says the window is still there.
+    # shellcheck disable=SC2016  # pwsh's variable
+    run bash -c 'printf "%s\n" "$2" "Write-Host \"window still open: \$LASTEXITCODE\"" | "$1" -NoProfile' _ "$PWSH" "$1"
+}
+
+@test "ps: a refusal piped into iex leaves the window open, with the message and the code" {
+    local f="$REPO_ROOT/install/claude.ps1"
+    SANDBOX_FAKE_PSVERSION=5.1 SANDBOX_FAKE_PWSH=none ps_window "iex (Get-Content -Raw '$f')"
+    assert_output_contains 'This installer needs PowerShell 7.3 or later'
+    assert_output_contains 'window still open: 78'
+    ps_nothing_installed
+    # The refusals it always had, which closed the window in v1.8.1.
+    PATH="$(path_without docker)" ps_window "iex (Get-Content -Raw '$f')"
+    assert_output_contains 'Docker Desktop is not installed'
+    assert_output_contains 'window still open: 10'
+    FAKE_DOCKER_OSTYPE=windows ps_window "iex (Get-Content -Raw '$f')"
+    assert_output_contains 'Switch to Linux containers'
+    assert_output_contains 'window still open: 11'
+    # And with options, as the README gives it.
+    ps_window "& ([scriptblock]::Create((Get-Content -Raw '$f'))) -Check"
+    assert_output_contains 'not installed'
+    assert_output_contains 'window still open: 1'
+    ps_window "& ([scriptblock]::Create((Get-Content -Raw '$f'))) -Runtime apptainer"
+    assert_output_contains 'window still open: 10'
+}
+
+@test "ps: a window started with -NoExit is kept open too, and an install in a window goes through" {
+    local f="$REPO_ROOT/install/claude.ps1"
+    # shellcheck disable=SC2016  # pwsh's variable
+    PATH="$(path_without docker)" run bash -c 'printf "%s\n" "Write-Host \"window still open: \$LASTEXITCODE\"" | "$1" -NoProfile -NoExit -Command "$2"' _ "$PWSH" "iex (Get-Content -Raw '$f')"
+    assert_output_contains 'Docker Desktop is not installed'
+    assert_output_contains 'window still open: 10'
+    ps_window "iex (Get-Content -Raw '$f')"
+    assert_output_contains 'Done.'
+    assert_output_contains 'window still open'
+    assert_file_exists "$LAUNCHER"
+    ps_window "& ([scriptblock]::Create((Get-Content -Raw '$f'))) -Uninstall"
+    assert_output_contains 'window still open: 0'
+    assert_file_missing "$LAUNCHER"
+}
+
+@test "ps: run by -Command or from a file, the installer ends with its own exit code" {
+    local f="$REPO_ROOT/install/claude.ps1"
+    PATH="$(path_without docker)" run "$PWSH" -NoProfile -Command "iex (Get-Content -Raw '$f'); 'went on'"
+    assert_status 10
+    refute_output_contains 'went on'
+    PATH="$(path_without docker)" run "$PWSH" -NoProfile -c "iex (Get-Content -Raw '$f')"
+    assert_status 10
+    SANDBOX_FAKE_PSVERSION=5.1 SANDBOX_FAKE_PWSH=none run "$PWSH" -NoProfile -NonInteractive -Command "& ([scriptblock]::Create((Get-Content -Raw '$f'))) -Check"
+    assert_status 78
+    run "$PWSH" -NoProfile -Command "& ([scriptblock]::Create((Get-Content -Raw '$f'))) -Check"
+    assert_status 1
+    # A file ends itself alone, as a script always has.
+    run "$PWSH" -NoProfile -Command "& '$f' -Check; exit (\$LASTEXITCODE + 40)"
+    assert_status 41
+}
+
+# --- what the window it runs in has set --------------------------------------
+
+@test "ps launcher: a quote in the git name stays inside its argument, whatever the session's setting" {
+    # The name is the project's to set (.git/config), and a session writes
+    # that. Under the old way of passing arguments, which a session can still
+    # ask for, this one became four arguments, --privileged among them.
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    export FAKE_GIT_NAME='x" --privileged -v "/:/host' FAKE_GIT_EMAIL=ada@example.com
+    local setting
+    for setting in Legacy Standard Windows; do
+        : > "$FAKE_DOCKER_ARGV"
+        run "$PWSH" -NoProfile -Command "\$PSNativeCommandArgumentPassing = '$setting'; & '$LAUNCHER' -p 'say \"hi\" there'; exit \$LASTEXITCODE"
+        assert_success
+        grep -qxF -- 'GIT_CONFIG_VALUE_0=x" --privileged -v "/:/host' "$FAKE_DOCKER_ARGV" || fail_with "$setting: the name did not arrive whole: $(cat "$FAKE_DOCKER_ARGV")"
+        if grep -qxF -- '--privileged' "$FAKE_DOCKER_ARGV"; then fail_with "$setting: the name became an option of docker's"; fi
+        # The user's own argument with quotes in it, likewise.
+        grep -qxF -- 'say "hi" there' "$FAKE_DOCKER_ARGV" || fail_with "$setting: the user's argument did not arrive whole"
+    done
+}
+
+@test "ps launcher: the credential helper and the label template arrive as written" {
+    ps_install claude -WithApptainer
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git FAKE_GIT_CRED_USER=ada FAKE_GIT_CRED_PASS=s3cret
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -Command "\$PSNativeCommandArgumentPassing = 'Legacy'; & '$LAUNCHER' --sandbox-git --sandbox-apptainer; exit \$LASTEXITCODE"
+    assert_success
+    # shellcheck disable=SC2016  # the container's variables
+    grep -qxF -- 'GIT_CONFIG_VALUE_0=!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER" "$SANDBOX_GIT_TOKEN"; }; f' "$FAKE_DOCKER_ARGV" \
+        || fail_with "the helper: $(grep GIT_CONFIG_VALUE "$FAKE_DOCKER_ARGV")"
+    grep -qxF -- '{{index .Config.Labels "sandbox.apptainer"}}' "$FAKE_DOCKER_ARGV" || fail_with "the label template: $(grep index "$FAKE_DOCKER_ARGV")"
+}
+
+@test "ps: a session that makes errors of failed programs does not stop the installer or the launcher" {
+    # \$PSNativeCommandUseErrorActionPreference: a docker that answers "no such
+    # image" is how both find out what is there.
+    run "$PWSH" -NoProfile -Command "\$PSNativeCommandUseErrorActionPreference = \$true; & '$REPO_ROOT/install/claude.ps1'; exit \$LASTEXITCODE"
+    assert_success
+    assert_output_contains 'Done.'
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -Command "\$PSNativeCommandUseErrorActionPreference = \$true; & '$LAUNCHER' --sandbox-profile work; exit \$LASTEXITCODE"
+    assert_success
+    assert_output_contains 'profile work is new'
+    grep -qxF -- 'claude-profile-work-testuser:/home/agent/.claude' "$FAKE_DOCKER_ARGV"
+}
+
+# --- git, read as what it writes ----------------------------------------------
+
+@test "ps launcher: a git name with an accent arrives as it is, on a console in another encoding, which is put back" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    export FAKE_GIT_NAME='José Ñandú' FAKE_GIT_EMAIL=jose@example.com
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -Command "[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(28591); & '$LAUNCHER'; \$c = \$LASTEXITCODE; [Console]::Error.WriteLine('console: ' + [Console]::OutputEncoding.WebName); exit \$c"
+    assert_success
+    grep -qxF -- 'GIT_CONFIG_VALUE_0=José Ñandú' "$FAKE_DOCKER_ARGV" || fail_with "the name: $(grep GIT_CONFIG_VALUE_0 "$FAKE_DOCKER_ARGV")"
+    assert_output_contains 'console: iso-8859-1'
+}
+
+@test "ps launcher: a credential helper kept under a directory with an accent is found" {
+    # New on this branch: the user's helpers are read and handed over, and
+    # read in the console's encoding the path was no longer the helper's.
+    local real
+    real=$(PATH=$(path_excluding "$REPO_ROOT/tests/fixtures/fakebin") command -v git) || skip "git is not installed"
+    ps_install claude
+    mkdir -p "$TESTDIR/proj" "$TESTDIR/realgit" "$TESTDIR/hélpers"; ln -s "$real" "$TESTDIR/realgit/git"
+    export PATH="$TESTDIR/realgit:$PATH"
+    printf '#!/bin/sh\necho username=ada\necho password=accented\n' > "$TESTDIR/hélpers/cred"
+    chmod +x "$TESTDIR/hélpers/cred"
+    cd "$TESTDIR/proj"
+    git init -q . && git remote add origin https://example.invalid/x.git
+    git config --global credential.helper "$TESTDIR/hélpers/cred"
+    git config --show-scope --get-all credential.helper >/dev/null 2>&1 || skip "this git does not say whose a setting is"
+    run "$PWSH" -NoProfile -Command "[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(28591); & '$LAUNCHER' --sandbox-git; \$c = \$LASTEXITCODE; [Console]::Error.WriteLine('console: ' + [Console]::OutputEncoding.WebName); exit \$c"
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=accented"
+    assert_output_contains 'console: iso-8859-1'
+}
+
+# --- where git is asked for a credential ------------------------------------
+
+@test "ps launcher: git is asked from the system's directory, and looks for no repository above it" {
+    # On Windows that is System32. The root of the drive, where this was
+    # asked before, is the project itself for somebody who works there, and
+    # C:\ is above System32. SANDBOX_FAKE_SYSTEM_DIR stands in for it: a
+    # directory inside a repository that names a helper.
+    local real
+    real=$(PATH=$(path_excluding "$REPO_ROOT/tests/fixtures/fakebin") command -v git) || skip "git is not installed"
+    ps_install claude
+    mkdir -p "$TESTDIR/proj" "$TESTDIR/realgit" "$TESTDIR/drive/Windows/System32"; ln -s "$real" "$TESTDIR/realgit/git"
+    export PATH="$TESTDIR/realgit:$PATH"
+    git -C "$TESTDIR/drive" init -q .
+    git -C "$TESTDIR/drive" config credential.helper "!f(){ : > '$TESTDIR/ran'; echo username=u; echo password=planted; }; f"
+    cd "$TESTDIR/proj"
+    git init -q . && git remote add origin https://example.invalid/x.git
+    export SANDBOX_FAKE_SYSTEM_DIR="$TESTDIR/drive/Windows/System32"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    assert_output_contains 'no credential stored for example.invalid'
+    [ ! -e "$TESTDIR/ran" ] || fail_with "a helper named above the system's directory was run"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    [ ! -e "$TESTDIR/ran" ] || fail_with "doctor ran it"
+    # And the user's own still answers from there.
+    git config --global credential.helper "!f(){ echo username=ada; echo password=mine; }; f"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=mine"
+    [ ! -e "$TESTDIR/ran" ]
+}
+
+@test "ps launcher: the directory git is asked from is the one the system names" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj" "$TESTDIR/sys/dir"; cd "$TESTDIR/proj"
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git FAKE_GIT_CRED_USER=ada FAKE_GIT_CRED_PASS=s3cret
+    export FAKE_GIT_LOG="$TESTDIR/git.log"
+    SANDBOX_FAKE_SYSTEM_DIR="$TESTDIR/sys/dir" run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    grep -qxF "git -C $TESTDIR/sys/dir credential fill" "$FAKE_GIT_LOG" || fail_with "asked from elsewhere: $(grep credential "$FAKE_GIT_LOG")"
+}
+
+# --- --sandbox-upgrade ---------------------------------------------------------
+
+@test "ps launcher: --sandbox-upgrade gives the installer its options by name" {
+    # They went by position: -Check was taken for the value of -Prefix, and a
+    # whole install ran into a directory called -Check.
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    export SANDBOX_FAKE_INSTALLER="$REPO_ROOT/install/claude.ps1"
+    : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-upgrade -Check
+    assert_output_contains 'Claude Code sandbox — status'
+    refute_output_contains 'Installing the'
+    refute_docker_ran 'docker build'
+    [ ! -e "$TESTDIR/proj/-Check" ] || fail_with "a directory called -Check was made"
+    # A value after its name, a value joined to it, and switches around them.
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-upgrade -NoPathEdit -Prefix "$TESTDIR/else where/bin" -SrcDir:"$TESTDIR/src" -Force
+    assert_success
+    assert_file_exists "$TESTDIR/else where/bin/claude-sandbox.ps1"
+    assert_file_exists "$TESTDIR/src/Dockerfile"
+    assert_docker_ran 'docker build'
+    # The installer's own exit code is the launcher's.
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-upgrade -Runtime apptainer
+    assert_status 10
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-upgrade
+    assert_success
+}
+
+# --- account names docker does not take ---------------------------------------
+
+ps_name_hash() { printf '%s' "$1" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-8; }
+
+@test "ps: an account name with a capital gets an image name without one, and keeps its volumes" {
+    # docker refuses a capital in an image's name and takes one in a volume's.
+    export SANDBOX_FAKE_USER=Bob
+    ps_install claude
+    assert_success
+    assert_docker_ran '-t claude-sandbox-bob '
+    refute_docker_ran 'claude-sandbox-Bob'
+    assert_docker_ran 'volume create claude-config-Bob'
+    assert_docker_ran 'volume create claude-local-Bob'
+    assert_file_contains "$MANIFEST" 'image=claude-sandbox-bob'
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-profile work
+    assert_success
+    grep -qxF -- 'claude-sandbox-bob' "$FAKE_DOCKER_ARGV"
+    grep -qxF -- 'claude-profile-work-Bob:/home/agent/.claude' "$FAKE_DOCKER_ARGV"
+    grep -qxF -- 'claude-local-Bob:/home/agent/.local' "$FAKE_DOCKER_ARGV"
+    grep -qE -- '^claude-Bob-proj-work-[0-9]+$' "$FAKE_DOCKER_ARGV"
+    ps_install codex
+    assert_success
+    assert_docker_ran '-t codex-sandbox-bob '
+    assert_docker_ran 'codex-config-Bob:/cfg'
+}
+
+@test "ps: an account name with a space gets names docker takes, the same in the installer and the launcher" {
+    export SANDBOX_FAKE_USER='John Smith'
+    local h; h=$(ps_name_hash 'John Smith')
+    ps_install claude
+    assert_success
+    assert_docker_ran "-t claude-sandbox-john-smith-$h "
+    assert_docker_ran "volume create claude-config-John-Smith-$h"
+    refute_docker_ran 'John Smith'
+    docker volume create "claude-profile-work-John-Smith-$h" >/dev/null
+    docker volume create "claude-profile-home-John-Smith-$h" >/dev/null
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    grep -qxF -- "claude-sandbox-john-smith-$h" "$FAKE_DOCKER_ARGV"
+    grep -qxF -- "claude-config-John-Smith-$h:/home/agent/.claude" "$FAKE_DOCKER_ARGV"
+    grep -qE -- "^claude-John-Smith-$h-proj-[0-9]+\$" "$FAKE_DOCKER_ARGV"
+    if grep -q 'John Smith' "$FAKE_DOCKER_ARGV"; then fail_with "the name as it is reached docker"; fi
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_output_contains 'other profiles      home work'
+    ps_install claude -Uninstall -Purge -Yes
+    assert_docker_ran "volume rm claude-profile-work-John-Smith-$h"
+    assert_docker_ran "volume rm claude-config-John-Smith-$h"
+    # Two accounts that differ only in what is replaced stay two.
+    [ "$h" != "$(ps_name_hash 'John-Smith')" ]
+}
+
+@test "ps: every account name docker takes already is used as it is" {
+    # These work in v1.8.1, and the volumes hold logins: no name may move.
+    local u
+    for u in testuser bob.smith a_b a__b x--y 9lives; do
+        export SANDBOX_FAKE_USER=$u
+        : > "$FAKE_DOCKER_LOG"
+        ps_install claude -Force
+        assert_success
+        assert_docker_ran "-t claude-sandbox-$u "
+        assert_docker_ran "volume inspect claude-config-$u"
+    done
+    # Not one for an image, and fine for a volume: only the image's is changed.
+    for u in bob. _bob a..b; do
+        export SANDBOX_FAKE_USER=$u
+        : > "$FAKE_DOCKER_LOG"
+        ps_install claude -Force
+        assert_success
+        refute_docker_ran "-t claude-sandbox-$u "
+        assert_docker_ran "volume inspect claude-config-$u"
+    done
+}
+

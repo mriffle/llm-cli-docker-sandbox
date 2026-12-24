@@ -648,13 +648,21 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
     grep -q 'export -n "\${v?}"' "$REPO_ROOT/src/assets/launcher-apptainer.sh"
 }
 
-@test "PowerShell: a program whose stderr is redirected is run in Invoke-Native" {
-    # Windows PowerShell 5.1 makes an error of each line on it, and under the
-    # scripts' 'Stop' the first one ends them. No test on Linux can show that.
-    # A call may go on over several lines, so they are joined first.
+@test "PowerShell: the version the Windows side needs is one number, in the code, the shims and the docs" {
+    local v f
+    v=$(sed -n "s/^\$script:MinPowerShell = '\(.*\)'\$/\1/p" "$REPO_ROOT/src/ps/lib.ps1")
+    [ -n "$v" ] || fail_with "the installer names no version"
+    grep -qxF "\$MinPowerShell = '$v'" "$REPO_ROOT/src/ps/assets/launcher-common.ps1" || fail_with "the launcher needs another version than the installer's $v"
+    for f in src/ps/assets/claude-sandbox.cmd src/ps/assets/codex-sandbox.cmd README.md WINDOWS.md; do
+        grep -qF "PowerShell $v or later" "$REPO_ROOT/$f" || fail_with "$f does not say PowerShell $v or later"
+    done
+}
+
+@test "PowerShell: an installer ends through Stop-Installer, and nowhere with an exit of its own" {
+    # Piped into iex, `exit` closes the window the installer was typed in, and
+    # the message with it. One place decides whether it may.
     local bad
-    bad=$(cat "$REPO_ROOT"/src/ps/*.ps1 "$REPO_ROOT"/src/ps/assets/*.ps1 | grep -v '^[[:space:]]*#' \
-        | awk '{ if (sub(/`$/, "")) { printf "%s", $0 } else print }' \
-        | grep -E '2>(&1|\$null)' | grep -v 'Invoke-Native {.*2>') || true
-    [ -z "$bad" ] || fail_with "outside Invoke-Native: $bad"
+    bad=$(grep -nE '(^|[;{])[[:space:]]*exit([[:space:]]|$)' "$REPO_ROOT"/src/ps/lib.ps1 "$REPO_ROOT"/src/ps/claude.ps1 "$REPO_ROOT"/src/ps/codex.ps1 \
+        | grep -vF 'if (-not (Test-ExitClosesWindow)) { exit $Code }' || true)
+    [ -z "$bad" ] || fail_with "a bare exit: $bad"
 }

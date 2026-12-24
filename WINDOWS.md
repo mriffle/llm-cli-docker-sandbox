@@ -77,7 +77,15 @@ Then follow [the main README](README.md) for first-run login and daily use. tmux
 
 Workable, but you give up tmux. Docker Desktop is required, with its WSL2 *backend* — which it manages invisibly, so you still don't use WSL directly in this route. Containers, volumes and auth behave identically; only the launcher changes.
 
-### 1. Install Docker Desktop
+### 1. Install PowerShell 7 and Docker Desktop
+
+The installers and the launchers need **PowerShell 7.3 or later** (`pwsh`). The Windows PowerShell 5.1 that comes with Windows is not enough: it, and PowerShell up to 7.2, split an argument at a quote inside it when they start a program, so a value read from a project's git settings could have become options of `docker run`. Both refuse to run there, and say how to get a current one:
+
+```powershell
+winget install --id Microsoft.PowerShell --source winget
+```
+
+Then open **PowerShell 7** from the Start menu (or type `pwsh`), and use it for everything below.
 
 ```powershell
 winget install -e --id Docker.DockerDesktop
@@ -98,7 +106,7 @@ irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/instal
 
 Each installer writes `%USERPROFILE%\<agent>-sandbox\Dockerfile`, a launcher pair (`claude-sandbox.ps1` and a `claude-sandbox.cmd` shim) into `%USERPROFILE%\bin`, adds that directory to your user PATH, builds the image and creates the volumes. Open a new terminal afterwards so the PATH change takes effect.
 
-The `.cmd` shim means `claude-sandbox` works from both PowerShell and `cmd.exe`, and never trips PowerShell's execution policy — you don't need `Set-ExecutionPolicy` for this to work.
+The `.cmd` shim means `claude-sandbox` works from both PowerShell 7 and `cmd.exe` (where it starts `pwsh`), and never trips PowerShell's execution policy — you don't need `Set-ExecutionPolicy` for this to work. Typed in a Windows PowerShell 5.1 window, it tells you to use `pwsh` and starts nothing.
 
 To pass options, note that a piped script can't take arguments; create a script block instead:
 
@@ -123,6 +131,7 @@ A second account works here as it does everywhere else: `claude-sandbox --sandbo
 ### Native-route caveats
 
 - **Bind-mount performance.** Mounting Windows directories (`C:\...`) into Linux containers goes through a filesystem translation layer and is noticeably slower than Linux-native mounts — the same tax as `/mnt/c` in WSL, because under the hood it *is* the same mechanism. Heavy npm/cargo workloads feel it. This is the main reason Route A is recommended.
+- **Account names docker does not take.** The image and the volumes are named after your Windows account. Docker takes no capital letter in an image's name, so for `Bob` the image is `claude-sandbox-bob`, while the volumes keep the name as it is (`claude-config-Bob`). A name with a space or another character docker refuses in either gets dashes in their place and a few characters of a hash on the end, so that two accounts never share a login. `claude-sandbox --sandbox-doctor` shows the names in use.
 - **File ownership.** Docker Desktop papers over Linux UID/GID for Windows-mounted paths, so the UID-matching that the Linux installers do doesn't apply here — the PowerShell installers deliberately don't pass `--build-arg UID/GID`, and files the agent creates appear owned by you on the Windows side. Named volumes are still real Linux filesystems, so Codex's `config.toml` seeding still normalises ownership to the image's agent user. (In Route A, the UID matching matters and the shell installer handles it.)
 - **Your project's path inside the container.** The launcher mounts the project at the path it has on the host, so that each project keeps its own agent memory, session history and approvals rather than all of them sharing one identity. A Windows path is not a Linux path, so it is translated the way WSL translates it: `C:\Users\you\dev\thing` becomes `/mnt/c/Users/you/dev/thing`, and `\\server\share\thing` becomes `/mnt/unc/server/share/thing`. That deliberately matches Route A, so a folder on a Windows drive opened from PowerShell and from WSL is one project and not two. `SANDBOX_WORKDIR=/workspace` restores the old fixed mount if you need it. Paths given to `--sandbox-ro` and `--sandbox-rw` are translated the same way: `D:\data` is mounted at `/mnt/d/data`. `--sandbox-rw` refuses `%USERPROFILE%\AppData`, whose Startup folder runs programs at login, along with every hidden entry directly in your profile.
 - **No tmux.** There's no `--sandbox-tmux` on this route and no clean native detach/reattach equivalent. For detached long-running sessions, use Windows Terminal tabs left open, or run the sandbox under WSL after all.

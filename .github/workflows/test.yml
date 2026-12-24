@@ -192,9 +192,12 @@ jobs:
           # pwsh shell fails the step on a stale $LASTEXITCODE otherwise.
           exit 0
 
-      # The launcher itself, under both PowerShells a Windows user may have: the
-      # one that comes with Windows, and a current one. No docker is needed.
-      - name: The launcher under Windows PowerShell 5.1
+      # The launchers and installers themselves, under the two PowerShells a
+      # Windows user meets. The one that comes with Windows is refused, and the
+      # refusal has to be readable there. Under a current one, what reaches
+      # docker is compared argument for argument, through a stand-in that the
+      # test compiles. No docker is needed.
+      - name: Windows PowerShell 5.1 is refused, readably
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/windows/launcher.ps1
       - name: The launcher under a current PowerShell

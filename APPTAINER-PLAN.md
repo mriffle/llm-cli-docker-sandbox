@@ -200,6 +200,16 @@
 > the git fix handed a Docker user with two accounts the wrong one's token; and
 > that CI had failed. **What it found is fixed, on the owner's word ("Fix the
 > issues you found").** Nothing is released, and CI has to be run again.
+>
+> **The PowerShell fixes were audited (2026-12-24), and §8.8 is the record.**
+> The audit said not to release: Windows PowerShell 5.1, which §8.7 had just
+> made the launcher run under, does not keep a quote inside an argument, and
+> a git name planted in a project became options of `docker run`. **The owner
+> decided that the PowerShell side supports PowerShell 7.3 and later only
+> (D38)**, and that is built: the installer and both launchers refuse an older
+> one and say how to get a current one, and what had been added for 5.1 is
+> gone. The same work fixed six smaller things, four of them in v1.8.1 too
+> (§8.8). Nothing is released.
 
 ---
 
@@ -289,6 +299,8 @@ decision owed: GPU passthrough (§5.6) and login profiles (§5.3).
 | D36 | **A session's own files go under `$TMPDIR` when that is set, and under `/tmp` otherwise**, in both cases as `agent-sandbox-<uid>/`; `SANDBOX_SESSION_DIR` still names another place and wins (§5.6). Decided 2026-12-22, at the end of M2, which had been built with `/tmp` always, as §5.6 first said. | Owner's choice, over `/tmp` always. What was put to him: a scheduler gives each job a `TMPDIR` of its own and removes it with the job (§8.2), and a job killed at its time limit kills the launcher before it can clean up, on a node nobody may launch from again, so nothing would ever sweep what it left in `/tmp`. On a desktop `TMPDIR` is normally not set and nothing changes. |
 
 | D37 | **Only the Codex release in use and the one before it are kept** under Apptainer (§5.8). Decided 2026-12-23, after M2 was built that way and the audit (§8.5) asked whether it was acceptable where sessions run for days. | Owner's answer: "keeping only the current and previous codex releases is OK." What was put to him: a session that outlives two Codex releases loses the files it was started from, under its read-only bind. |
+
+| D38 | **The PowerShell side supports PowerShell 7.3 and later only.** The PowerShell installer and both launchers refuse anything older, with a message that gives the command to install a current one (`winget install --id Microsoft.PowerShell --source winget`). Decided 2026-12-24, after the audit of §8.8. | Owner's decision, over making Windows PowerShell 5.1 work. 5.1 does not escape a double quote inside an argument to a program. The launcher passes git's `user.name` to docker, and reads it in the project, whose `.git/config` an agent can write: under a real 5.1 one planted name became `--privileged` and `-v C:\Users:/host`. PowerShell 7.0 to 7.2 are documented to pass arguments the same way (not run), so v1.8.1 probably has the hole there today. v1.8.1 never started under 5.1 at all: its launcher did not parse. |
 
 ### 2.3 Settled by the implementer, not by the owner
 
@@ -691,6 +703,43 @@ implementer's:
   four terminal questions**, so that a run of it measures what a session
   now gets. Its earlier runs (§8.1, §8.2) loaded the filters without the
   `ioctl` rules.
+- **While building D38 (§8.8).** The decision and the nine things to do were
+  the owner's; these are how, and are not his:
+  - **Every option is refused under an old PowerShell**, `-Help` and
+    `--sandbox-version` too. The installer answers 78, as it does on a machine
+    that is not Windows; a launcher answers 1, as its other refusals do.
+  - **Where a pwsh of 7.3 or later is on `PATH`, the refusal points to it**
+    and leaves winget out. It asks that pwsh for its version to know.
+  - **The `.cmd` shim no longer falls back to `powershell`.** With no `pwsh`
+    it prints the same advice itself.
+  - **How the installer ends.** It calls `exit` when it was run from a file
+    or by `pwsh -Command` (`-File`, `-EncodedCommand` likewise), which it
+    reads off the process's command line. Anywhere else, a window somebody
+    typed `irm ... | iex` into, a window started with `-NoExit`, or a host
+    that is not the console, it stops without `exit` and leaves the code in
+    `$LASTEXITCODE`. That holds for `-Check`, `-Uninstall`, `-Help` and
+    `-Version` as well as for the refusals.
+  - **Both entry functions set `$PSNativeCommandArgumentPassing` to
+    `Standard`** (the owner asked for this to be considered) **and
+    `$PSNativeCommandUseErrorActionPreference` to false**, which the owner did
+    not mention: a session with it on would have ended the launcher at the
+    first docker that answered "no such image".
+  - **Account names.** A name docker takes is used unchanged. For an image a
+    capital is made small (`Bob` gives `claude-sandbox-bob`). Anything docker
+    still refuses becomes a dash, and the name then ends in eight characters
+    of the SHA-256 of the real one, so that `a b` and `a-b` stay two accounts
+    (`John Smith` gives `John-Smith-xxxxxxxx` in a volume's name). A
+    container's name follows the volume's rule.
+  - **git is asked for a credential from the system's directory**
+    (`[Environment]::SystemDirectory`, as the owner suggested), **with
+    `GIT_CEILING_DIRECTORIES` set to its parent**, which he did not: `C:\` is
+    above `C:\Windows\System32`, and may be the project.
+  - **`--sandbox-upgrade` reads its options as `-Name value`, `-Name:value`
+    or a bare `-Name`.** A value is the word after a name unless that word
+    begins with a dash.
+  - **Four test seams are new**: `SANDBOX_FAKE_PSVERSION` and
+    `SANDBOX_FAKE_PWSH` for the refusal, `SANDBOX_FAKE_SYSTEM_DIR` for where
+    git is asked, `SANDBOX_FAKE_INSTALLER` for `--sandbox-upgrade`.
 
 ## 3. What was measured (evidence)
 
@@ -2120,7 +2169,28 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
   there on purpose is told that no credential is stored. The user's own
   helpers answer as before, for the account that `credential.<url>.username`
   names there if it names one (§8.7). The PowerShell launcher likewise.
-- **On Windows without pwsh the launcher starts** (§8.7). It did not, in v1.8.1.
+- **On Windows, a PowerShell older than 7.3 is refused** (D38, §8.8), by the
+  installer and by both launchers, with the command that installs a current
+  one. **For somebody on PowerShell 7.0 to 7.2 this is a change**: v1.8.1
+  works for them, and after the upgrade they are told to update PowerShell
+  first. Under Windows PowerShell 5.1 nothing is lost: v1.8.1's installer ran
+  there, and its launcher did not parse. The `.cmd` shim no longer falls back
+  to `powershell` where there is no `pwsh`, and says the same thing itself.
+- **On Windows, from §8.8, each a fix to v1.8.1:**
+  - An account whose name has a capital letter can install, and one with a
+    space can install and start. Every name that works in v1.8.1 keeps its
+    image's name and its volumes' names.
+  - The installer piped into `iex` no longer closes the window when it
+    refuses, or after `-Check`, `-Uninstall`, `-Help` or `-Version`. Run by
+    `pwsh -File` or `pwsh -Command` it ends with the same exit codes as
+    before.
+  - `-Uninstall -Purge` deletes every login profile. With two or more it
+    deleted none.
+  - `--sandbox-upgrade -Check` checks. It ran a whole install with `-Check`
+    as the directory.
+  - A git name with an accented letter reaches the session as it is.
+  - The installed launcher begins with a byte order mark, three bytes that
+    v1.8.1's had not.
 - An error about Docker being unavailable gains a hint, **only on a machine
   where Apptainer is present** (D15). Everywhere else, macOS and Windows
   included, it is byte for byte today's.
@@ -3062,7 +3132,7 @@ one's tests failed.
 | Finding | How it was established | The fix |
 |---|---|---|
 | A session could stop or end the launcher with a signal to its own process group. The user's shell came back, and a process the session had put in another session read what was typed, a hidden password prompt included, with the proxy still up. | Run, on a pseudo-terminal. Docker: no. | A terminal of the session's own, or none (`apptainer_on_pty`, `apptainer_off_tty`). |
-| `git credential fill` was asked from the project and ran a helper that a session had left in `.git/config`, on the host. In v1.8.1 too, and under Docker. | Run, with a session that planted it, then `--sandbox-git`, then plain `--sandbox-doctor`; and v1.8.1's doctor. | Asked from `/` (`git_host_fill`), and in PowerShell from the drive's root. |
+| `git credential fill` was asked from the project and ran a helper that a session had left in `.git/config`, on the host. In v1.8.1 too, and under Docker. | Run, with a session that planted it, then `--sandbox-git`, then plain `--sandbox-doctor`; and v1.8.1's doctor. | Asked from `/` (`git_host_fill`), and in PowerShell from the drive's root (since §8.8, from the system's directory). |
 | A launch from *inside* the state directory was allowed. From `claude-shared/` a session swapped a link in, and 6 of 25 later launches showed a file of the user's home. §8.5 had this as "from inside a login's directory" and small. | Run. | Refused both ways round (`apptainer_mount_refusal`). |
 | A second address in one subnet, on an interface that is down, passed the own-address rule: the kernel names the first as the source. | Run in a network namespace: a service there was reached. | A bind to the address is tried as well (`canBind`). |
 | A session that ignores SIGTERM outlived its launcher. | Run: still writing to the project 5 s later. | SIGKILL after 3 s, what apptainer started with it. |
@@ -3130,9 +3200,11 @@ is what a Windows without pwsh has, the installed launcher did not parse, in
 v1.8.1 either. It had no byte order mark, and 5.1 took its dashes for quotes.
 Established by running 5.1. It has the mark now (`Get-LauncherText`), so on
 Windows an upgrade writes a launcher whose first three bytes are new.
-Two more things of 5.1's came out once it started, the second in CI: a line on
-the stderr of docker, git or `gh` ended the launcher (`Invoke-Native`), and in a
-console set to UTF-8 git was sent a byte order mark. Both reproduced under 5.1.
+Two more things of 5.1's came out once it started, and were worked round
+(`Invoke-Native`, and the console's input encoding). **Both workarounds are
+gone again, and 5.1 is not supported: §8.8.** Making the launcher start there
+is what exposed the hole that section is about. The mark stays, so that 5.1
+can read the launcher and be told what it needs.
 
 The PowerShell suite no longer runs on macOS. It runs twice on Linux, under 7.4
 and under a current pwsh, and `tests/windows/launcher.ps1` runs on real Windows
@@ -3156,6 +3228,42 @@ native Windows; the owner's cluster; a logged-in session.
 real-Apptainer tests; the PowerShell file whole under 7.4.6, 7.5.13, 7.6.11 and
 7.7.1; and `tests/windows/launcher.ps1` under a real Windows PowerShell 5.1. It
 fails on the code before, there and under 7.6.
+
+**CI at `c515f1a`:** all six jobs pass (run 51507435062).
+
+### 8.8 The audit of the PowerShell fixes (2026-12-24)
+
+Of commits `181d62e` to `c515f1a`, by a model that had not written them. It
+said not to release, for the first row below. The owner then decided D38, and
+listed what else was to be fixed. All of it is, each with a test that fails
+without it.
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| **Windows PowerShell 5.1 does not escape a quote inside an argument to a program.** The launcher passes git's `user.name` to docker as `-e GIT_CONFIG_VALUE_0=...`, and reads it in the project, whose `.git/config` a session writes. One planted name became `--privileged` and `-v C:\Users:/host`. PowerShell 7.0 to 7.2 are documented to do the same. | Run, under a real 5.1. 7.0 to 7.2: from the documentation. | D38: anything older than 7.3 is refused (`Assert-PowerShell`, in the installer and the launcher; the `.cmd` shim where there is no `pwsh`). What §8.7 added for 5.1 is removed. Both entry functions set `$PSNativeCommandArgumentPassing` themselves, because a session can still ask for the old way. |
+| `exit` in an installer piped into `iex` closes the window, and the message goes with it. Every refusal of the installer did this, and `-Check`. In v1.8.1 too. | Read. Run here, with a PowerShell that goes on reading its input. | `Stop-Installer`: `exit` only where it ends a file or a `pwsh -Command`; otherwise the code is left in `$LASTEXITCODE`. |
+| With the project at the root of a drive, the root is the project, and git was asked for a credential there: a planted helper could run. | Read, then run: a drive letter made with `subst` for the test. | Asked from the system's directory, with `GIT_CEILING_DIRECTORIES` on its parent (`Get-GitAskDir`). |
+| A credential helper whose path has a letter outside ASCII was not found on a console that is not UTF-8. New on this branch. A git name like José was garbled in v1.8.1 too. | Run, on a console set to code page 437. | git is read as UTF-8, and the console put back (`Invoke-Git`). |
+| `-Uninstall -Purge` with two or more profiles deleted none of them. In v1.8.1 too. | Run. `return ,$found` under `@(...)` is one entry. | The names are written out one at a time. |
+| `--sandbox-upgrade -Check` ran an install into a directory called `-Check`. In v1.8.1 too. | Read, then run. | The options are sorted into names and values (`Invoke-Upgrade`). |
+| A Windows account name with a capital letter made an image name docker refuses, and one with a space a volume name it refuses. In v1.8.1 too. | Run, with docker. | `Get-ImageUser`, `Get-VolumeUser`. A name that worked is unchanged. |
+| `tests/windows/launcher.ps1` could not have shown the first row: its docker was a batch file, which cannot say where an argument ends. Its check of the planted helper passed wherever git was asked, because a helper of the user's own answered first. | Read. | The stand-in is a program, compiled there, that records each argument. The planted helper is tried with no helper of the user's own, and then once where it must run, to show that it can. |
+
+**What was run** (WSL2; Windows 11 beside it):
+`tools/test.sh build lint unit intg`, passing (166 unit, 645 integration, 132
+of them the PowerShell file); that file whole under pwsh 7.3.12, 7.4.6 and
+7.6.11 on Linux; and `tests/windows/launcher.ps1` on
+real Windows under Windows PowerShell 5.1 (the refusals) and under pwsh 7.3.12
+and 7.6.11, unpacked into a temporary directory and not installed. Each new
+check was run against the code without its fix and failed there. On Windows
+that was done for three: where git is asked, how it is read, and how arguments
+are passed. **Not run:** PowerShell 7.0 to 7.2 (they are refused by their
+version, which the suite fakes); a real `irm ... | iex` typed into a real
+window; a real install on Windows, which has never been possible in CI.
+
+**Still the owner's:** whether `--sandbox-git` should say so when it passes
+over a credential helper that the repository itself configures. And what §8.5
+lists about the translator and the proxy.
 
 ## 9. Testing
 

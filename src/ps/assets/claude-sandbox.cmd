@@ -7,6 +7,9 @@ where pwsh >nul 2>nul
 if %ERRORLEVEL%==0 (
   pwsh -NoProfile -ExecutionPolicy Bypass -File "%SANDBOX_PS1%" %*
 ) else (
-  powershell -NoProfile -ExecutionPolicy Bypass -File "%SANDBOX_PS1%" %*
+  >&2 echo sandbox: claude-sandbox needs PowerShell 7.3 or later, and there is no pwsh on PATH.
+  >&2 echo sandbox:   Install it with:  winget install --id Microsoft.PowerShell --source winget
+  >&2 echo sandbox:   then run claude-sandbox again, in a new terminal.
+  exit /b 1
 )
 exit /b %ERRORLEVEL%

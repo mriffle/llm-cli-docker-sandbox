@@ -203,8 +203,19 @@ Windows containers and WSL1, and these are Linux images. That job therefore
 asserts the installer *refuses* correctly, and the PowerShell behavioural suite
 runs under `pwsh` on the Linux runner: twice, under the vendored 7.4 and under
 the runner's own, which is current. It skips on macOS. What can be asked of real
-Windows without docker is asked there, under both PowerShells a user may have
-(`tests/windows/launcher.ps1`: the launchers start, and the credential lookup).
+Windows without docker is asked there (`tests/windows/launcher.ps1`), under the
+two PowerShells a Windows user meets. Under Windows PowerShell 5.1: that the
+launchers and the installers refuse, in a window that stays open, and install
+nothing. Under a current pwsh: what reaches docker, argument for argument,
+through a stand-in compiled there, and the credential lookup with the real git.
+
+**The PowerShell side needs PowerShell 7.3 or later, and refuses anything
+older** (`Assert-PowerShell` in the installer and in the launcher, and the
+`.cmd` shim where there is no `pwsh`). Write it for 7.3 and later and carry
+nothing for an older one, with one exception: the whole of an installer and of
+a launcher must still *parse* under 5.1, because that is how the refusal gets
+said. So no `? :`, `??` or `&&` there. `SANDBOX_FAKE_PSVERSION` and
+`SANDBOX_FAKE_PWSH` let the Linux suite ask for the refusal.
 
 ## Bugs worth not reintroducing
 
@@ -595,7 +606,13 @@ Windows without docker is asked there, under both PowerShells a user may have
   `credential.<url>.username`, which is how somebody with two accounts on one
   host says whose a project is: the session was given the other account's
   token, and nothing said so. That one is data and not a command, and goes
-  into the request (`git config --get-urlmatch`).
+  into the request (`git config --get-urlmatch`). On Windows the place to ask
+  from is not the root of the drive, which is the project for somebody who
+  works there, but the system's directory, with `GIT_CEILING_DIRECTORIES` on
+  its parent: `C:\` is above it (`Get-GitAskDir`). A test of "the planted
+  helper did not run" needs a second half showing that it would have: with a
+  helper of the user's own answering first, the first version of that test
+  passed wherever git was asked.
 - **"Contains" is half of a refusal.** The check that keeps the state
   directory out of a session refused a path that takes it in, and not one
   inside it. A session started in `claude-shared/` put a link there, and the
@@ -619,19 +636,53 @@ Windows without docker is asked there, under both PowerShells a user may have
   peculiarity of macOS until the test was run under 7.5 on Linux. When a test
   fails on one runner alone, compare the versions of its tools first. Remove a
   variable with `Set-ProcessVariable NAME $null`.
+- **PowerShell before 7.3 does not pass a quote inside an argument.** Windows
+  PowerShell 5.1 and PowerShell 7.0 to 7.2 put an argument on a program's
+  command line without escaping the quotes in it, so the quote ends the
+  argument and the rest becomes arguments of its own. The launcher passes
+  git's `user.name` to docker, and reads it in the project, whose `.git/config`
+  a session writes: under a real 5.1, one planted name became `--privileged`
+  and `-v C:\Users:/host`. There is no fixing that from a script, so those
+  versions are refused. A session can still ask for the old way
+  (`$PSNativeCommandArgumentPassing = 'Legacy'`), and can make an error of a
+  program's non-zero exit (`$PSNativeCommandUseErrorActionPreference`), and
+  the launcher runs in the session that typed its name: both entry functions
+  set the two for themselves. A batch file cannot show any of this, because it
+  cannot say where one argument ends: the stand-in on Windows is a compiled
+  program, and the test starts every process with a command line it wrote
+  itself.
 - **Windows PowerShell 5.1 reads a script without a byte order mark in the
   machine's old code page.** The launcher has dashes in its messages, and the
   last byte of one is a closing quote there: up to v1.8.1 the installed
-  launcher did not parse on a machine with no pwsh, which is every Windows as
-  it comes. `Get-LauncherText` puts the mark in. Nothing had ever run it under
-  5.1; `tests/windows/launcher.ps1` does, on CI's Windows runner.
-- **5.1 does two more things of its own.** Each line a program writes to a
-  redirected stderr (`2>&1`, `2>$null` too) is an error, and under
-  `$ErrorActionPreference = 'Stop'` the first ends the script: a docker that
-  says "no such volume" did. Every program whose stderr is redirected is run in
-  `Invoke-Native { ... }`, and `tests/unit/docs.bats` fails on one that is not.
-  And in a console set to UTF-8, what is piped to a program begins with a byte
-  order mark, which git does not take for a protocol.
+  launcher did not parse in a 5.1 window, where typing its name runs the `.ps1`
+  and not the `.cmd`. It refuses 5.1 now, and has to parse there to say so:
+  `Get-LauncherText` puts the mark in.
+- **`exit` in a script piped into `iex` closes the window it was typed in.**
+  The installer is run as `irm ... | iex`, so every refusal it had, and
+  `-Check`, took the window and the message with it. `Stop-Installer` exits
+  only where that ends a file or a `pwsh -Command`, which it tells from
+  `$PSCommandPath` and the process's own command line; otherwise it leaves the
+  code in `$LASTEXITCODE` and throws, and `Invoke-Installer` catches. Do not
+  write a bare `exit` in `src/ps/lib.ps1` or the two installers.
+- **`return ,$list` and `@(...)` do not go together.** The comma makes the
+  list one object, so that an empty or single one survives the return, and
+  `@()` around the call then holds that one object: two profile volumes were
+  one name, and `-Purge` deleted neither. Write the items out and let the
+  caller collect them.
+- **An array splatted at a script block is positional.** `& $block @words`
+  gave `-Check` to the first parameter that takes a value. `Invoke-Upgrade`
+  sorts the words into a hashtable of names first.
+- **PowerShell reads a program's output in the console's encoding, and git
+  writes UTF-8.** On a console in an older code page a helper's path with an
+  accent in it was handed back to git as other letters. `Invoke-Git` sets the
+  console to UTF-8 for the call and puts it back; where there is no console
+  there is nothing to set.
+- **A Windows account name is not a docker name.** An image's name takes no
+  capital, and neither an image's nor a volume's takes a space, so `Bob` could
+  not install and `John Smith` could not start. `Get-ImageUser` and
+  `Get-VolumeUser`, the same in the installer and the launcher, change only a
+  name docker refuses: every name that worked keeps its volumes, which hold
+  the logins.
 - **The filters refuse two requests of `ioctl`, and must go on refusing
   them.** While a session was on the user's terminal, `ioctl(TIOCSTI)` let it
   type a command there and exit, and the user's shell ran it, outside every

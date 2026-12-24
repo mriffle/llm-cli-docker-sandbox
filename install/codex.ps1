@@ -46,7 +46,8 @@ $script:VolumeBasenames  = @('codex-config')
 # UID/GID build args; and WSL2 is a hard prerequisite because it is the
 # engine Docker Desktop runs Linux containers on.
 #
-# Test seams: SANDBOX_FAKE_HOME, SANDBOX_FAKE_PLATFORM, SANDBOX_FAKE_USER.
+# Test seams: SANDBOX_FAKE_HOME, SANDBOX_FAKE_PLATFORM, SANDBOX_FAKE_USER,
+# SANDBOX_FAKE_PSVERSION, SANDBOX_FAKE_PWSH.
 # ---------------------------------------------------------------------------
 
 $script:ExitMissingDocker = 10
@@ -76,7 +77,102 @@ function Remedy {
     Say ''
 }
 
-function Fail { param([string]$Text, [int]$Code = 1) Oops $Text; exit $Code }
+function Fail { param([string]$Text, [int]$Code = 1) Oops $Text; Stop-Installer $Code }
+
+# ---- how the installer ends -----------------------------------------------
+# Run from a file, or by `pwsh -Command`, the installer ends with `exit`, and
+# whoever started it reads the code. Piped into iex in a window somebody is
+# typing in, `exit` closes that window and takes the message with it. There the
+# installer stops where it is, with the code in $LASTEXITCODE: Stop-Installer
+# throws, and Invoke-Installer, which every installer ends in, catches it.
+
+$script:InstallerFile = $PSCommandPath
+$script:Stopped = $false
+
+# True when `exit` would close a window that goes on being used: the text was
+# not run from a file, and the process was not started to run one command.
+# PowerShell takes any unambiguous beginning of an option's name.
+function Test-ExitClosesWindow {
+    if ($script:InstallerFile) { return $false }
+    if ($Host.Name -ne 'ConsoleHost') { return $true }
+    foreach ($a in @([Environment]::GetCommandLineArgs() | Select-Object -Skip 1)) {
+        if ($a -notmatch '^(?:--?|/)(\w+)') { continue }
+        $k = $Matches[1].ToLowerInvariant()
+        if ($k.Length -ge 3 -and 'noexit'.StartsWith($k)) { return $true }
+        if ($k -eq 'ec' -or $k -eq 'cwa') { return $false }
+        foreach ($name in @('command', 'file', 'encodedcommand', 'commandwithargs')) {
+            if ($name.StartsWith($k)) { return $false }
+        }
+    }
+    return $true
+}
+
+function Stop-Installer {
+    param([int]$Code = 0)
+    if (-not (Test-ExitClosesWindow)) { exit $Code }
+    $global:LASTEXITCODE = $Code
+    $script:Stopped = $true
+    throw 'the installer has stopped'
+}
+
+# The window this runs in may have either of these set otherwise. The first
+# decides whether a quote inside an argument reaches docker as part of it; the
+# second would make an error of a docker that answers "no such image".
+function Invoke-Installer {
+    $PSNativeCommandArgumentPassing = 'Standard'
+    $PSNativeCommandUseErrorActionPreference = $false
+    try { Assert-PowerShell; Invoke-Main } catch { if (-not $script:Stopped) { throw } }
+}
+
+# ---- the PowerShell this needs ----------------------------------------------
+# 7.3 is the first PowerShell that hands a program an argument with a quote in
+# it whole. Before that the quote ended the argument, and what followed it
+# became arguments of its own: a git user.name, which a project's .git/config
+# sets, could add options to `docker run`. Windows PowerShell 5.1, which every
+# Windows has, is one of those, so all of this file has to stay something 5.1
+# can read: it is how the refusal gets said.
+$script:MinPowerShell = '7.3'
+
+function Get-PowerShellVersion {
+    if ($env:SANDBOX_FAKE_PSVERSION) { return $env:SANDBOX_FAKE_PSVERSION }
+    return "$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)"
+}
+
+# The version of the pwsh on PATH, or '' when there is none.
+function Get-PwshVersion {
+    if ($env:SANDBOX_FAKE_PWSH -eq 'none') { return '' }
+    if ($env:SANDBOX_FAKE_PWSH) { return $env:SANDBOX_FAKE_PWSH }
+    if (-not (Test-HaveCommand 'pwsh')) { return '' }
+    try { return "$(& pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()')".Trim() } catch { return '' }
+}
+
+# Said through the host, which shows it in every kind of window; the console's
+# own stream, which the rest of this file writes to, is not shown by all.
+function Assert-PowerShell {
+    $have = Get-PowerShellVersion
+    if ((Compare-Version $have $script:MinPowerShell) -ge 0) { return }
+    $name = if ((Compare-Version $have '6') -lt 0) { "Windows PowerShell $have" } else { "PowerShell $have" }
+    $other = Get-PwshVersion
+    $lines = @(
+        "error: This installer needs PowerShell $script:MinPowerShell or later, and this is $name.",
+        '       Older ones do not pass arguments to docker safely.',
+        '',
+        'How to fix:')
+    if ($other -and (Compare-Version $other $script:MinPowerShell) -ge 0) {
+        $lines += @(
+            "  1. PowerShell $other is installed on this machine. Start it:  pwsh",
+            '  2. Run the install command again there')
+    } else {
+        $lines += @(
+            '  1. Install a current PowerShell:',
+            '       winget install --id Microsoft.PowerShell --source winget',
+            '  2. Open it: "PowerShell 7" in the Start menu, or  pwsh  in a new terminal',
+            '  3. Run the install command again there')
+    }
+    $lines += @('', 'Nothing was installed.')
+    foreach ($line in $lines) { $Host.UI.WriteErrorLine($line) }
+    Stop-Installer $script:ExitUnsupported
+}
 
 function Test-HaveCommand { param([string]$Name) [bool](Get-Command $Name -ErrorAction SilentlyContinue) }
 
@@ -94,6 +190,34 @@ function Get-SandboxUser {
     return 'user'
 }
 
+# The account's name as docker takes it. A volume's name may hold letters of
+# either case, digits and _ . - and an image's no capitals, and its separators
+# only singly and between other characters. A Windows account may be called
+# "John Smith". A name docker takes is used as it is, which is every name that
+# has worked so far, and the volumes hold logins. A capital is made small for
+# the image. Anything else becomes a dash, and the name then ends in a few
+# digits of the hash of the real one, so that "a b" and "a-b" stay two
+# accounts. The launcher has the same two functions: change them together.
+function Get-NameHash {
+    param([string]$Text)
+    return (Get-StringSha256 $Text).Substring(0, 8)
+}
+
+function Get-VolumeUser {
+    $u = Get-SandboxUser
+    if ($u -cmatch '^[a-zA-Z0-9_.-]+$') { return $u }
+    return (($u -replace '[^a-zA-Z0-9_.-]+', '-').Trim('-') + '-' + (Get-NameHash $u)).TrimStart('-')
+}
+
+function Get-ImageUser {
+    $u = Get-SandboxUser
+    $valid = '^[a-z0-9]+((\.|__?|-+)[a-z0-9]+)*$'
+    if ($u -cmatch $valid) { return $u }
+    $l = $u.ToLowerInvariant()
+    if ($l -cmatch $valid) { return $l }
+    return (($l -replace '[^a-z0-9]+', '-').Trim('-') + '-' + (Get-NameHash $u)).TrimStart('-')
+}
+
 function Get-StateDir {
     if ($env:SANDBOX_STATE_DIR) { return $env:SANDBOX_STATE_DIR }
     if ($env:LOCALAPPDATA) { return (Join-Path $env:LOCALAPPDATA 'agent-sandbox') }
@@ -101,17 +225,6 @@ function Get-StateDir {
 }
 
 function Get-ManifestPath { Join-Path (Get-StateDir) "$script:Agent.manifest" }
-
-# Run a program whose errors are caught or thrown away here. Windows PowerShell
-# 5.1 makes an error of its own out of each line a program writes to a redirected
-# stderr, and under 'Stop' the first one ends the script: a docker that says "no
-# such image" would, and a gh that is not logged in. The preference is this
-# function's alone, and the block runs under it.
-function Invoke-Native {
-    param([scriptblock]$Command)
-    $ErrorActionPreference = 'Continue'
-    & $Command
-}
 
 # ---- hashing and atomic writes -------------------------------------------
 
@@ -134,10 +247,12 @@ function Get-FileSha {
 }
 
 # The launcher as it is written: with a byte order mark, the one file here that
-# has one. The .cmd beside it falls back to the PowerShell that comes with
-# Windows, 5.1, which takes a script without a mark to be in the machine's old
-# code page. There the last byte of a dash is a closing quote, and the launcher
-# did not parse. A character of the text, so that its hash is of what is written.
+# has one. The launcher refuses a PowerShell older than it needs, and has to be
+# read correctly to say so. Windows PowerShell 5.1, which is what a window is
+# unless pwsh was asked for, takes a script without a mark to be in the
+# machine's old code page: there the last byte of a dash is a closing quote,
+# and the launcher does not parse. A character of the text, so that its hash is
+# of what is written.
 function Get-LauncherText { return ([string][char]0xFEFF + $AssetLauncher) }
 
 # LF endings and no BOM: these files are read by Linux containers.
@@ -164,8 +279,7 @@ function Backup-File {
 
 function Test-IsWindows {
     if ($env:SANDBOX_FAKE_PLATFORM) { return $env:SANDBOX_FAKE_PLATFORM -eq 'windows' }
-    if ($null -ne (Get-Variable -Name IsWindows -ErrorAction SilentlyContinue)) { return $IsWindows }
-    return $true   # Windows PowerShell 5.1 has no $IsWindows
+    return $IsWindows
 }
 
 function Assert-Windows {
@@ -175,7 +289,7 @@ function Assert-Windows {
         "On Linux, macOS or inside WSL, use the shell installer instead:",
         "   curl -fsSL $script:RawBase/install/$script:Agent.sh | bash"
     )
-    exit $script:ExitUnsupported
+    Stop-Installer $script:ExitUnsupported
 }
 
 # Docker Desktop runs Linux containers on WSL2, so a missing or v1-only WSL
@@ -188,10 +302,10 @@ function Assert-Wsl2 {
             "Reboot when prompted, then finish the Ubuntu first-run setup",
             "Re-run this installer in a normal (non-admin) PowerShell"
         )
-        exit $script:ExitNoWsl
+        Stop-Installer $script:ExitNoWsl
     }
 
-    $listing = (Invoke-Native { & wsl.exe -l -v 2>&1 } | Out-String) -replace "`0", ''
+    $listing = (& wsl.exe -l -v 2>&1 | Out-String) -replace "`0", ''
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($listing)) {
         Warn "could not query WSL distributions; continuing"
         return
@@ -206,7 +320,7 @@ function Assert-Wsl2 {
             "Make it the default for new installs:  wsl --set-default-version 2",
             "Re-run this installer"
         )
-        exit $script:ExitNoWsl
+        Stop-Installer $script:ExitNoWsl
     }
 }
 
@@ -222,10 +336,10 @@ function Assert-Docker {
             "In Settings -> General, keep 'Use the WSL 2 based engine' enabled",
             "Re-run this installer"
         )
-        exit $script:ExitMissingDocker
+        Stop-Installer $script:ExitMissingDocker
     }
 
-    $info = (Invoke-Native { & docker info 2>&1 } | Out-String)
+    $info = (& docker info 2>&1 | Out-String)
     if ($LASTEXITCODE -ne 0) {
         Oops "Docker is installed but not responding."
         Say ''
@@ -235,10 +349,10 @@ function Assert-Docker {
             "Verify with:  docker info",
             "Re-run this installer"
         )
-        exit $script:ExitDockerUnreachable
+        Stop-Installer $script:ExitDockerUnreachable
     }
 
-    $osType = (Invoke-Native { & docker info -f '{{.OSType}}' 2>&1 } | Out-String).Trim()
+    $osType = (& docker info -f '{{.OSType}}' 2>&1 | Out-String).Trim()
     if ($osType -and $osType -ne 'linux') {
         Oops "Docker is in Windows-container mode; these images are Linux images."
         Remedy @(
@@ -246,18 +360,18 @@ function Assert-Docker {
             "Choose 'Switch to Linux containers...'",
             "Re-run this installer"
         )
-        exit $script:ExitDockerUnreachable
+        Stop-Installer $script:ExitDockerUnreachable
     }
 }
 
 # ---- docker helpers -------------------------------------------------------
 
-function Test-DockerImage { param([string]$Image) Invoke-Native { & docker image inspect $Image 2>&1 } | Out-Null; return $LASTEXITCODE -eq 0 }
-function Test-DockerVolume { param([string]$Volume) Invoke-Native { & docker volume inspect $Volume 2>&1 } | Out-Null; return $LASTEXITCODE -eq 0 }
+function Test-DockerImage { param([string]$Image) & docker image inspect $Image 2>&1 | Out-Null; return $LASTEXITCODE -eq 0 }
+function Test-DockerVolume { param([string]$Volume) & docker volume inspect $Volume 2>&1 | Out-Null; return $LASTEXITCODE -eq 0 }
 
 function Get-ImageLabel {
     param([string]$Image, [string]$Label)
-    $v = (Invoke-Native { & docker image inspect -f "{{index .Config.Labels `"$Label`"}}" $Image 2>&1 } | Out-String).Trim()
+    $v = (& docker image inspect -f "{{index .Config.Labels `"$Label`"}}" $Image 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) { return '' }
     return $v
 }
@@ -267,22 +381,20 @@ function Get-ImageLabel {
 # <agent>-profile-<name>-<user>, and a profile name is lowercase letters,
 # digits and _ only. A name with a dash in it is another user's volume (for
 # bob, claude-profile-a-work-bob is profile "a" of the user work-bob), and is
-# left alone.
+# left alone. One name at a time, for the caller to collect.
 function Get-ProfileVolumes {
     $prefix = "$script:Agent-profile-"
-    $suffix = "-$(Get-SandboxUser)"
-    $found = @()
-    $out = (Invoke-Native { & docker volume ls -q 2>&1 } | Out-String)
-    if ($LASTEXITCODE -ne 0) { return ,$found }
+    $suffix = "-$(Get-VolumeUser)"
+    $out = (& docker volume ls -q 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) { return }
     foreach ($v in ($out -split "`n")) {
         $v = "$v".Trim()
         if ($v.Length -le ($prefix.Length + $suffix.Length)) { continue }
         if (-not $v.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
         if (-not $v.EndsWith($suffix, [StringComparison]::Ordinal)) { continue }
         $name = $v.Substring($prefix.Length, $v.Length - $prefix.Length - $suffix.Length)
-        if ($name -cmatch '^[a-z0-9][a-z0-9_]{0,31}$') { $found += $v }
+        if ($name -cmatch '^[a-z0-9][a-z0-9_]{0,31}$') { $v }
     }
-    return ,$found
 }
 
 function New-DockerVolume {
@@ -297,7 +409,7 @@ function New-DockerVolume {
 # builds do not pass UID args, so this is whatever the Dockerfile defaulted to.
 function Get-ImageAgentUid {
     param([string]$Image)
-    $uid = (Invoke-Native { & docker run --rm --entrypoint id $Image -u 2>&1 } | Out-String).Trim()
+    $uid = (& docker run --rm --entrypoint id $Image -u 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -ne 0 -or $uid -notmatch '^\d+$') { return '1001' }
     return $uid
 }
@@ -459,12 +571,12 @@ function Assert-Runtime {
         Say ''
         Say 'Nothing was installed. Leave -Runtime out to set the sandbox up with Docker here.'
         # As the bash installer answers a runtime that is not installed.
-        exit 10
+        Stop-Installer 10
     }
     Oops "unknown runtime: $Name"
     Say '-Runtime takes docker, which is the only runtime on native Windows.'
     Say '(apptainer and all are for the bash installer, on Linux or under WSL2.)'
-    exit 64
+    Stop-Installer 64
 }
 
 # Apptainer is an opt-in part of the image (-WithApptainer). Re-running the
@@ -529,7 +641,7 @@ function Invoke-Build {
             "Re-run this installer to try again",
             "If it persists, open an issue at $script:RepoUrl/issues"
         )
-        exit 1
+        Stop-Installer 1
     }
     Ok "built $script:Image"
 }
@@ -614,6 +726,7 @@ $script:AgentName sandbox installer (v$script:InstallerVersion)
 
 Installs a Docker sandbox for running $script:AgentName in full-autonomy mode,
 where the only host path the agent can see is the directory you launch it from.
+Needs PowerShell $script:MinPowerShell or later (pwsh), to install and to run.
 
 Usage
   irm $script:RawBase/install/$script:Agent.ps1 | iex
@@ -669,7 +782,7 @@ function Invoke-Install {
 
     Invoke-AgentPreBuild
     Invoke-Build -ExtraArgs (Get-AgentBuildArgs)
-    foreach ($v in $script:VolumeBasenames) { New-DockerVolume "$v-$(Get-SandboxUser)" }
+    foreach ($v in $script:VolumeBasenames) { New-DockerVolume "$v-$(Get-VolumeUser)" }
     Invoke-AgentPostBuild
 
     Write-Manifest @{ shim_sha = (Get-FileSha (Join-Path $script:BinDirPath "$script:LauncherName.cmd")) }
@@ -723,7 +836,7 @@ function Invoke-Check {
     else { Write-Host "  PATH                $script:BinDirPath is not on your user PATH"; $rc = 1 }
 
     if (-not (Test-HaveCommand 'docker')) { Write-Host "  docker              not installed"; return 1 }
-    Invoke-Native { & docker info 2>&1 } | Out-Null
+    & docker info 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Host "  docker              installed but unreachable"; return 1 }
     Write-Host "  docker              ok"
 
@@ -735,11 +848,11 @@ function Invoke-Check {
     } else { Write-Host "  image               missing ($script:Image)"; $rc = 1 }
 
     foreach ($v in $script:VolumeBasenames) {
-        $vol = "$v-$(Get-SandboxUser)"
+        $vol = "$v-$(Get-VolumeUser)"
         if (Test-DockerVolume $vol) { Write-Host "  volume $vol present" }
         else { Write-Host "  volume $vol missing"; $rc = 1 }
     }
-    foreach ($vol in (Get-ProfileVolumes)) { Write-Host "  login profile       $vol" }
+    foreach ($vol in @(Get-ProfileVolumes)) { Write-Host "  login profile       $vol" }
 
     Show-AgentCheckExtra
 
@@ -772,7 +885,7 @@ function Invoke-Uninstall {
     Remove-AgentExtra
 
     if ((Test-HaveCommand 'docker') -and (Test-DockerImage $script:Image)) {
-        Invoke-Native { & docker image rm $script:Image 2>&1 } | Out-Null
+        & docker image rm $script:Image 2>&1 | Out-Null
         if ($LASTEXITCODE -eq 0) { Ok "removed image $script:Image" }
         else { Warn "could not remove image $script:Image (a container may still be using it)" }
     }
@@ -781,14 +894,14 @@ function Invoke-Uninstall {
         Say ''
         # Every login goes, the --sandbox-profile ones included: a credential
         # left behind in a volume nothing lists any more is the worst outcome.
-        $purgeVols = @($script:VolumeBasenames | ForEach-Object { "$_-$(Get-SandboxUser)" })
+        $purgeVols = @($script:VolumeBasenames | ForEach-Object { "$_-$(Get-VolumeUser)" })
         if (Test-HaveCommand 'docker') { $purgeVols += @(Get-ProfileVolumes) }
         Warn "-Purge will delete these volumes, including your $script:AgentName login:"
         foreach ($vol in $purgeVols) { Say "    $vol" }
         if (Confirm-Action 'Delete them?') {
             foreach ($vol in $purgeVols) {
                 if (-not (Test-DockerVolume $vol)) { continue }
-                Invoke-Native { & docker volume rm $vol 2>&1 } | Out-Null
+                & docker volume rm $vol 2>&1 | Out-Null
                 if ($LASTEXITCODE -eq 0) { Ok "removed volume $vol" } else { Warn "could not remove volume $vol" }
             }
         } else { Say 'Volumes kept.' }
@@ -942,15 +1055,74 @@ function Get-User {
     return 'user'
 }
 
-# Run a program whose errors are caught or thrown away here. Windows PowerShell
-# 5.1 makes an error of its own out of each line a program writes to a redirected
-# stderr, and under 'Stop' the first one ends the script: a docker that says "no
-# such image" would, and a gh that is not logged in. The preference is this
-# function's alone, and the block runs under it.
-function Invoke-Native {
-    param([scriptblock]$Command)
-    $ErrorActionPreference = 'Continue'
-    & $Command
+# The account's name as docker takes it: in a volume's or a container's name,
+# and in an image's, which may hold no capitals. A name docker takes is used
+# as it is. The installer has the same two functions and carries the note:
+# change them together.
+function Get-NameHash {
+    param([string]$Text)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return (($sha.ComputeHash([System.Text.UTF8Encoding]::new($false).GetBytes($Text)) | ForEach-Object { $_.ToString('x2') }) -join '').Substring(0, 8) }
+    finally { $sha.Dispose() }
+}
+
+function Get-VolumeUser {
+    $u = Get-User
+    if ($u -cmatch '^[a-zA-Z0-9_.-]+$') { return $u }
+    return (($u -replace '[^a-zA-Z0-9_.-]+', '-').Trim('-') + '-' + (Get-NameHash $u)).TrimStart('-')
+}
+
+function Get-ImageUser {
+    $u = Get-User
+    $valid = '^[a-z0-9]+((\.|__?|-+)[a-z0-9]+)*$'
+    if ($u -cmatch $valid) { return $u }
+    $l = $u.ToLowerInvariant()
+    if ($l -cmatch $valid) { return $l }
+    return (($l -replace '[^a-z0-9]+', '-').Trim('-') + '-' + (Get-NameHash $u)).TrimStart('-')
+}
+
+# --- the PowerShell this needs ---------------------------------------------
+# 7.3 is the first PowerShell that hands a program an argument with a quote in
+# it whole. Before that the quote ended the argument, and what followed it
+# became arguments of its own: a git user.name, which the project's
+# .git/config sets and a session can write, could add options to `docker run`.
+# Windows PowerShell 5.1, which every Windows has, is one of those, and it is
+# what runs this file when the launcher's name is typed in a window of its
+# own. So all of this file has to stay something 5.1 can read, and it is
+# installed with a byte order mark for that: it is how the refusal gets said.
+$MinPowerShell = '7.3'
+
+function Get-PowerShellVersion {
+    if ($env:SANDBOX_FAKE_PSVERSION) { return $env:SANDBOX_FAKE_PSVERSION }
+    return "$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)"
+}
+
+# The version of the pwsh on PATH, or '' when there is none.
+function Get-PwshVersion {
+    if ($env:SANDBOX_FAKE_PWSH -eq 'none') { return '' }
+    if ($env:SANDBOX_FAKE_PWSH) { return $env:SANDBOX_FAKE_PWSH }
+    if (-not (Get-Command pwsh -ErrorAction SilentlyContinue)) { return '' }
+    try { return "$(& pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()')".Trim() } catch { return '' }
+}
+
+# Said through the host, which shows it in every kind of window.
+function Assert-PowerShell {
+    $have = Get-PowerShellVersion
+    if ((Compare-SandboxVersion $have $MinPowerShell) -ge 0) { return }
+    $name = if ((Compare-SandboxVersion $have '6') -lt 0) { "Windows PowerShell $have" } else { "PowerShell $have" }
+    $other = Get-PwshVersion
+    $lines = @(
+        "$LauncherName needs PowerShell $MinPowerShell or later, and this is $name.",
+        '  Older ones do not pass arguments to docker safely. Nothing was started.')
+    if ($other -and (Compare-SandboxVersion $other $MinPowerShell) -ge 0) {
+        $lines += "  PowerShell $other is installed on this machine: start it with  pwsh  and run $LauncherName there."
+    } else {
+        $lines += @(
+            '  Install a current one with:  winget install --id Microsoft.PowerShell --source winget',
+            "  then run $LauncherName in it: `"PowerShell 7`" in the Start menu, or  pwsh  in a new terminal.")
+    }
+    foreach ($line in $lines) { $Host.UI.WriteErrorLine("sandbox: $line") }
+    exit 1
 }
 
 # --- login profiles --------------------------------------------------------
@@ -973,8 +1145,8 @@ function Test-ProfileName {
 # contain dashes, so claude-config-bob-work could be bob's profile "work" or
 # the default login of a user called bob-work.
 function Get-ConfigVolumeName {
-    if ($script:SandboxProfile) { return "$Agent-profile-$($script:SandboxProfile)-$(Get-User)" }
-    return "$Agent-config-$(Get-User)"
+    if ($script:SandboxProfile) { return "$Agent-profile-$($script:SandboxProfile)-$(Get-VolumeUser)" }
+    return "$Agent-config-$(Get-VolumeUser)"
 }
 
 # This user's profiles for this agent. A name that does not validate is
@@ -982,9 +1154,9 @@ function Get-ConfigVolumeName {
 # "a-work", and is in fact profile "a" of the user work-bob.
 function Get-ProfileNames {
     $prefix = "$Agent-profile-"
-    $suffix = "-$(Get-User)"
+    $suffix = "-$(Get-VolumeUser)"
     $names = @()
-    $out = (Invoke-Native { & docker volume ls -q 2>&1 } | Out-String)
+    $out = (& docker volume ls -q 2>&1 | Out-String)
     if ($LASTEXITCODE -ne 0) { return ,$names }
     foreach ($v in ($out -split "`n")) {
         $v = "$v".Trim()
@@ -1008,14 +1180,14 @@ function Get-ProfileNames {
 function Assert-ProfileVolume {
     if (-not $script:SandboxProfile) { return }
     Initialize-AgentProfile
-    Invoke-Native { & docker volume inspect $script:ConfigVol 2>&1 } | Out-Null
+    & docker volume inspect $script:ConfigVol 2>&1 | Out-Null
     if ($LASTEXITCODE -eq 0) {
         Write-Note "profile $($script:SandboxProfile)"
         return
     }
     Write-Note "profile $($script:SandboxProfile) is new: it starts with no login and no settings of its own"
     Write-Note "  (not the name you meant? remove it with: $LauncherName --sandbox-delete-profile $($script:SandboxProfile))"
-    Invoke-Native { & docker volume create $script:ConfigVol 2>&1 } | Out-Null
+    & docker volume create $script:ConfigVol 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { Stop-Launcher "could not create the docker volume $($script:ConfigVol)" }
 }
 
@@ -1027,7 +1199,7 @@ function Initialize-AgentProfile { }
 # daemon have agreed to speak, so it is too low when either of them is too old.
 $script:DockerSubpathApi = '1.45'
 function Get-DockerApiVersion {
-    $v = (Invoke-Native { & docker version -f '{{.Client.APIVersion}}' 2>&1 } | Out-String).Trim()
+    $v = (& docker version -f '{{.Client.APIVersion}}' 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) { return '' }
     return $v
 }
@@ -1158,9 +1330,9 @@ function Assert-Image {
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
         Stop-Launcher "docker is not installed or not on PATH — see $RepoUrl"
     }
-    Invoke-Native { & docker image inspect $Image 2>&1 } | Out-Null
+    & docker image inspect $Image 2>&1 | Out-Null
     if ($LASTEXITCODE -eq 0) { return }
-    Invoke-Native { & docker info 2>&1 } | Out-Null
+    & docker info 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Stop-Launcher "cannot reach the docker daemon — is Docker Desktop running?"
     }
@@ -1207,10 +1379,24 @@ function Get-GitCredHelper {
            '" "$SANDBOX_GIT_TOKEN' + $Suffix + '"; }; f'
 }
 
+# git writes UTF-8 whatever the console is set to, and PowerShell reads a
+# program's output in the console's encoding. On a console in an older code
+# page a name like José arrived as other letters, and so did the path of a
+# credential helper kept under such a name, which git then could not find. So
+# git is read, and written to, as UTF-8, and the console is put back as it
+# was. Where there is no console to set, there is none to read wrongly.
+function Invoke-Git {
+    param([scriptblock]$Command)
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $console = [Console]::OutputEncoding
+    try { [Console]::OutputEncoding = $OutputEncoding } catch { return (& $Command) }
+    try { & $Command } finally { [Console]::OutputEncoding = $console }
+}
+
 function Get-GitConfigValue {
     param([string]$Key)
     # `git config --get` exits 1 for an unset key; that is normal, not an error.
-    $v = (Invoke-Native { & git config --get $Key 2>$null } | Out-String).Trim()
+    $v = (Invoke-Git { & git config --get $Key 2>$null } | Out-String).Trim()
     if ($LASTEXITCODE -ne 0) { return '' }
     return $v
 }
@@ -1234,7 +1420,7 @@ function Get-GitOriginHosts {
     $script:GitHostsBelow = $false
     $found = @()
 
-    $url = (Invoke-Native { & git config --get remote.origin.url 2>$null } | Out-String).Trim()
+    $url = (Invoke-Git { & git config --get remote.origin.url 2>$null } | Out-String).Trim()
     if ($LASTEXITCODE -eq 0 -and $url) {
         $h = Get-GitUrlHost $url
         if ($h) { $found += $h }
@@ -1246,7 +1432,7 @@ function Get-GitOriginHosts {
         # A .git entry first, so git is never asked about a plain directory —
         # there it would answer for whatever repository encloses this one.
         if (-not (Test-Path -LiteralPath (Join-Path $d.FullName '.git'))) { continue }
-        $url = (Invoke-Native { & git -C $d.FullName config --get remote.origin.url 2>$null } | Out-String).Trim()
+        $url = (Invoke-Git { & git -C $d.FullName config --get remote.origin.url 2>$null } | Out-String).Trim()
         if ($LASTEXITCODE -ne 0 -or -not $url) { continue }
         $h = Get-GitUrlHost $url
         if ($h -and ($found -cnotcontains $h)) { $found += $h }
@@ -1258,7 +1444,7 @@ function Get-GitOriginHosts {
 # each as "key`nvalue". Nothing from a git that cannot say whose a setting is.
 function Get-GitCredentialSettings {
     param([string]$Dir)
-    $text = (Invoke-Native { & git -C $Dir config --show-scope -z --get-regexp '^credential\.' 2>$null }) -join "`n"
+    $text = (Invoke-Git { & git -C $Dir config --show-scope -z --get-regexp '^credential\.' 2>$null }) -join "`n"
     $fields = @($text -split "`0")
     for ($i = 0; $i + 1 -lt $fields.Count; $i += 2) {
         if ($fields[$i] -cin @('system', 'global', 'command')) { $fields[$i + 1] }
@@ -1276,6 +1462,19 @@ function Set-ProcessVariable {
     else { [Environment]::SetEnvironmentVariable($Name, [string]$Value) }
 }
 
+# Where git is asked for a credential: a directory no session can write. git
+# runs whatever the repository it is started in names as a credential helper,
+# and the project's .git\config is the session's to write. So not the project,
+# and not the root of its drive either, which is the project for somebody who
+# works there: the system's own directory, which only an administrator
+# changes. pwsh on Linux, where the tests run, has none, and gets the root as
+# the shell launcher does. SANDBOX_FAKE_SYSTEM_DIR is a test seam.
+function Get-GitAskDir {
+    if ($env:SANDBOX_FAKE_SYSTEM_DIR) { return $env:SANDBOX_FAKE_SYSTEM_DIR }
+    if ([Environment]::SystemDirectory) { return [Environment]::SystemDirectory }
+    return '/'
+}
+
 # Returns @(user, token), or @() when nothing is available.
 function Get-GitCredential {
     param([string]$GitHost)
@@ -1283,7 +1482,7 @@ function Get-GitCredential {
     if ($GitHost -eq 'github.com' -and $envToken) { return @('x-access-token', $envToken) }
 
     if (Get-Command gh -ErrorAction SilentlyContinue) {
-        $t = (Invoke-Native { & gh auth token --hostname $GitHost 2>$null } | Out-String).Trim()
+        $t = (& gh auth token --hostname $GitHost 2>$null | Out-String).Trim()
         if ($LASTEXITCODE -eq 0 -and $t) { return @('x-access-token', $t) }
     }
 
@@ -1291,9 +1490,8 @@ function Get-GitCredential {
     # Manager. GIT_TERMINAL_PROMPT=0 keeps a missing credential from turning the
     # launch into a hang.
     #
-    # Asked from the root of the drive, outside every repository, because git
-    # runs whatever the repository it is started in names as a credential
-    # helper, and the project's .git\config is the session's to write. See
+    # Asked from outside every repository (Get-GitAskDir), and git is kept
+    # from looking for one above that directory: C:\ may be the project. See
     # git_host_fill in the shell launcher, which this mirrors: the user's own
     # settings that depend on the project (includeIf) are read here and handed
     # over in the environment.
@@ -1302,7 +1500,6 @@ function Get-GitCredential {
     # its own `-c key=value`, each in single quotes. Not in a GIT_CONFIG_VALUE_n
     # each: an empty value is how a setting clears the helpers before it, and up
     # to .NET 8 a variable cannot be given one.
-    $encoding = $null
     $saved = @{}
     $set = {
         param($Name, $Value)
@@ -1310,10 +1507,10 @@ function Get-GitCredential {
         Set-ProcessVariable $Name $Value
     }
     try {
-        $root = [IO.Path]::GetPathRoot((Get-Location -PSProvider FileSystem).ProviderPath)
+        $dir = Get-GitAskDir
         # Whose account the project belongs to: the one setting taken from the
         # repository as well, because it only names somebody.
-        $user = (Invoke-Native { & git config --get-urlmatch credential.username "https://$GitHost" 2>$null } | Out-String).Trim()
+        $user = (Invoke-Git { & git config --get-urlmatch credential.username "https://$GitHost" 2>$null } | Out-String).Trim()
         $ask = "protocol=https`nhost=$GitHost`n"
         if ($user -and $user -notmatch '[\r\n]') { $ask += "username=$user`n" }
         # The empty value first, so that no helper is asked twice.
@@ -1331,18 +1528,12 @@ function Get-GitCredential {
             & $set 'GIT_CONFIG_PARAMETERS' ($params -join ' ')
         }
         foreach ($name in @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')) { & $set $name $null }
+        $above = [IO.Path]::GetDirectoryName($dir)
+        if ($above) { & $set 'GIT_CEILING_DIRECTORIES' $above.Replace('\', '/') }
         & $set 'GIT_TERMINAL_PROMPT' '0'
-        # In a console set to UTF-8, Windows PowerShell 5.1 begins what it pipes
-        # to a program with a byte order mark, and git finds no protocol in
-        # that. The console's own setting is put back below.
-        if ([Console]::InputEncoding.GetPreamble().Length -gt 0) {
-            $encoding = [Console]::InputEncoding
-            [Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false
-        }
-        $out = (Invoke-Native { "$ask`n" | & git -C $root credential fill 2>$null } | Out-String)
+        $out = (Invoke-Git { "$ask`n" | & git -C $dir credential fill 2>$null } | Out-String)
     } catch { $out = '' } finally {
         foreach ($name in @($saved.Keys)) { Set-ProcessVariable $name $saved[$name] }
-        if ($encoding) { [Console]::InputEncoding = $encoding }
     }
 
     $u = ''; $p = ''
@@ -1551,12 +1742,10 @@ function Invoke-GpuProbe {
     # line's text; "$_" is not, because an *empty* line stringifies as
     # "System.Management.Automation.RemoteException", and docker puts one right
     # before its footer, where it would pass for the reason.
-    try {
-        $lines = @(Invoke-Native { & docker run --rm --gpus all --cap-drop=ALL --security-opt=no-new-privileges `
-                       $Image nvidia-smi -L 2>&1 } | ForEach-Object {
-                           if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
-                       })
-    } catch { $lines = @($_.Exception.Message) }
+    $lines = @(& docker run --rm --gpus all --cap-drop=ALL --security-opt=no-new-privileges `
+                   $Image nvidia-smi -L 2>&1 | ForEach-Object {
+                       if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
+                   })
     $lines = @($lines | ForEach-Object { $_ -split "`r?`n" } |
                Where-Object { $_.Trim() -and $_ -notlike "Run 'docker run --help'*" })
     $names = @()
@@ -1993,7 +2182,7 @@ function Write-SeccompProfile {
 }
 
 function Test-ImageHasApptainer {
-    $v = (Invoke-Native { & docker image inspect -f '{{index .Config.Labels "sandbox.apptainer"}}' $Image 2>$null } | Out-String).Trim()
+    $v = (& docker image inspect -f '{{index .Config.Labels "sandbox.apptainer"}}' $Image 2>$null | Out-String).Trim()
     return ($LASTEXITCODE -eq 0 -and [bool]$v)
 }
 
@@ -2003,14 +2192,11 @@ function Test-ImageHasApptainer {
 # See Invoke-GpuProbe for why stderr lines are read through Exception.Message.
 function Invoke-NestProbe {
     param([string[]]$Options)
-    $ok = $false
-    try {
-        $lines = @(Invoke-Native { & docker run --rm @Options --cap-drop=ALL --security-opt=no-new-privileges `
-                       $Image unshare -Urpfm --mount-proc true 2>&1 } | ForEach-Object {
-                           if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
-                       })
-        $ok = ($LASTEXITCODE -eq 0)
-    } catch { $lines = @($_.Exception.Message) }
+    $lines = @(& docker run --rm @Options --cap-drop=ALL --security-opt=no-new-privileges `
+                   $Image unshare -Urpfm --mount-proc true 2>&1 | ForEach-Object {
+                       if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
+                   })
+    $ok = ($LASTEXITCODE -eq 0)
     $lines = @($lines | ForEach-Object { $_ -split "`r?`n" } |
                Where-Object { $_.Trim() -and $_ -notlike "Run 'docker run --help'*" })
     $err = ''
@@ -2030,7 +2216,7 @@ function Resolve-NestArgs {
     }
     $base = @("--security-opt=seccomp=$file", '--security-opt=systempaths=unconfined', '--device=/dev/fuse')
 
-    $secopts = (Invoke-Native { & docker info --format '{{.SecurityOptions}}' 2>$null } | Out-String)
+    $secopts = (& docker info --format '{{.SecurityOptions}}' 2>$null | Out-String)
     if ($secopts -notmatch 'name=apparmor') {
         $p = Invoke-NestProbe $base
         if ($p.Ok) { $r.Ok = $true; $r.Args = $base; return $r }
@@ -2120,7 +2306,7 @@ function Get-NestArgs {
 function Invoke-Container {
     param([string[]]$Passthrough)
     $profilePart = if ($script:SandboxProfile) { "-$($script:SandboxProfile)" } else { '' }
-    $name = "$Agent-$(Get-User)-$(Get-ProjectSlug)$profilePart-$([DateTimeOffset]::Now.ToUnixTimeSeconds())"
+    $name = "$Agent-$(Get-VolumeUser)-$(Get-ProjectSlug)$profilePart-$([DateTimeOffset]::Now.ToUnixTimeSeconds())"
     $workdir = Get-ContainerWorkdir
     # --init puts docker-init (tini) at PID 1, so processes orphaned inside the
     # container are reaped. With the agent at PID 1 they stayed zombies, since
@@ -2151,7 +2337,7 @@ function Get-ProfileLoginStatus { param([string]$Volume) return @() }
 function Show-OneProfile {
     param([string]$Name, [string]$Volume)
     Write-Host ("  {0,-14} {1}" -f $Name, $Volume)
-    Invoke-Native { & docker volume inspect $Volume 2>&1 } | Out-Null
+    & docker volume inspect $Volume 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "                 no volume yet: never used"
         return
@@ -2165,9 +2351,9 @@ function Show-OneProfile {
 function Show-Profiles {
     Assert-Image
     Write-Host "$AgentName logins for $(Get-User)"
-    Show-OneProfile 'default' "$Agent-config-$(Get-User)"
+    Show-OneProfile 'default' "$Agent-config-$(Get-VolumeUser)"
     foreach ($name in (Get-ProfileNames)) {
-        Show-OneProfile $name "$Agent-profile-$name-$(Get-User)"
+        Show-OneProfile $name "$Agent-profile-$name-$(Get-VolumeUser)"
     }
     Write-Host ''
     Write-Host 'Use one with --sandbox-profile NAME; remove one with --sandbox-delete-profile NAME.'
@@ -2188,8 +2374,8 @@ function Remove-Profile {
         Stop-Launcher "  to remove the sandbox and every login: the installer's -Uninstall -Purge"
     }
     if (-not (Test-ProfileName $Name)) { Stop-Launcher "`"$Name`" is not a profile name" }
-    $vol = "$Agent-profile-$Name-$(Get-User)"
-    Invoke-Native { & docker volume inspect $vol 2>&1 } | Out-Null
+    $vol = "$Agent-profile-$Name-$(Get-VolumeUser)"
+    & docker volume inspect $vol 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Note "there is no profile called $Name"
         Stop-Launcher "  $LauncherName --sandbox-list-profiles shows the ones there are"
@@ -2202,7 +2388,7 @@ function Remove-Profile {
         $reply = Read-Host 'sandbox: delete it? [y/N]'
         if ($reply -notmatch '^(y|yes)$') { Write-Note 'kept'; exit 1 }
     }
-    $out = (Invoke-Native { & docker volume rm $vol 2>&1 } |
+    $out = (& docker volume rm $vol 2>&1 |
         ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } } |
         Out-String).Trim()
     if ($LASTEXITCODE -eq 0) { Write-Note "deleted profile $Name"; exit 0 }
@@ -2243,13 +2429,13 @@ function Show-Doctor {
     if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
         Write-Host "  docker              NOT INSTALLED"; return
     }
-    Invoke-Native { & docker info 2>&1 } | Out-Null
+    & docker info 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Host "  docker              UNREACHABLE"; return }
     Write-Host "  docker              ok"
 
-    Invoke-Native { & docker image inspect $Image 2>&1 } | Out-Null
+    & docker image inspect $Image 2>&1 | Out-Null
     if ($LASTEXITCODE -eq 0) {
-        $built = (Invoke-Native { & docker image inspect -f '{{index .Config.Labels "sandbox.installer_version"}}' $Image 2>&1 } | Out-String).Trim()
+        $built = (& docker image inspect -f '{{index .Config.Labels "sandbox.installer_version"}}' $Image 2>&1 | Out-String).Trim()
         Write-Host "  image               $Image"
         Write-Host "  image built by      installer v$built"
     } else {
@@ -2257,7 +2443,7 @@ function Show-Doctor {
     }
 
     # Whether a session would get a GPU, probed whatever the host gate says.
-    Invoke-Native { & docker image inspect $Image 2>&1 } | Out-Null
+    & docker image inspect $Image 2>&1 | Out-Null
     if ($LASTEXITCODE -eq 0) {
         $probe = Invoke-GpuProbe
         if ($probe.Names) {
@@ -2277,7 +2463,7 @@ function Show-Doctor {
 
     # Whether --sandbox-apptainer would work, and whether there is an Apptainer
     # for it to run. Probed whether or not the flag was given.
-    Invoke-Native { & docker image inspect $Image 2>&1 } | Out-Null
+    & docker image inspect $Image 2>&1 | Out-Null
     if ($LASTEXITCODE -eq 0) {
         if (Test-ImageHasApptainer) { Write-Host "  apptainer in image  yes" }
         else { Write-Host "  apptainer in image  no — re-run the installer with -WithApptainer to add it" }
@@ -2300,7 +2486,7 @@ function Show-Doctor {
     }
 
     foreach ($v in $Volumes) {
-        Invoke-Native { & docker volume inspect $v 2>&1 } | Out-Null
+        & docker volume inspect $v 2>&1 | Out-Null
         if ($LASTEXITCODE -eq 0) { Write-Host "  volume $v ok" }
         elseif ($script:SandboxProfile -and $v -eq $ConfigVol) {
             Write-Host "  volume $v not created yet — the first launch under this profile does it"
@@ -2337,9 +2523,9 @@ function Show-Doctor {
     # directory named for the old fixed mount. Nothing can attribute any of it
     # back to a project, so it is reported, never migrated.
     if ($Agent -eq 'claude') {
-        Invoke-Native { & docker image inspect $Image 2>&1 } | Out-Null
+        & docker image inspect $Image 2>&1 | Out-Null
         if ($LASTEXITCODE -eq 0) {
-            Invoke-Native { & docker run --rm --user 0:0 -v "${ConfigVol}:/v" $Image sh -c 'test -d /v/projects/-workspace' 2>&1 } | Out-Null
+            & docker run --rm --user 0:0 -v "${ConfigVol}:/v" $Image sh -c 'test -d /v/projects/-workspace' 2>&1 | Out-Null
             if ($LASTEXITCODE -eq 0) {
                 Write-Host "  legacy state        projects/-workspace holds sessions and memory recorded"
                 Write-Host "                      before the mount mirrored the host path, pooled across"
@@ -2396,11 +2582,29 @@ function Show-Doctor {
     } catch { }
 }
 
+# The installer's options arrive as words, and words handed to a script block
+# one after another are taken by position: -Check became the value of the
+# first parameter that takes one. So they are sorted into names and values
+# first: "-Name value", "-Name:value", and a bare "-Name" for a switch, where
+# a value is the word after a name unless it begins with a dash itself.
+# SANDBOX_FAKE_INSTALLER is a test seam: a file to run in place of the download.
 function Invoke-Upgrade {
     param([string[]]$Passthrough)
+    $named = @{}
+    $loose = @()
+    for ($i = 0; $i -lt $Passthrough.Count; $i++) {
+        $m = [regex]::Match($Passthrough[$i], '^-([A-Za-z]\w*)(?::(.*))?$', 'Singleline')
+        if (-not $m.Success) { $loose += $Passthrough[$i] }
+        elseif ($m.Groups[2].Success) { $named[$m.Groups[1].Value] = $m.Groups[2].Value }
+        elseif ($i + 1 -lt $Passthrough.Count -and $Passthrough[$i + 1] -notlike '-*') {
+            $named[$m.Groups[1].Value] = $Passthrough[++$i]
+        }
+        else { $named[$m.Groups[1].Value] = $true }
+    }
     Write-Note "fetching the latest installer from $RawBase"
-    $script = Invoke-RestMethod -Uri "$RawBase/install/$Agent.ps1"
-    & ([scriptblock]::Create($script)) @Passthrough
+    $script = if ($env:SANDBOX_FAKE_INSTALLER) { Get-Content -Raw -LiteralPath $env:SANDBOX_FAKE_INSTALLER }
+              else { Invoke-RestMethod -Uri "$RawBase/install/$Agent.ps1" }
+    & ([scriptblock]::Create($script)) @named @loose
     exit $LASTEXITCODE
 }
 
@@ -2563,6 +2767,13 @@ function Get-RuntimeRefusal {
 }
 
 function Invoke-LauncherMain {
+    Assert-PowerShell
+    # The window this runs in may have either of these set otherwise. The
+    # first decides whether a quote inside an argument reaches docker as part
+    # of it; the second would make an error of a docker that answers "no such
+    # image".
+    $PSNativeCommandArgumentPassing = 'Standard'
+    $PSNativeCommandUseErrorActionPreference = $false
     $rest = @($args)
     # Consumed before the dispatch below, so the flags compose in any order and
     # still only count at the front: the loop stops at the first argument that
@@ -2695,7 +2906,7 @@ function Invoke-LauncherMain {
     Invoke-Container -Passthrough $rest
 }
 
-$Image = "codex-sandbox-$(Get-User)"
+$Image = "codex-sandbox-$(Get-ImageUser)"
 
 # Called by Invoke-LauncherMain once it knows the login profile: the config
 # volume is the login, so --sandbox-profile picks a different one.
@@ -2707,8 +2918,8 @@ function Set-AgentVolumes {
 
 function Get-ProfileLoginStatus {
     param([string]$Volume)
-    return @(Invoke-Native { & docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
-        -v "${Volume}:/home/agent/.codex" $Image codex login status 2>&1 } |
+    return @(& docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
+        -v "${Volume}:/home/agent/.codex" $Image codex login status 2>&1 |
         ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } })
 }
 
@@ -2738,7 +2949,7 @@ function Invoke-PreRun {
     }
     if (-not $latest) { return }
 
-    $current = (Invoke-Native { & docker image inspect -f '{{index .Config.Labels "codex_version"}}' $Image 2>&1 } | Out-String).Trim()
+    $current = (& docker image inspect -f '{{index .Config.Labels "codex_version"}}' $Image 2>&1 | Out-String).Trim()
     if ($current -eq $latest) { return }
 
     $src = Get-CodexSrcDir
@@ -2778,7 +2989,10 @@ where pwsh >nul 2>nul
 if %ERRORLEVEL%==0 (
   pwsh -NoProfile -ExecutionPolicy Bypass -File "%SANDBOX_PS1%" %*
 ) else (
-  powershell -NoProfile -ExecutionPolicy Bypass -File "%SANDBOX_PS1%" %*
+  >&2 echo sandbox: codex-sandbox needs PowerShell 7.3 or later, and there is no pwsh on PATH.
+  >&2 echo sandbox:   Install it with:  winget install --id Microsoft.PowerShell --source winget
+  >&2 echo sandbox:   then run codex-sandbox again, in a new terminal.
+  exit /b 1
 )
 exit /b %ERRORLEVEL%
 '@
@@ -2828,7 +3042,7 @@ function Get-AgentBuildArgs {
 # ownership for Windows bind mounts, but named volumes are real Linux
 # filesystems, so this still matters on this route.
 function Invoke-AgentPostBuild {
-    $vol = "codex-config-$(Get-SandboxUser)"
+    $vol = "codex-config-$(Get-VolumeUser)"
     if ($script:NoBuild -and -not (Test-DockerImage $script:Image)) {
         Warn 'skipping config.toml seeding (no image available)'
         return
@@ -2837,12 +3051,12 @@ function Invoke-AgentPostBuild {
     $cfg = Join-Path $script:SrcDirPath 'config.toml'
 
     Step "Seeding config.toml into $vol"
-    Invoke-Native { & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image test -f /cfg/config.toml 2>&1 } | Out-Null
+    & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image test -f /cfg/config.toml 2>&1 | Out-Null
     $present = ($LASTEXITCODE -eq 0)
 
     if ($script:Force -or -not $present) {
-        Invoke-Native { & docker run --rm --user 0:0 -v "${vol}:/cfg" -v "${cfg}:/src/config.toml:ro" `
-            $script:Image cp /src/config.toml /cfg/config.toml 2>&1 } | Out-Null
+        & docker run --rm --user 0:0 -v "${vol}:/cfg" -v "${cfg}:/src/config.toml:ro" `
+            $script:Image cp /src/config.toml /cfg/config.toml 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) {
             Warn "could not seed config.toml into $vol — Codex may prompt for approvals"
             return
@@ -2852,7 +3066,7 @@ function Invoke-AgentPostBuild {
         Info 'config.toml already present in the volume — left alone'
     }
 
-    Invoke-Native { & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image chown -R "${uid}:${uid}" /cfg 2>&1 } | Out-Null
+    & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image chown -R "${uid}:${uid}" /cfg 2>&1 | Out-Null
     if ($LASTEXITCODE -eq 0) { Ok "volume contents owned by $uid (the image's agent user)" }
     else { Warn "could not set ownership on $vol; see the troubleshooting notes in MANUAL.md" }
 }
@@ -2890,8 +3104,8 @@ function Show-NextSteps {
 }
 
 function Invoke-Main {
-    if ($Help)    { Show-Usage; exit 0 }
-    if ($Version) { Write-Host $script:InstallerVersion; exit 0 }
+    if ($Help)    { Show-Usage; Stop-Installer 0 }
+    if ($Version) { Write-Host $script:InstallerVersion; Stop-Installer 0 }
     Assert-Runtime $Runtime
 
     $script:Force      = [bool]$Force
@@ -2910,12 +3124,12 @@ function Invoke-Main {
     $home_ = Get-SandboxHome
     $script:BinDirPath = if ($Prefix) { $Prefix } else { Join-Path $home_ 'bin' }
     $script:SrcDirPath = if ($SrcDir) { $SrcDir } else { Join-Path $home_ 'codex-sandbox' }
-    $script:Image      = "$script:ImageBasename-$(Get-SandboxUser)"
+    $script:Image      = "$script:ImageBasename-$(Get-ImageUser)"
     $script:WithApptainer = Resolve-Apptainer ([bool]$WithApptainer) ([bool]$WithoutApptainer)
 
-    if ($Check)     { exit (Invoke-Check) }
-    if ($Uninstall) { Invoke-Uninstall; exit 0 }
+    if ($Check)     { Stop-Installer (Invoke-Check) }
+    if ($Uninstall) { Invoke-Uninstall; Stop-Installer 0 }
     Invoke-Install
 }
 
-Invoke-Main
+Invoke-Installer
