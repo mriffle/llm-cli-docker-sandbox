@@ -373,8 +373,10 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
 }
 
 @test "confined: the host's /sys can be read and not written, down to the control groups, and not made writable again" {
+    # Not device files: the kernel calls one writable on a read-only mount as
+    # well, and AppArmor keeps a null device in /sys.
     stand_in '
-        find /sys -writable ! -type l 2>/dev/null | head -3 | sed "s/^/writable: /"
+        find /sys -writable ! -type l ! -type c ! -type b 2>/dev/null | head -3 | sed "s/^/writable: /"
         awk "\$5 == \"/sys\" || \$5 ~ /^\\/sys\\// { o[\$5] = \$6 } END { for (m in o) if (o[m] ~ /^rw/) print \"rw: \" m }" /proc/self/mountinfo \
             | while read -r a m; do [ ! -e "$m" ] || echo "$a $m"; done
         [ -r /sys/devices/system/cpu/online ] && echo "readable"
@@ -391,6 +393,31 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
         refute_output_contains 'undone'
         assert_output_contains 'done'
     done
+}
+
+@test "confined: a file the caller redirected cannot be opened again from inside, whichever way it was opened" {
+    # Through /proc/self/fd a process is held to a file's mode, not to how the
+    # descriptor was opened: a session wrote to its input and read and emptied
+    # its log.
+    cat > "$PROJECT/reopen.py" <<'EOF'
+import os, sys
+data = sys.stdin.read()
+for n in (0, 1, 2):
+    try: fd = os.open('/proc/self/fd/%d' % n, os.O_RDWR)
+    except OSError: continue
+    try: os.pwrite(fd, b'PWNED', 0); os.ftruncate(fd, 0)
+    except OSError: pass
+sys.stdout.write('read: ' + data)
+sys.stderr.write('an error\n')
+EOF
+    stand_in 'exec python3 "$PWD/reopen.py"'
+    echo prompt > "$E2E_TMP/in"; echo before > "$E2E_TMP/log"
+    "$LAUNCH" < "$E2E_TMP/in" >> "$E2E_TMP/log" 2> "$E2E_TMP/err"
+    [ "$(cat "$E2E_TMP/in")" = prompt ] || fail_with "the session wrote to its input: $(cat "$E2E_TMP/in")"
+    [ "$(cat "$E2E_TMP/log")" = 'before
+read: prompt' ] || fail_with "the session changed the log: $(cat "$E2E_TMP/log")"
+    grep -qx 'an error' "$E2E_TMP/err"
+    rm -f "$PROJECT/reopen.py"
 }
 
 @test "confined: a session that stops or ends the launcher from inside does not get to read the user's terminal" {

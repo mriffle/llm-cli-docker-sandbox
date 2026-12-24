@@ -554,9 +554,18 @@ runs under `pwsh` on the Linux runner.
   the terminal is its own controlling one. So a session gets a terminal that
   `script(1)` makes (`apptainer_on_pty`), or, with input or output
   redirected, none at all (`apptainer_off_tty`: `setsid`, and a pipe in front
-  of whatever is still a terminal). `/dev/tty` cannot be hidden with a bind:
+  of whatever is not one). `/dev/tty` cannot be hidden with a bind:
   Apptainer skips one under `/dev` whose two ends differ. Anything else that
   runs a login's files (`apptainer_aux`) gets no terminal either.
+- **A descriptor is not a pipe unless it is one.** Docker's client copies
+  bytes between the caller's files and the container; Apptainer hands the
+  descriptor over, and a process may open its own descriptor again through
+  `/proc/self/fd`, held to the file's mode and not to how it was opened. With
+  `< prompt.txt >> run.log` a session wrote to the first and emptied the
+  second, and one started from a script that bash was reading on its input
+  added lines to that script, which ran on the host. The first version of
+  `apptainer_off_tty` piped terminals and let files through. `fd_passes` lets
+  through a pipe and `/dev/null`, and everything else is copied.
 - **An EXIT trap is not a promise.** SIGKILL has none, and a terminal that
   closes sends SIGHUP twice, from the kernel and from the shell in it: bash
   ends at once on the second, trap or no trap. A session that no longer hears
@@ -578,11 +587,28 @@ runs under `pwsh` on the Linux runner.
   was so under Docker too, up to v1.8.1. `git_host_fill` asks from `/` and
   hands over the user's own settings that depend on the project (`includeIf`),
   by their scope. `git config --get` runs nothing and stays where it was. The
-  PowerShell launcher mirrors it. Tests of this need the real git.
+  PowerShell launcher mirrors it. Tests of this need the real git. The first
+  version left out everything the repository sets, and with it
+  `credential.<url>.username`, which is how somebody with two accounts on one
+  host says whose a project is: the session was given the other account's
+  token, and nothing said so. That one is data and not a command, and goes
+  into the request (`git config --get-urlmatch`).
 - **"Contains" is half of a refusal.** The check that keeps the state
   directory out of a session refused a path that takes it in, and not one
   inside it. A session started in `claude-shared/` put a link there, and the
-  next session followed it to the user's home.
+  next session followed it to the user's home. And a name is half of a
+  directory: a home mounted in two places has two that no `pwd -P` brings
+  together, so `path_within` compares with `-ef` as well. And a check is good
+  for the moment it is made: a session in a directory above can put a link at
+  the project's path while the next one starts, so the paths are resolved
+  again directly before it does (`apptainer_mount_recheck`).
+- **NFS takes a shared lock only on a file open for reading**, and an
+  exclusive one only on a file open for writing. The login lock was opened
+  with `>>`, so on an NFS home no session held it, and a login in use could be
+  deleted. Open a lock file with `<>`.
+- **In .NET, `IndexOf("`n")` is a question about a language.** With a string
+  it compares by culture, and what a control character is worth there differs
+  between platforms. Give it a `[char]`.
 - **The filters refuse two requests of `ioctl`, and must go on refusing
   them.** While a session was on the user's terminal, `ioctl(TIOCSTI)` let it
   type a command there and exit, and the user's shell ran it, outside every

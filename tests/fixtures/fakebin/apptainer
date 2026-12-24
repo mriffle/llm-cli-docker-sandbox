@@ -57,6 +57,16 @@
 #                                 SIGHUP and SIGINT
 #   FAKE_APPTAINER_SESSION_TTY    file: the terminal a session finds at its
 #                                 input, its output, its errors and /dev/tty
+#   FAKE_APPTAINER_SESSION_FILES  file: which of a session's descriptors 0, 1
+#                                 and 2 are files of the host's
+#   FAKE_APPTAINER_SESSION_COPY   non-empty: a session copies its input to its
+#                                 output, a line at a time, and says "seen"
+#                                 on its errors after each
+#   FAKE_APPTAINER_AUX_TTY        file: whether a container that asks who is
+#                                 logged in can open /dev/tty
+#   FAKE_APPTAINER_PROXY_SWAP     a directory and a target, a line each: while
+#                                 the proxy starts, the one is moved aside and
+#                                 a link to the other put in its place
 #   FAKE_APPTAINER_GPUS           "NVIDIA A;NVIDIA B": what nvidia-smi lists
 #                                 in a container started with --nv
 #   FAKE_APPTAINER_ALWAYS_NV      non-empty: and in one started without it,
@@ -264,6 +274,10 @@ exec|run)
                 esac
             fi
             if [ -n "$want_life" ] && [ ! -p "$fifo" ]; then printf 'egress-proxy: the lifeline is not a fifo\n' >&2; exit 1; fi
+            if [ -n "${FAKE_APPTAINER_PROXY_SWAP:-}" ]; then
+                { IFS= read -r _dir; IFS= read -r _target; } <<< "$FAKE_APPTAINER_PROXY_SWAP"
+                mv "$_dir" "$_dir.moved"; ln -s "$_target" "$_dir"
+            fi
             : > "$sock/e.sock"
             : > "$sock/ready"
             printf 'listening on /egress/e.sock\n' >&2
@@ -299,6 +313,9 @@ exec|run)
             printf 'unshare: unshare failed: Operation not permitted\n' >&2
             exit 1 ;;
         'claude auth status --text')
+            if [ -n "${FAKE_APPTAINER_AUX_TTY:-}" ]; then
+                if ( : < /dev/tty ) 2>/dev/null; then echo yes; else echo no; fi >> "$FAKE_APPTAINER_AUX_TTY"
+            fi
             dir=$(mount_src /home/agent/.claude) || fatal "fake: no login bound at /home/agent/.claude"
             mount_src /home/agent/.local >/dev/null || printf 'sandbox: moving Claude Code into the claude-local volume (once)...\n' >&2
             [ -z "${APPTAINERENV_HTTPS_PROXY:-}" ] || printf 'Proxy: %s\n' "$APPTAINERENV_HTTPS_PROXY"
@@ -341,6 +358,14 @@ exec|run)
             [ ! -t 2 ] || _err=yes
             if ( : < /dev/tty ) 2>/dev/null; then _dev=yes; fi
             printf 'in=%s\nout=%s\nerr=%s\ndev=%s\n' "$_in" "$_out" "$_err" "$_dev" > "$FAKE_APPTAINER_SESSION_TTY"
+        fi
+        if [ -n "${FAKE_APPTAINER_SESSION_FILES:-}" ]; then
+            _files=''
+            for _n in 0 1 2; do [ ! -f "/dev/fd/$_n" ] || _files="$_files $_n"; done
+            printf 'files:%s\n' "$_files" > "$FAKE_APPTAINER_SESSION_FILES"
+        fi
+        if [ -n "${FAKE_APPTAINER_SESSION_COPY:-}" ]; then
+            while IFS= read -r _line; do printf '%s\n' "$_line"; printf 'seen\n' >&2; done
         fi
         [ -z "${FAKE_APPTAINER_SESSION_PIDFILE:-}" ] || printf '%s\n' "$$" > "$FAKE_APPTAINER_SESSION_PIDFILE"
         if [ -n "${FAKE_APPTAINER_SESSION_SLEEP:-}" ]; then

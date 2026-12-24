@@ -1985,6 +1985,17 @@ apptainer_check_report() {
     return $rc
 }
 
+# Whether a session is running under the login NAME (a directory's name). The
+# launcher holds a lock on a file of that name for as long as a session lasts.
+# Where that cannot be told, the answer is no: there is no lock, or no flock.
+apptainer_login_in_use() {
+    local lock rc=0
+    lock="$(apptainer_state_dir)/locks/$1"
+    { have flock && [ -f "$lock" ]; } || return 1
+    ( flock -n 6 2>/dev/null ) 6<> "$lock" || rc=$?
+    [ "$rc" -eq 1 ]
+}
+
 # What --uninstall removes of the Apptainer runtime: the image and what it
 # was built from. The directories that hold logins stay, as Docker's volumes
 # do, unless --purge.
@@ -2002,14 +2013,17 @@ apptainer_uninstall() {
     # Empty unless a launcher was killed there.
     rmdir "$state/run" 2>/dev/null || true
     # What says that a login is in use: a file for each, with nothing in it.
-    # A session that is still running keeps its own, by the name it opened.
-    rm -f "$state/locks/$AGENT"-*
+    # Not that of a session still running, which --purge is about to look for.
+    for f in "$state/locks/$AGENT"-*; do
+        [ -f "$f" ] || continue
+        apptainer_login_in_use "${f##*/}" || rm -f "$f"
+    done
     rmdir "$state/locks" 2>/dev/null || true
     rmdir "$state" 2>/dev/null || true
 }
 
 do_uninstall() {
-    local vol launcher dockerfile purge_vols purge_dirs dir state
+    local vol launcher dockerfile purge_vols purge_dirs dir state busy
 
     # --uninstall removes the sandbox under every runtime it was set up for.
     # Someone who names one expects only that one to go, and with --purge
@@ -2082,7 +2096,19 @@ do_uninstall() {
                     warn "could not remove volume $vol"
                 fi
             done
+            # A login that a session is running under stays, as a volume does
+            # that a container has mounted; and with it what every session of
+            # this agent uses.
+            busy=''
             for dir in $purge_dirs; do
+                if apptainer_login_in_use "$dir"; then busy="$busy $dir"; fi
+            done
+            [ -z "$busy" ] || busy="$busy $AGENT-local $STORE_BASENAMES"
+            for dir in $purge_dirs; do
+                case " $busy " in *" $dir "*)
+                    warn "could not remove $state/$dir — a session is still running"
+                    continue ;;
+                esac
                 # Files a session made read-only must not stop this.
                 chmod -R u+rwX "$state/$dir" 2>/dev/null || true
                 if rm -rf "${state:?}/$dir"; then

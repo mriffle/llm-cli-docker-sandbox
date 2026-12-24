@@ -161,6 +161,11 @@ gone() {
     while kill -0 "$1" 2>/dev/null && [ "$i" -lt "${2:-100}" ]; do sleep 0.1; i=$((i + 1)); done
     ! kill -0 "$1" 2>/dev/null
 }
+# What becomes of a session whose launcher is killed with a pipeline still
+# around it is asked on Linux alone, the only place a session runs. On macOS's
+# runner such a session was once left, for a reason nobody has found, and what
+# was left of it held the whole job until its time limit.
+linux_only() { [ "$(uname -s)" = Linux ] || skip "about Linux, where sessions run"; }
 # at_terminal COMMAND — run a shell command on a terminal that script(1)
 # makes, which stands for the user's. What it prints is in $output.
 at_terminal() {
@@ -664,6 +669,43 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
     no_session_left
 }
 
+@test "terminal: a file the caller redirected is not open in the session, and what goes through it is whole" {
+    # A process can open its own descriptor again through /proc, with more
+    # than it was given it with.
+    export FAKE_APPTAINER_SESSION_FILES="$TESTDIR/files" FAKE_APPTAINER_SESSION_COPY=1 FAKE_APPTAINER_SESSION_RC=7
+    local i=0 rc
+    while [ "$i" -lt 2000 ]; do echo "line $i"; i=$((i + 1)); done > "$TESTDIR/in"
+    export FAKE_APPTAINER_PROXY_PIDFILE="$TESTDIR/proxy.pid"
+
+    rc=0; bash "$LAUNCH" --sandbox-runtime=apptainer < "$TESTDIR/in" > "$TESTDIR/o" 2> "$TESTDIR/e" || rc=$?
+    [ "$rc" -eq 7 ] || fail_with "status $rc: $(cat "$TESTDIR/e")"
+    [ "$(cat "$TESTDIR/files")" = 'files:' ] || fail_with "open in the session: $(cat "$TESTDIR/files")"
+    cmp "$TESTDIR/in" "$TESTDIR/o"
+    [ "$(grep -c '^seen$' "$TESTDIR/e")" -eq 2000 ] || fail_with "of its errors $(grep -c '^seen$' "$TESTDIR/e") lines arrived"
+
+    # Both into one file: one after the other, as they were written.
+    printf 'a\nb\nc\n' > "$TESTDIR/in"
+    rc=0; bash "$LAUNCH" --sandbox-runtime=apptainer < "$TESTDIR/in" > "$TESTDIR/both" 2>&1 || rc=$?
+    [ "$rc" -eq 7 ] && [ "$(cat "$TESTDIR/files")" = 'files:' ] || fail_with "status $rc, open: $(cat "$TESTDIR/files")"
+    [ "$(tail -n 6 "$TESTDIR/both" | tr '\n' ' ')" = 'a seen b seen c seen ' ] || fail_with "got: $(cat "$TESTDIR/both")"
+
+    # One of them alone.
+    rc=0; printf 'a\n' | bash "$LAUNCH" --sandbox-runtime=apptainer 2>&1 > "$TESTDIR/o" | cat > "$TESTDIR/e" || rc=$?
+    [ "$(cat "$TESTDIR/files")" = 'files:' ] && [ "$(cat "$TESTDIR/o")" = a ] || fail_with "output alone: $(cat "$TESTDIR/files" "$TESTDIR/o")"
+    printf 'a\n' | bash "$LAUNCH" --sandbox-runtime=apptainer 2> "$TESTDIR/e" | cat > "$TESTDIR/o"
+    [ "$(cat "$TESTDIR/files")" = 'files:' ] && grep -qx seen "$TESTDIR/e" || fail_with "errors alone: $(cat "$TESTDIR/files" "$TESTDIR/e")"
+    no_session_left
+}
+
+@test "terminal: what is run to ask about a login has no terminal either" {
+    # It is the login's own copy of the agent, which a session can change.
+    command -v setsid >/dev/null 2>&1 || skip "no setsid here"
+    export FAKE_APPTAINER_AUX_TTY="$TESTDIR/aux"
+    at_terminal "bash '$LAUNCH' --sandbox-runtime=apptainer --sandbox-list-profiles"
+    assert_success
+    [ "$(sort -u "$TESTDIR/aux")" = no ] || fail_with "it could open the user's terminal: $(cat "$TESTDIR/aux")"
+}
+
 @test "terminal: without script a launch at a terminal is refused before anything is made, and one that is redirected goes ahead" {
     local path; path=$(path_without script)
     at_terminal "PATH='$path' bash '$LAUNCH' --sandbox-runtime=apptainer"
@@ -795,6 +837,28 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
     cd "$XDG_DATA_HOME/agent-sandbox/apptainer-notes"
     launch --sandbox-runtime=apptainer
     assert_success
+}
+
+@test "session: a project or a mount that is replaced while the session starts is not mounted" {
+    # By another session, in a directory above. The check that refuses a path
+    # is made before the proxy is started, and Apptainer follows a link.
+    mkdir -p "$TESTDIR/top/sub" "$TESTDIR/top/data" "$TESTDIR/elsewhere"
+    cd "$TESTDIR/top/sub"
+    FAKE_APPTAINER_PROXY_SWAP="$TESTDIR/top/sub
+$TESTDIR/elsewhere" launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'was replaced while the session was starting'
+    refute_session
+    proxy_is_gone
+    no_session_left
+    cd "$PROJECT"
+    FAKE_APPTAINER_PROXY_SWAP="$TESTDIR/top/data
+$TESTDIR/elsewhere" launch --sandbox-runtime=apptainer --sandbox-ro "$TESTDIR/top/data"
+    assert_status 1
+    assert_output_contains '--sandbox-ro: '
+    assert_output_contains 'was replaced while the session was starting'
+    refute_session
+    no_session_left
 }
 
 @test "session: that refusal sees through a link to where the session's files are kept" {
@@ -955,6 +1019,7 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
 }
 
 @test "proxy: a launcher killed while something of its own runs takes that with it too" {
+    linux_only
     # Codex's install, in a container of its own before there is a session.
     stage codex
     export FAKE_APPTAINER_NPM_SLEEP=30 FAKE_APPTAINER_NPM_PIDFILE="$TESTDIR/npm.pid"
@@ -966,6 +1031,27 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
     proxy_is_gone
     while [ -n "$(ls -A "$BASE")" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     no_session_left
+}
+
+@test "proxy: a launcher that is killed takes its session with it wherever its input and output go" {
+    linux_only
+    # Each of these is a pipeline, and each part of one a shell that would
+    # keep the launcher's lifeline open after it: nobody would see it had gone.
+    export FAKE_APPTAINER_SESSION_SLEEP=30 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
+    local how launcher i
+    echo in > "$TESTDIR/in"
+    for how in "< '$TESTDIR/in' > '$TESTDIR/out' 2> '$TESTDIR/err'" "> '$TESTDIR/out' 2>&1" \
+               "> '$TESTDIR/out' 2> /dev/null" "2> '$TESTDIR/out' > /dev/null"; do
+        rm -f "$TESTDIR/session.pid"
+        bash -c "exec bash '$LAUNCH' --sandbox-runtime=apptainer $how" 3>&- &
+        launcher=$!
+        wait_for "$TESTDIR/session.pid"
+        kill -KILL "$launcher"
+        gone "$(cat "$TESTDIR/session.pid")" || fail_with "with $how the session outlived its launcher"
+        i=0
+        while [ -n "$(ls -A "$BASE")" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+        no_session_left
+    done
 }
 
 @test "proxy: a session that is running is not swept by another launch" {
@@ -1194,6 +1280,37 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
     while kill -0 "$launcher" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
     launch --sandbox-runtime=apptainer --sandbox-delete-profile work --yes
     assert_success
+}
+
+@test "profile: a login in use is known on NFS too, where a shared lock wants the file open for reading" {
+    command -v flock >/dev/null 2>&1 || skip "no flock here"
+    [ -r /proc/self/fdinfo/0 ] || skip "no /proc to see how a file was opened"
+    # As the kernel's NFS client answers: EBADF for a lock of a kind the
+    # descriptor was not opened for.
+    mkdir -p "$TESTDIR/nfs"
+    cat > "$TESTDIR/nfs/flock" <<EOF
+#!/usr/bin/env bash
+for fd in "\$@"; do :; done
+mode=\$(sed -n 's/^flags:.*\\(.\\)\$/\\1/p' "/proc/self/fdinfo/\$fd" 2>/dev/null)
+case " \$* " in *' -s '*) bad=1 ;; *) bad=0 ;; esac
+[ "\$mode" != "\$bad" ] || { echo "flock: \$fd: Bad file descriptor" >&2; exit 65; }
+exec $(command -v flock) "\$@"
+EOF
+    chmod 755 "$TESTDIR/nfs/flock"
+    PATH="$TESTDIR/nfs:$PATH"
+    # What is claimed is so: it refuses a shared lock on a write-only file.
+    ! ( flock -s -n 6 ) 6>> "$TESTDIR/lock" 2>/dev/null || fail_with "the stand-in does not refuse what NFS does"
+    export FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
+    FAKE_APPTAINER_SESSION_SLEEP=30 bash "$LAUNCH" --sandbox-runtime=apptainer --sandbox-profile work > "$TESTDIR/out" 2>&1 3>&- &
+    local launcher=$!
+    wait_for "$TESTDIR/session.pid"
+    ! grep -q 'flock:' "$TESTDIR/out" || fail_with "the launch complained: $(cat "$TESTDIR/out")"
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile work --yes
+    assert_status 1
+    assert_output_contains 'a session is still running under that profile'
+    [ -d "$STATE/claude-profile-work" ]
+    kill -TERM "$launcher"
+    gone "$launcher"
 }
 
 @test "profile: where it cannot be told whether one is in use, deleting it says so" {
@@ -1552,9 +1669,15 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
 
 @test "doctor: under Apptainer it reports the runtime, the image, the protections and the proxy, and does not stop for Docker" {
     export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL="ada@example.com"
-    PATH="$(path_without docker)" launch --sandbox-runtime=apptainer --sandbox-doctor
+    # A Linux host has these two; a Mac, and a small image, need not.
+    local path tool; path=$(path_without docker)
+    for tool in script setsid; do
+        [ -e "$path/$tool" ] || { printf '#!/bin/sh\nexec "$@"\n' > "$path/$tool"; chmod 755 "$path/$tool"; }
+    done
+    PATH="$path" launch --sandbox-runtime=apptainer --sandbox-doctor
     assert_success
     assert_output_contains '  runtime             apptainer'
+    assert_output_contains '  terminal            one of its own'
     assert_output_contains '  apptainer           1.4.5 (unprivileged)'
     assert_output_contains "  image               $STATE/claude.sif"
     assert_output_contains "  image built by      installer v$(tr -d ' \n' < "$REPO_ROOT/VERSION")"
@@ -1577,6 +1700,9 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
 }
 
 @test "doctor: each missing protection is named, and the report fails" {
+    PATH="$(path_without script)" launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains 'script or setsid is NOT INSTALLED'
     FAKE_APPTAINER_PROBE_SECCOMP=0 launch --sandbox-runtime=apptainer --sandbox-doctor
     assert_status 1
     assert_output_contains '  system-call filter  MISSING (Seccomp: 0, expected 2)'

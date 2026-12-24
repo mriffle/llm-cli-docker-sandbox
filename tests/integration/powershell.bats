@@ -564,6 +564,31 @@ ps_argv_lacks() {
     assert_success
     container_env_has "SANDBOX_GIT_TOKEN=work"
     [ ! -e "$TESTDIR/ran" ]
+    # And in place of the one for everywhere, not after it: the empty value.
+    git config --global credential.helper "!f(){ echo username=ada; echo password=mine; }; f"
+    git config --global --unset "includeIf.gitdir:$(pwd -P)/.path"
+    git config --global "includeIf.gitdir:$(pwd -P)/.path" "$TESTDIR/work.inc"
+    : > "$FAKE_DOCKER_ENV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=work"
+}
+
+@test "ps launcher: of two accounts on one host, the one the repository names is asked for" {
+    local real
+    real=$(PATH=$(path_excluding "$REPO_ROOT/tests/fixtures/fakebin") command -v git) || skip "git is not installed"
+    ps_install claude
+    mkdir -p "$TESTDIR/proj" "$TESTDIR/realgit"; ln -s "$real" "$TESTDIR/realgit/git"
+    export PATH="$TESTDIR/realgit:$PATH"
+    cd "$TESTDIR/proj"
+    git init -q . && git remote add origin https://example.invalid/x.git
+    git config --global credential.helper store
+    printf 'https://personal:first@example.invalid\nhttps://work:second@example.invalid\n' > "$HOME/.git-credentials"
+    git config credential.https://example.invalid.username work
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_USER=work"
+    container_env_has "SANDBOX_GIT_TOKEN=second"
 }
 
 @test "ps launcher: --sandbox-git above clones of two hosts gives each its own credential" {

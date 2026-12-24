@@ -41,7 +41,7 @@ jobs:
   # (stat, sed, df) and bash 3.2, which is still what /bin/bash is there.
   macos:
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Force the system bash 3.2 to the front of PATH

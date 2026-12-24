@@ -3873,6 +3873,17 @@ apptainer_check_report() {
     return $rc
 }
 
+# Whether a session is running under the login NAME (a directory's name). The
+# launcher holds a lock on a file of that name for as long as a session lasts.
+# Where that cannot be told, the answer is no: there is no lock, or no flock.
+apptainer_login_in_use() {
+    local lock rc=0
+    lock="$(apptainer_state_dir)/locks/$1"
+    { have flock && [ -f "$lock" ]; } || return 1
+    ( flock -n 6 2>/dev/null ) 6<> "$lock" || rc=$?
+    [ "$rc" -eq 1 ]
+}
+
 # What --uninstall removes of the Apptainer runtime: the image and what it
 # was built from. The directories that hold logins stay, as Docker's volumes
 # do, unless --purge.
@@ -3890,14 +3901,17 @@ apptainer_uninstall() {
     # Empty unless a launcher was killed there.
     rmdir "$state/run" 2>/dev/null || true
     # What says that a login is in use: a file for each, with nothing in it.
-    # A session that is still running keeps its own, by the name it opened.
-    rm -f "$state/locks/$AGENT"-*
+    # Not that of a session still running, which --purge is about to look for.
+    for f in "$state/locks/$AGENT"-*; do
+        [ -f "$f" ] || continue
+        apptainer_login_in_use "${f##*/}" || rm -f "$f"
+    done
     rmdir "$state/locks" 2>/dev/null || true
     rmdir "$state" 2>/dev/null || true
 }
 
 do_uninstall() {
-    local vol launcher dockerfile purge_vols purge_dirs dir state
+    local vol launcher dockerfile purge_vols purge_dirs dir state busy
 
     # --uninstall removes the sandbox under every runtime it was set up for.
     # Someone who names one expects only that one to go, and with --purge
@@ -3970,7 +3984,19 @@ do_uninstall() {
                     warn "could not remove volume $vol"
                 fi
             done
+            # A login that a session is running under stays, as a volume does
+            # that a container has mounted; and with it what every session of
+            # this agent uses.
+            busy=''
             for dir in $purge_dirs; do
+                if apptainer_login_in_use "$dir"; then busy="$busy $dir"; fi
+            done
+            [ -z "$busy" ] || busy="$busy $AGENT-local $STORE_BASENAMES"
+            for dir in $purge_dirs; do
+                case " $busy " in *" $dir "*)
+                    warn "could not remove $state/$dir — a session is still running"
+                    continue ;;
+                esac
                 # Files a session made read-only must not stop this.
                 chmod -R u+rwX "$state/$dir" 2>/dev/null || true
                 if rm -rf "${state:?}/$dir"; then
@@ -4657,8 +4683,17 @@ git_url_host() {
 # after the empty value that clears the list. Through the environment, since a
 # helper may be written with a password in it. A git too old for either half
 # (2.26, 2.31) answers from the user's unconditional settings.
+#
+# One setting is taken from the repository too: credential.<url>.username. It
+# is how somebody with two accounts on one host says which of them a project
+# belongs to, and it runs nothing. Left out, the helper answered with the other
+# account's token and nobody was told. It is asked for by the host's URL, as
+# git itself looks it up, and goes into the request.
 git_host_fill() {
-    local host=$1 scope entry n
+    local host=$1 scope entry n user
+    user=$(git config --get-urlmatch credential.username "https://$host" 2>/dev/null) || user=''
+    case "$user" in *'
+'*) user='' ;; esac
     (
         n=${GIT_CONFIG_COUNT:-0}
         case "$n" in ''|*[!0-9]*) n=0 ;; esac
@@ -4678,7 +4713,8 @@ git_host_fill() {
         done < <(git config --show-scope -z --get-regexp '^credential\.' 2>/dev/null)
         unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
         cd / || exit 1
-        printf 'protocol=https\nhost=%s\n\n' "$host" | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null
+        printf 'protocol=https\nhost=%s\n%s\n' "$host" "${user:+username=$user
+}" | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null
     )
 }
 
@@ -6076,10 +6112,44 @@ ensure_login_dirs() {
 # are files in the user's home, and a mount that takes them in hands the
 # session the image it runs from, the filter it runs under and every login.
 
-# True when $1 is $2 or inside it.
+# True when $1 is $2 or inside it: by name, or because a directory above $1 is
+# the same directory as $2 under another name. A home directory that is mounted
+# in two places, as a cluster's often is, has two names and neither is a link.
 path_within() {
+    local p=$1
     case "$1" in "$2"|"$2"/*) return 0 ;; esac
-    [ "$2" = / ]
+    [ "$2" != / ] || return 0
+    [ -d "$2" ] || return 1
+    while [ -n "$p" ]; do
+        [ ! "$p" -ef "$2" ] || return 0
+        case "$p" in */*) p=${p%/*} ;; *) p='' ;; esac
+    done
+    return 1
+}
+
+# The filesystems mounted somewhere below $1, one per line: a bind takes them
+# along.
+mounts_below() {
+    local m
+    awk '{ print $5 }' "${SANDBOX_FAKE_MOUNTINFO:-/proc/self/mountinfo}" 2>/dev/null | LC_ALL=C sort -u \
+        | while IFS= read -r m; do
+            # mountinfo writes a space in a path as \040.
+            case "$m" in *\\*) m=$(printf '%b' "$m") ;; esac
+            case "$m" in "${1%/}"/?*) printf '%s\n' "$m" ;; esac
+        done
+}
+
+# True when a bind of $1 shows $2.
+path_shows() {
+    local m
+    if path_within "$2" "$1"; then return 0; fi
+    while IFS= read -r m; do
+        [ -n "$m" ] || continue
+        if path_within "$2" "$m"; then return 0; fi
+    done <<EOF
+$(mounts_below "$1")
+EOF
+    return 1
 }
 
 # Why SRC cannot be mounted under this runtime, or nothing when it can.
@@ -6097,11 +6167,11 @@ apptainer_mount_refusal() {
     # login's files whichever login it runs under, or the shared store whole,
     # and from there it can put a link where the next session's bind has its
     # source.
-    if path_within "$state" "$src"; then
+    if path_shows "$src" "$state"; then
         printf '%s contains %s, where the sandbox keeps its image and every login' "$src" "$state"
     elif path_within "$src" "$state"; then
         printf '%s is inside %s, where the sandbox keeps its image and every login' "$src" "$state"
-    elif path_within "$base" "$src"; then
+    elif path_shows "$src" "$base"; then
         printf "%s contains %s, where a session's own files are kept (SANDBOX_SESSION_DIR names another place)" "$src" "$base"
     elif path_within "$src" "$base"; then
         printf "%s is inside %s, where sessions' own files are kept (SANDBOX_SESSION_DIR names another place)" "$src" "$base"
@@ -6118,6 +6188,26 @@ apptainer_mount_check() {
     while [ "$i" -lt "${#HOST_BINDS[@]}" ]; do
         reason=$(apptainer_mount_refusal "${HOST_BINDS[$i]}")
         [ -z "$reason" ] || ldie "--sandbox-${HOST_BINDS[$((i + 2))]}: $reason"
+        i=$((i + 3))
+    done
+}
+
+# The same paths, directly before the session is started. The check above was
+# made seconds ago, or a minute where Codex was installed meanwhile, and
+# Apptainer follows whatever is at a path by then. Another session that is
+# running in a directory above one of these can put a link in its place, and
+# this session was then given what the link named.
+apptainer_mount_recheck() {
+    local i=0 src
+    if [ -z "${SANDBOX_FAKE_PWD:-}" ]; then
+        src=$1
+        [ "$(resolve_host_path "$src")" = "$src" ] \
+            || ldie "the project directory $src was replaced while the session was starting; not mounting what is there now"
+    fi
+    while [ "$i" -lt "${#HOST_BINDS[@]}" ]; do
+        src=${HOST_BINDS[$i]}
+        [ "$(resolve_host_path "$src")" = "$src" ] \
+            || ldie "--sandbox-${HOST_BINDS[$((i + 2))]}: $src was replaced while the session was starting; not mounting what is there now"
         i=$((i + 3))
     done
 }
@@ -6233,7 +6323,15 @@ apptainer_become() {
 #                      open in script alone, outside the container
 #   apptainer_off_tty  either is redirected: no terminal at all. In a session
 #                      of its own, so that /dev/tty names nothing, and with
-#                      whatever is still a terminal put behind a pipe
+#                      whatever is not a pipe already put behind one
+#
+# That last is for files as much as for a terminal. Docker's client copies
+# bytes between the caller's files and the container; Apptainer hands over the
+# descriptor. A process can open its own descriptor again through
+# /proc/self/fd, and is then held to the file's mode and not to how it was
+# opened: with `< prompt.txt >> run.log` a session wrote to the one and read
+# and emptied the other, and one started from a script that bash was reading
+# on its input added lines to that script, which bash then ran, outside.
 # Both tools come with util-linux, as flock does.
 
 have_terminal() { [ -t 0 ] && [ -t 1 ]; }
@@ -6300,7 +6398,6 @@ apptainer_off_run() {
     # signals back, which it has one ignore.
     (
         trap - INT QUIT
-        [ ! -t 0 ] || exec < /dev/null
         apptainer_become "$@"
     ) <&0 &
     pid=$!
@@ -6315,30 +6412,50 @@ apptainer_off_run() {
     return "$rc"
 }
 
-# The far side of the pipe. It outlives an interrupt meant for the session,
-# or the session's last words would be lost. Only ever a part of a pipeline,
-# which is a shell of its own already: one more would hold the lifeline open.
-tty_copy() { trap '' INT QUIT; exec 6>&- 8>&- 9>&-; exec cat; }
+# Whether descriptor FD may be given to a session as it is: a pipe, which is
+# no more when opened again than it was, or /dev/null. Or one that is closed.
+fd_passes() {
+    [ -p "/dev/fd/$1" ] || [ "/dev/fd/$1" -ef /dev/null ] || [ ! -e "/dev/fd/$1" ]
+}
+
+# The far side of a pipe. It outlives an interrupt meant for the session, or
+# the session's last words would be lost. Only ever a part of a pipeline or a
+# process substitution, which is a shell of its own already: one more would
+# hold the lifeline open.
+copy_through() { trap '' INT QUIT; exec 6>&- 8>&- 9>&-; exec cat; }
+
+apptainer_off_tty() {
+    if [ -t 0 ]; then apptainer_off_out "$@" < /dev/null
+    elif fd_passes 0; then apptainer_off_out "$@"
+    else apptainer_off_out "$@" < <(copy_through)
+    fi
+}
 
 # A part of a pipeline is a shell of its own, and would keep the lifeline and
 # the locks open after the launcher had gone: hence the closing in each.
-apptainer_off_tty() {
+apptainer_off_out() {
     local which=''
-    [ ! -t 1 ] || which="out"
-    [ ! -t 2 ] || which="$which err"
+    fd_passes 1 || which="out"
+    fd_passes 2 || which="$which err"
+    # One place for both, as after `> log 2>&1`: one pipe, or what was written
+    # to the two would arrive out of order.
+    if [ "$which" = 'out err' ] && [ /dev/fd/1 -ef /dev/fd/2 ]; then which=both; fi
     case "$which" in
         '')
             apptainer_off_run "$@"
             return $? ;;
         out)
-            apptainer_off_run "$@" 6>&- 8>&- 9>&- | tty_copy
+            apptainer_off_run "$@" 6>&- 8>&- 9>&- | copy_through
+            return "${PIPESTATUS[0]}" ;;
+        both)
+            apptainer_off_run "$@" 2>&1 6>&- 8>&- 9>&- | copy_through
             return "${PIPESTATUS[0]}" ;;
         ' err')
-            { apptainer_off_run "$@" 2>&1 >&4 4>&- 6>&- 8>&- 9>&- | tty_copy >&2
+            { apptainer_off_run "$@" 2>&1 >&4 4>&- 6>&- 8>&- 9>&- | copy_through >&2
               return "${PIPESTATUS[0]}"; } 4>&1 ;;
         *)
-            { { apptainer_off_run "$@" 2>&1 >&4 4>&- | tty_copy >&2
-                exit "${PIPESTATUS[0]}"; } 4>&1; } 6>&- 8>&- 9>&- | tty_copy
+            { { apptainer_off_run "$@" 2>&1 >&4 4>&- | copy_through >&2
+                exit "${PIPESTATUS[0]}"; } 4>&1; } 6>&- 8>&- 9>&- | copy_through
             return "${PIPESTATUS[0]}" ;;
     esac
 }
@@ -6460,7 +6577,7 @@ apptainer_sweep() {
     for lock in "$base/s.$(session_host)."????????; do
         [ -f "$lock" ] || continue
         (
-            exec 7< "$lock" || exit 0
+            exec 7<> "$lock" || exit 0
             flock -n 7 || exit 0
             apptainer_remove_session "$lock"
         ) 2>/dev/null
@@ -7033,6 +7150,7 @@ apptainer_session() {
         --workdir "$APT_SESS/work" --home "$APT_SESS/home:/home/agent" \
         ${GPU_ARGS[@]+"${GPU_ARGS[@]}"} "${APT_MOUNT_ARGS[@]}" \
         --pwd "$dst" "$APT_SIF" "$AGENT_BIN" "$@"
+    apptainer_mount_recheck "$src"
     if have_terminal; then apptainer_on_pty "$@"; else apptainer_off_tty "$@"; fi
     rc=$?
     trap - INT QUIT
@@ -7091,6 +7209,10 @@ apptainer_list_profiles() {
 # the logins and not among a session's own files: where those are depends on
 # TMPDIR, and a shell with another one would look in the wrong place and find
 # nobody. Descriptor 6, which no container is given.
+#
+# Opened for reading and writing, here and in the claim below, though nothing
+# is read or written: NFS takes a shared lock only on a file open for reading
+# and an exclusive one only on a file open for writing.
 apptainer_login_lock() { printf '%s/locks/%s' "$(apptainer_state_dir)" "$1"; }
 
 apptainer_login_hold() {
@@ -7098,8 +7220,8 @@ apptainer_login_hold() {
     have flock || return 0
     lock=$(apptainer_login_lock "$(config_dir_name)")
     private_dir "${lock%/*}"
-    exec 6>> "$lock" || ldie "cannot write $lock"
-    flock -s -n 6 || rc=$?
+    exec 6<> "$lock" || ldie "cannot write $lock"
+    flock -s -n 6 2>/dev/null || rc=$?
     # 1 is "somebody else has it". Anything else is a filesystem with no
     # locks, and the session goes on without one.
     [ "$rc" -ne 1 ] || ldie "this login is being deleted: $CONFIG_DIR"
@@ -7113,8 +7235,8 @@ apptainer_login_claim() {
     have flock || return 2
     lock=$(apptainer_login_lock "$1")
     private_dir "${lock%/*}"
-    exec 6>> "$lock" || return 2
-    flock -n 6 || rc=$?
+    exec 6<> "$lock" || return 2
+    flock -n 6 2>/dev/null || rc=$?
     case "$rc" in 0|1) return "$rc" ;; *) return 2 ;; esac
 }
 
@@ -8699,7 +8821,10 @@ const METADATA = new Set([
     '100.100.100.200',                                              // Alibaba Cloud
     '168.63.129.16',                                                // Azure
     'fd00:ec2:0:0:0:0:0:254',                                       // AWS, over IPv6
+    'fd00:ec2:0:0:0:0:0:23',                                        // AWS, a pod's role (EKS), over IPv6
     'fd20:ce:0:0:0:0:0:254',                                        // Google Cloud, over IPv6
+    'fd00:c1:0:0:0:0:a9fe:a9fe',                                    // Oracle Cloud, over IPv6
+    'fd00:42:0:0:0:0:0:42',                                         // Scaleway, over IPv6
 ]);
 
 // The IPv4 address an IPv6 one carries: the deprecated ::a.b.c.d, and

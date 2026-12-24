@@ -250,6 +250,9 @@ function policyGroup() {
     refused('metadata, Azure, through NAT64', '64:ff9b::168.63.129.16', 'metadata');
     refused('metadata, AWS over IPv6', 'fd00:ec2::254', 'metadata');
     refused('metadata, Google Cloud over IPv6', 'fd20:ce::254', 'metadata');
+    refused('metadata, an EKS pod\'s role over IPv6', 'fd00:ec2::23', 'metadata');
+    refused('metadata, Oracle Cloud over IPv6', 'fd00:c1::a9fe:a9fe', 'metadata');
+    refused('metadata, Scaleway over IPv6', 'fd00:42::42', 'metadata');
     allowed('beside a metadata address', '100.100.100.201');
     allowed('beside a metadata address, IPv6', 'fd00:ec2::253');
 
@@ -562,6 +565,12 @@ async function liveGroup() {
     got = await talk(openPort, ['CONNECT rebind.example:5432 HTTP/1.1\r\n\r\n']);
     check('live: with host services, a name for loopback is still refused', status(got), 'HTTP/1.1 403 Forbidden');
 
+    // The kernel is asked about an IPv4 address inside an IPv6 one, too.
+    reset();
+    got = await talk(port, ['CONNECT [64:ff9b::172.18.0.1]:5432 HTTP/1.1\r\n\r\n']);
+    check('live: an address on an interface that is down, through NAT64', status(got), 'HTTP/1.1 403 Forbidden');
+    check('live: and no connection was made to it', connects, []);
+
     // An interface list that cannot be read is not "no addresses": nothing
     // can be told apart from this machine, so nothing is let through.
     const blind = await listen(proxy.createProxy({
@@ -634,6 +643,14 @@ async function downInterfaceCase(address) {
     service.close(); closed.close(); opened.close();
 }
 
+// The same machine, set to let a program bind any address at all. There the
+// second question is answered "yes" for every address, and has to count for
+// nothing, or everything would be this machine.
+async function nonlocalCase() {
+    check('route: with ip_nonlocal_bind, somebody else\'s address is not this machine\'s', await ask('10.98.0.7'), 'other');
+    check('route: with ip_nonlocal_bind, this machine\'s still is', await ask('10.96.0.10'), 'own');
+}
+
 async function routeGroup() {
     const { execFileSync, spawnSync } = require('child_process');
     check('route: loopback is this machine', await ask('127.0.0.1'), 'own');
@@ -680,6 +697,18 @@ async function routeGroup() {
     check('route: the checks inside the namespace ran', !!m && Number(m[1]) > 0, true);
     if (m) { ran += Number(m[1]); failed += Number(m[2]); }
     console.log('note: the proxy was run against an interface that is down');
+
+    const nonlocal = setup + ' && echo 1 > /proc/sys/net/ipv4/ip_nonlocal_bind';
+    if (spawnSync('unshare', ['-Urn', 'sh', '-c', nonlocal], { stdio: 'ignore' }).status !== 0) {
+        console.log('note: ip_nonlocal_bind cannot be set here, and was not tried');
+        return;
+    }
+    const any = spawnSync('unshare', ['-Urn', 'sh', '-c', nonlocal + ' && exec "$0" "$1" route-nonlocal', process.execPath, __filename],
+        { encoding: 'utf8', timeout: 30000 });
+    process.stdout.write(any.stdout || '');
+    const a = /^(\d+) checks, (\d+) failed$/m.exec(any.stdout || '');
+    check('route: the checks with ip_nonlocal_bind ran', !!a && Number(a[1]) > 0, true);
+    if (a) { ran += Number(a[1]); failed += Number(a[2]); }
 }
 
 // ---------------------------------------------------------------------------
@@ -819,6 +848,7 @@ async function socketGroup() {
     else if (group === 'socket') await socketGroup();
     else if (group === 'route') await routeGroup();
     else if (group === 'route-inside') await downInterfaceCase('10.96.0.10');
+    else if (group === 'route-nonlocal') await nonlocalCase();
     else { console.log('usage: egress-proxy-table.js parser|policy|live|socket|route'); process.exit(64); }
     clearTimeout(watchdog);
     console.log(ran + ' checks, ' + failed + ' failed');

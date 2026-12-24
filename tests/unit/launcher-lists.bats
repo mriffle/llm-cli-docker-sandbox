@@ -340,6 +340,46 @@ real_git() {
     [ ! -e "$TESTDIR/ran" ] || fail_with "what the project named was run on the host"
 }
 
+@test "git: of two accounts on one host, the one the repository names is asked for" {
+    real_git
+    git config --global credential.helper store
+    printf 'https://personal:first@example.invalid\nhttps://work:second@example.invalid\n' > "$HOME/.git-credentials"
+    git_resolve_cred example.invalid || fail_with "the store was not asked"
+    [ "$GIT_CRED_USER:$GIT_CRED_TOKEN" = personal:first ] || fail_with "got $GIT_CRED_USER:$GIT_CRED_TOKEN"
+    git config credential.https://example.invalid.username work
+    git_resolve_cred example.invalid || fail_with "the store was not asked for the account"
+    [ "$GIT_CRED_USER:$GIT_CRED_TOKEN" = work:second ] || fail_with "another account's token: $GIT_CRED_USER:$GIT_CRED_TOKEN"
+    # For that host and no other, and one the store has nothing for is no
+    # credential, not somebody else's.
+    ! git_resolve_cred other.invalid || fail_with "got $GIT_CRED_USER:$GIT_CRED_TOKEN for another host"
+    git config credential.https://example.invalid.username nobody
+    ! git_resolve_cred example.invalid || fail_with "got $GIT_CRED_USER:$GIT_CRED_TOKEN for an account that has none"
+}
+
+@test "apptainer: a directory is itself under another name, above and below" {
+    # shellcheck disable=SC1091
+    source "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+    # A second name that is no link, as a filesystem mounted twice has, cannot
+    # be made here. A link that nothing has resolved stands in for one: it is
+    # another path to the same directory.
+    mkdir -p "$TESTDIR/home/state/apptainer" "$TESTDIR/top" "$TESTDIR/other"
+    ln -s "$TESTDIR/home" "$TESTDIR/top/again"
+    path_within "$TESTDIR/top/again/state/apptainer/x" "$TESTDIR/home/state/apptainer" || fail_with "inside, by its other name"
+    path_within "$TESTDIR/home/state/apptainer" "$TESTDIR/top/again" || fail_with "containing it, by its other name"
+    ! path_within "$TESTDIR/home/state/apptainer" "$TESTDIR/other" || fail_with "something else"
+    ! path_within "$TESTDIR/home/state/apptainer-not" "$TESTDIR/home/state/apptainer" || fail_with "a name that only begins the same"
+    path_within /anything / || fail_with "everything is inside /"
+    # And a mount somewhere below what is bound, which a bind takes along.
+    export SANDBOX_FAKE_MOUNTINFO="$TESTDIR/mountinfo"
+    : > "$SANDBOX_FAKE_MOUNTINFO"
+    ! path_shows "$TESTDIR/top" "$TESTDIR/home/state/apptainer" || fail_with "nothing is mounted there"
+    printf '40 1 8:1 / %s rw - ext4 none rw\n' "$TESTDIR/top/again" > "$SANDBOX_FAKE_MOUNTINFO"
+    path_shows "$TESTDIR/top" "$TESTDIR/home/state/apptainer" || fail_with "a mount below the bind was not seen"
+    ln -s "$TESTDIR/home" "$TESTDIR/top/a gain"
+    printf '40 1 8:1 / %s rw - ext4 none rw\n' "$TESTDIR/top/a\\040gain" > "$SANDBOX_FAKE_MOUNTINFO"
+    path_shows "$TESTDIR/top" "$TESTDIR/home/state/apptainer" || fail_with "nor one with a space in its name"
+}
+
 @test "git: the user's own helper still answers, also one chosen by directory, and once" {
     real_git
     git config --global credential.helper "!f(){ echo asked >> '$TESTDIR/asked'; echo username=ada; echo password=first; }; f"

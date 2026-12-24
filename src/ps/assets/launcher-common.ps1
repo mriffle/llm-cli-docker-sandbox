@@ -339,6 +339,11 @@ function Get-GitCredential {
     # git_host_fill in the shell launcher, which this mirrors: the user's own
     # settings that depend on the project (includeIf) are read here and handed
     # over in the environment.
+    #
+    # They go in one variable, GIT_CONFIG_PARAMETERS, which is where git keeps
+    # its own `-c key=value`, each in single quotes. Not in a GIT_CONFIG_VALUE_n
+    # each: an empty value is how a setting clears the helpers before it, and
+    # .NET takes one for "remove the variable".
     $saved = @{}
     $set = {
         param($Name, $Value)
@@ -347,22 +352,30 @@ function Get-GitCredential {
     }
     try {
         $root = [IO.Path]::GetPathRoot((Get-Location -PSProvider FileSystem).ProviderPath)
-        # Only what git would not find from there anyway. An empty value is
-        # not carried: .NET takes one for "remove the variable".
-        $known = @(Get-GitCredentialSettings $root)
-        $n = 0
-        if ("$env:GIT_CONFIG_COUNT" -match '^[0-9]+$') { $n = [int]$env:GIT_CONFIG_COUNT }
+        # Whose account the project belongs to: the one setting taken from the
+        # repository as well, because it only names somebody.
+        $user = (& git config --get-urlmatch credential.username "https://$GitHost" 2>$null | Out-String).Trim()
+        $ask = "protocol=https`nhost=$GitHost`n"
+        if ($user -and $user -notmatch '[\r\n]') { $ask += "username=$user`n" }
+        # The empty value first, so that no helper is asked twice.
+        $params = @("'credential.helper='")
         foreach ($entry in @(Get-GitCredentialSettings '.')) {
-            $nl = $entry.IndexOf("`n")
-            if ($known -ccontains $entry -or $nl -lt 0 -or $nl + 1 -ge $entry.Length) { continue }
-            & $set "GIT_CONFIG_KEY_$n" $entry.Substring(0, $nl)
-            & $set "GIT_CONFIG_VALUE_$n" $entry.Substring($nl + 1)
-            $n++
-            & $set 'GIT_CONFIG_COUNT' "$n"
+            # By character: looked up as a string, a newline is found or not
+            # by the rules of a language.
+            $nl = "$entry".IndexOf([char]10)
+            if ($nl -lt 1) { continue }
+            $key = $entry.Substring(0, $nl)
+            # git splits this form at the first equals sign.
+            if ($key.Contains('=')) { continue }
+            $params += "'" + ($key + '=' + $entry.Substring($nl + 1)).Replace("'", "'\''") + "'"
+        }
+        if ($params.Count -gt 1) {
+            if ($env:GIT_CONFIG_PARAMETERS) { $params = @($env:GIT_CONFIG_PARAMETERS) + $params }
+            & $set 'GIT_CONFIG_PARAMETERS' ($params -join ' ')
         }
         foreach ($name in @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR')) { & $set $name $null }
         & $set 'GIT_TERMINAL_PROMPT' '0'
-        $out = ("protocol=https`nhost=$GitHost`n`n" | & git -C $root credential fill 2>$null | Out-String)
+        $out = ("$ask`n" | & git -C $root credential fill 2>$null | Out-String)
     } catch { $out = '' } finally {
         foreach ($name in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
     }

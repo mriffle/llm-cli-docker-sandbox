@@ -193,6 +193,13 @@
 > terminal of its own, made with the host's `script`, and Ctrl-Z no longer
 > puts it in the background; and the proxy refuses the cloud metadata services
 > that are not link-local. Nothing is released.
+>
+> **Reviewed a third time (2026-12-23), after those**, and §8.7 is the record.
+> It found that a session whose input or output was redirected could write to
+> those files, up to having a script of the user's run lines it had added; that
+> the git fix handed a Docker user with two accounts the wrong one's token; and
+> that CI had failed. **What it found is fixed, on the owner's word ("Fix the
+> issues you found").** Nothing is released, and CI has to be run again.
 
 ---
 
@@ -1777,7 +1784,7 @@ the steps above.
    `/dev/fuse` and the WSL2 GPU paths where asked for; sorted by depth, each
    a `--mount`.
 8. *The session*, since §8.6 through `apptainer_on_pty` (under `script`) or
-   `apptainer_off_tty` (under `setsid`), after `apptainer_watch`: in a subshell that
+   `apptainer_off_tty` (under `setsid`, its files behind pipes: §8.7), after `apptainer_watch`: in a subshell that
    un-exports everything but six names, exports the list as
    `APPTAINERENV_*`, leaves its process ID in the session directory, closes
    every descriptor above 2, and execs `apptainer`. Ctrl-C is the session's
@@ -2111,7 +2118,8 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
 - **`--sandbox-git` and doctor no longer run a credential helper that the
   project's own `.git/config` names** (§8.6). Somebody who configured one
   there on purpose is told that no credential is stored. The user's own
-  helpers answer as before. The PowerShell launcher likewise.
+  helpers answer as before, for the account that `credential.<url>.username`
+  names there if it names one (§8.7). The PowerShell launcher likewise.
 - An error about Docker being unavailable gains a hint, **only on a machine
   where Apptainer is present** (D15). Everywhere else, macOS and Windows
   included, it is byte for byte today's.
@@ -3078,6 +3086,48 @@ draws, follows a resize, takes keys, Ctrl-Z and Ctrl-C), and nine ways for a
 launcher to go away, each leaving nothing. **Not run:** CI, so not macOS nor
 Apptainer 1.6.1; the owner's cluster; a logged-in session on the new terminal;
 native Windows; and the control-group half on a host with a systemd login.
+
+### 8.7 The third review (2026-12-23)
+
+Of the branch at `32b4232`, by a model that had not worked on it, before it
+read §8.5 and §8.6. It found that the terminal, the ending of a session, `/sys`
+and the proxy's rules hold, and gaps in the rest. **`/sys` was tested end to
+end for the first time on a systemd user session**, in a throwaway container
+with Apptainer 1.6.1: every delegated control group refused a write, and under
+`--sandbox-apptainer` the session ended its own scope, launcher and all, and
+nothing outside it, as §6 says.
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| A session given a file as its input, output or errors could open it again through `/proc/self/fd` with more than it was given. It overwrote its input, read and emptied its log, and, started from `bash < job.sh`, added lines to that script which bash then ran on the host. | Run, on 1.4.5. Docker: no. | A pipe each way for everything that is not one (`fd_passes`, `apptainer_off_out`). |
+| `credential.<url>.username` in a repository was ignored, and `--sandbox-git` forwarded another account's token without a word. Under Docker too; v1.8.1 was right. | Run, both launchers with the real git and two accounts. | The name is looked up in the project and put into the request, in both launchers. |
+| CI failed at `32b4232`: the `/sys` test took a device file of AppArmor's for a writable one; doctor's test needed `script`; two more tests failed on macOS, and one of them held the job until its limit. | CI's log. The first two reproduced here. | See below. |
+| The login lock was not held on NFS: a shared lock on a file open for writing only is EBADF. | The kernel's source, and a stand-in for `flock` that answers as it does. No real NFS. | Opened `<>`. |
+| The refusal of the sandbox's own state went by name: the same directory mounted in a second place was accepted. | Run, in a container with it mounted twice. | Compared with `-ef`, and for each filesystem mounted below the path as well. |
+| A session could put a link at the project's path while another session was starting below it. A path that was replaced is followed under Docker too. | Run. | Resolved again directly before the start, under Apptainer. That leaves the moment between the look and the mount. |
+| `--uninstall --purge` deleted the login of a running session. | Run. | Kept, with what that session shares, and said, as Docker keeps a volume in use. |
+| Smaller: three metadata addresses missing (Oracle Cloud, Scaleway, an EKS pod's role, all IPv6); PowerShell lost an empty `helper =`; the manual's script waited for ever for a proxy that did not start; six things no test held. | Run or read. | Each fixed. |
+
+**The macOS failures.** Doctor's test now brings the two tools it needs.
+PowerShell's `includeIf` test failed for a reason not established: it passes on
+Linux with git 2.55. The code it goes through looked for a newline by the rules
+of a language, and has been rewritten not to; whether that was it, CI will say.
+A launcher killed during Codex's install left something behind on that runner,
+and could not be made to here, with bash 3.2 and without `setsid`, `flock` or
+`/proc`. Sessions do not run on macOS, so that test and the new one beside it
+are now Linux's alone.
+
+**Left as it was:** what §8.5 lists about the translator and the proxy and
+nobody has ruled on. A repository's own helper is still passed over with only
+"no credential stored" to say so; whether to say why is the owner's.
+
+**What was run after the fixes** (WSL2, Docker Desktop, Apptainer 1.4.5):
+`tools/test.sh` whole (164 unit, 624 integration, 76 against real Docker, 50
+against real Apptainer) and the Darwin sweep, all passing. Each new test was
+run against the code as it was and failed there, but for two that hold what was
+right and untested. The refusal by a second name was also run against a real
+second mount. **Not run:** CI, so not macOS nor Apptainer 1.6.1; real NFS;
+native Windows; the owner's cluster; a logged-in session.
 
 ## 9. Testing
 

@@ -1104,6 +1104,27 @@ runtime is named:
     refute_output_contains 'volumes'
 }
 
+@test "--purge keeps a login that a session is running under, and what that session shares, and says so" {
+    command -v flock >/dev/null 2>&1 || skip "no flock here"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    mkdir -m 700 "$(STATE)/claude-profile-work" "$(STATE)/locks"
+    : > "$(STATE)/claude-profile-work/.credentials.json"
+    # As a launcher holds it, for as long as its session lasts.
+    : > "$(STATE)/locks/claude-config"
+    exec 6<> "$(STATE)/locks/claude-profile-work"; flock -s -n 6
+    FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes
+    assert_success
+    local d
+    for d in claude-profile-work claude-local claude-shared; do
+        [ -d "$(STATE)/$d" ] || fail_with "$d was deleted under a running session"
+        assert_output_contains "could not remove $(STATE)/$d — a session is still running"
+    done
+    assert_file_exists "$(STATE)/claude-profile-work/.credentials.json"
+    # The default login was in nobody's use.
+    [ ! -e "$(STATE)/claude-config" ] || fail_with "a login nobody was using was kept"
+    exec 6>&-
+}
+
 @test "--purge without a tty and without --yes keeps the login directories" {
     FAKE_APPTAINER=1 run_install claude --runtime apptainer
     : > "$(STATE)/claude-config/.credentials.json"

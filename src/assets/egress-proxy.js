@@ -160,7 +160,10 @@ const METADATA = new Set([
     '100.100.100.200',                                              // Alibaba Cloud
     '168.63.129.16',                                                // Azure
     'fd00:ec2:0:0:0:0:0:254',                                       // AWS, over IPv6
+    'fd00:ec2:0:0:0:0:0:23',                                        // AWS, a pod's role (EKS), over IPv6
     'fd20:ce:0:0:0:0:0:254',                                        // Google Cloud, over IPv6
+    'fd00:c1:0:0:0:0:a9fe:a9fe',                                    // Oracle Cloud, over IPv6
+    'fd00:42:0:0:0:0:0:42',                                         // Scaleway, over IPv6
 ]);
 
 // The IPv4 address an IPv6 one carries: the deprecated ::a.b.c.d, and

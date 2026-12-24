@@ -310,7 +310,8 @@ Notes:
 
   ```bash
   host=github.com
-  eval "$(printf 'protocol=https\nhost=%s\n\n' "$host" \
+  who=$(git config --get-urlmatch credential.username "https://$host")   # the account this project names, if it does
+  eval "$( { echo protocol=https; echo "host=$host"; [ -z "$who" ] || echo "username=$who"; echo; } \
       | GIT_TERMINAL_PROMPT=0 git -C / credential fill \
       | sed -n 's/^username=/u=/p; s/^password=/p=/p')"
   export SANDBOX_GIT_USER="$u" SANDBOX_GIT_TOKEN="$p"
@@ -794,7 +795,8 @@ setsid apptainer exec "${BASE[@]}" \
     "$STATE/claude.sif" \
     node /opt/agent-sandbox/egress-proxy.js --socket /egress/e.sock --lifeline /egress-life \
     > "$S/proxy.log" 2>&1 9>&- < /dev/null &
-until [ -e "$S/sock/ready" ]; do sleep 0.1; done
+for _ in {1..300}; do [ -e "$S/sock/ready" ] && break; sleep 0.1; done
+[ -e "$S/sock/ready" ] || { cat "$S/proxy.log"; rm -rf "$S"; exit 1; }
 
 # The host's /sys, read-only, and each filesystem mounted under it: left as
 # Apptainer binds it, your own control groups are there to be written.
@@ -842,9 +844,10 @@ What the installed launcher does beyond this, and why it is worth having:
 - It passes binds as `--mount type=bind,"source=...","destination=..."`, because `--bind` splits a path at its commas and colons, and every variable as `APPTAINERENV_NAME`, never `--env`, which splits a value at its commas.
 - It closes **every** descriptor above 2 for the proxy and for the session, not only the one it opened itself: Apptainer hands whatever it inherits to the container.
 - It forwards the git identity and, with `--sandbox-git`, a credential, exported only in the process that becomes the session and never on a command line.
-- It refuses to start a session at all if the proxy does not come up, and it never retries without `--net --network=none` or without the filter.
+- It refuses a project, or an extra mount, that contains the directory the image and the logins are in, or is inside it, by whatever name it is reached. The script above mounts whatever directory it is started in: started in your home directory, it hands over your home directory.
+- It refuses to start a session at all if the proxy does not come up, as the script does, and it never retries without `--net --network=none` or without the filter.
 - It ends the session when it ends itself, whatever ended it: a session that ignores being asked is killed, and a process beside it does the same when the launcher is killed outright or its terminal closes. What is left in `/tmp` even so is removed by a later launch, by a lock and not by a process ID.
-- It passes redirected input through to the session, and an interrupt; the script above does neither.
+- It passes redirected input through to the session, and an interrupt; the script above does neither. Files go through a pipe each way, as output does above: a session that has a file of yours open can open it again through `/proc/self/fd`, to write to what it was given to read.
 - It probes for a GPU (`--nv`) and, for `--sandbox-apptainer`, swaps in the second filter and binds `/dev/fuse`.
 - It installs Codex, and each new release of it, into `codex-bin/` beside the image.
 - It keeps what Claude Code records per project (`projects`, `file-history`, `plans`, `paste-cache`) in a directory of its own, `claude-shared/`, and binds each of the four into every session over the login's own, so that every login shares them. They are not inside a login's directory because Apptainer follows a link at the source of a bind, and a session can write its login's directory: one session could leave a link there for the next one's bind to follow out of the sandbox. The script above keeps them in the login, where the launcher will not look for them.

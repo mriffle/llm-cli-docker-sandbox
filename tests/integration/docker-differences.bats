@@ -7,10 +7,12 @@
 # difference it is here for named, required to be present, and taken out
 # before the comparison.
 #
-# There are three:
+# There are three here:
 #   --sandbox-help          describes two more flags and three more variables
 #   --sandbox-doctor        says one line about the Apptainer runtime, on Linux
 #   a tmux session's pane   is handed three more settings, each of them empty
+# And a fourth that needs the real git, and is in tests/unit/launcher-lists.bats:
+#   --sandbox-git, doctor   run no credential helper that the project itself names
 
 load '../helper'
 load 'parity-helper'

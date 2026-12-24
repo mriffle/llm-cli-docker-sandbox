@@ -394,8 +394,17 @@ git_url_host() {
 # after the empty value that clears the list. Through the environment, since a
 # helper may be written with a password in it. A git too old for either half
 # (2.26, 2.31) answers from the user's unconditional settings.
+#
+# One setting is taken from the repository too: credential.<url>.username. It
+# is how somebody with two accounts on one host says which of them a project
+# belongs to, and it runs nothing. Left out, the helper answered with the other
+# account's token and nobody was told. It is asked for by the host's URL, as
+# git itself looks it up, and goes into the request.
 git_host_fill() {
-    local host=$1 scope entry n
+    local host=$1 scope entry n user
+    user=$(git config --get-urlmatch credential.username "https://$host" 2>/dev/null) || user=''
+    case "$user" in *'
+'*) user='' ;; esac
     (
         n=${GIT_CONFIG_COUNT:-0}
         case "$n" in ''|*[!0-9]*) n=0 ;; esac
@@ -415,7 +424,8 @@ git_host_fill() {
         done < <(git config --show-scope -z --get-regexp '^credential\.' 2>/dev/null)
         unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
         cd / || exit 1
-        printf 'protocol=https\nhost=%s\n\n' "$host" | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null
+        printf 'protocol=https\nhost=%s\n%s\n' "$host" "${user:+username=$user
+}" | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null
     )
 }
 
