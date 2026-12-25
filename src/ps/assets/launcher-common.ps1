@@ -395,15 +395,45 @@ function Get-GitOriginHosts {
     return ,$found
 }
 
-# The credential settings git has in DIR that are not the repository's own,
-# each as "key`nvalue". Nothing from a git that cannot say whose a setting is.
+# The credential settings git has here, of the scopes named, each as
+# "key`nvalue". The user's own are system, global and command; the
+# repository's are local and worktree. Nothing from a git that cannot say whose
+# a setting is.
 function Get-GitCredentialSettings {
-    param([string]$Dir)
-    $text = (Invoke-Git { & git -C $Dir config --show-scope -z --get-regexp '^credential\.' 2>$null }) -join "`n"
+    param([string[]]$Scopes)
+    $text = (Invoke-Git { & git config --show-scope -z --get-regexp '^credential\.' 2>$null }) -join "`n"
     $fields = @($text -split "`0")
     for ($i = 0; $i + 1 -lt $fields.Count; $i += 2) {
-        if ($fields[$i] -cin @('system', 'global', 'command')) { $fields[$i + 1] }
+        if ($fields[$i] -cin $Scopes) { $fields[$i + 1] }
     }
+}
+
+# True when the repository sets a credential helper of its own that git would
+# have asked for this host: one for every host, or one under a URL that names
+# this one. Get-GitCredential passes such a helper over, and whoever set it on
+# purpose has to be told. The mirror of git_repo_helper in the shell launcher.
+function Test-GitRepoHelper {
+    param([string]$GitHost)
+    foreach ($entry in @(Get-GitCredentialSettings @('local', 'worktree'))) {
+        $nl = $entry.IndexOf([char]10)
+        # An empty value clears the list, and is no helper.
+        if ($nl -lt 1 -or $nl + 1 -ge $entry.Length) { continue }
+        $key = $entry.Substring(0, $nl)
+        if ($key -ceq 'credential.helper') { return $true }
+        if ($key.StartsWith('credential.', [StringComparison]::Ordinal) -and $key.EndsWith('.helper', [StringComparison]::Ordinal) -and
+            $key.Contains($GitHost)) { return $true }
+    }
+    return $false
+}
+
+# Said only when git's helpers were asked: a token from the environment or
+# from gh comes before any helper, the repository's included, and always did.
+$script:GitHelpersAsked = $false
+function Write-GitRepoHelperNote {
+    param([string]$GitHost)
+    if (-not $script:GitHelpersAsked -or -not (Test-GitRepoHelper $GitHost)) { return }
+    Write-Note "--sandbox-git: the credential.helper this repository sets is not used for $GitHost,"
+    Write-Note "  because a session can change it. Set it in your global git config instead."
 }
 
 # Set a variable of this process's environment, or remove it when Value is
@@ -433,6 +463,7 @@ function Get-GitAskDir {
 # Returns @(user, token), or @() when nothing is available.
 function Get-GitCredential {
     param([string]$GitHost)
+    $script:GitHelpersAsked = $false
     $envToken = if ($env:GH_TOKEN) { $env:GH_TOKEN } else { $env:GITHUB_TOKEN }
     if ($GitHost -eq 'github.com' -and $envToken) { return @('x-access-token', $envToken) }
 
@@ -455,6 +486,7 @@ function Get-GitCredential {
     # its own `-c key=value`, each in single quotes. Not in a GIT_CONFIG_VALUE_n
     # each: an empty value is how a setting clears the helpers before it, and up
     # to .NET 8 a variable cannot be given one.
+    $script:GitHelpersAsked = $true
     $out = ''
     $saved = @{}
     $set = {
@@ -471,7 +503,7 @@ function Get-GitCredential {
         if ($user -and $user -notmatch '[\r\n]') { $ask += "username=$user`n" }
         # The empty value first, so that no helper is asked twice.
         $params = @("'credential.helper='")
-        foreach ($entry in @(Get-GitCredentialSettings '.')) {
+        foreach ($entry in @(Get-GitCredentialSettings @('system', 'global', 'command'))) {
             $nl = $entry.IndexOf([char]10)
             if ($nl -lt 1) { continue }
             $key = $entry.Substring(0, $nl)
@@ -532,6 +564,7 @@ function Get-GitEnvArgs {
             $cred = Get-GitCredential $gitHost
             if ($cred.Count -ne 2) {
                 Write-Note "--sandbox-git: no credential stored for $gitHost; pushing will fail"
+                Write-GitRepoHelperNote $gitHost
                 continue
             }
             # The first credential keeps the plain names; each further host
@@ -553,6 +586,9 @@ function Get-GitEnvArgs {
             if ($script:GitHostsBelow) {
                 Write-Note "--sandbox-git: forwarding a credential for $gitHost, the remote of a repository below this directory"
             }
+            # The credential is the user's own helper's answer, which may be
+            # another account's than the repository's helper gave.
+            Write-GitRepoHelperNote $gitHost
         }
     }
 
@@ -1156,6 +1192,10 @@ function Show-Doctor {
                 Write-Host "  git credential      available for $gitHost$below — forward with --sandbox-git"
             } else {
                 Write-Host "  git credential      none stored for $gitHost$below"
+            }
+            if ($script:GitHelpersAsked -and (Test-GitRepoHelper $gitHost)) {
+                Write-Host "                      the credential.helper this repository sets is not used:"
+                Write-Host "                      a session can change it. Set it in your global git config"
             }
         }
     }

@@ -4718,6 +4718,39 @@ git_host_fill() {
     )
 }
 
+# True when the repository git is started in sets a credential helper of its
+# own that git would have asked for HOST: one for every host, or one under a
+# URL that names this one. git_host_fill passes such a helper over, and whoever
+# set it on purpose has to be told, or all they see is that no credential is
+# stored. Reading the setting runs nothing. A git that cannot say whose a
+# setting is (before 2.26) says nothing here.
+git_repo_helper() {
+    local host=$1 scope entry key
+    while IFS= read -r -d '' scope && IFS= read -r -d '' entry; do
+        case "$scope" in local|worktree) ;; *) continue ;; esac
+        # An empty value clears the list, and is no helper.
+        case "$entry" in *'
+'?*) ;; *) continue ;; esac
+        key=${entry%%
+*}
+        case "$key" in
+            credential.helper) return 0 ;;
+            credential.*"$host"*.helper) return 0 ;;
+        esac
+    done < <(git config --show-scope -z --get-regexp '^credential\.' 2>/dev/null)
+    return 1
+}
+
+# Said only when git's helpers were asked (GIT_CRED_ASKED): a token from the
+# environment or from gh comes before any helper, the repository's included,
+# and always did.
+git_repo_helper_note() {
+    [ -n "$GIT_CRED_ASKED" ] || return 0
+    git_repo_helper "$1" || return 0
+    lwarn "--sandbox-git: the credential.helper this repository sets is not used for $1,"
+    lwarn "  because a session can change it. Set it in your global git config instead."
+}
+
 # The hosts a credential could be forwarded for, into GIT_HOSTS.
 #
 # A repository answers for itself: its origin's host, or nothing when that is
@@ -4761,9 +4794,10 @@ git_find_hosts() {
 
 GIT_CRED_USER=''
 GIT_CRED_TOKEN=''
+GIT_CRED_ASKED=''
 git_resolve_cred() {
     local host=$1 line out
-    GIT_CRED_USER=''; GIT_CRED_TOKEN=''
+    GIT_CRED_USER=''; GIT_CRED_TOKEN=''; GIT_CRED_ASKED=''
 
     if [ "$host" = github.com ] && [ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]; then
         GIT_CRED_USER=x-access-token
@@ -4784,6 +4818,7 @@ git_resolve_cred() {
     # a plain file — so the container never learns which backend is in use.
     # GIT_TERMINAL_PROMPT=0 is load-bearing: without it git prompts on /dev/tty
     # and the launch hangs instead of quietly declining.
+    GIT_CRED_ASKED=1
     out=$(git_host_fill "$host")
     while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in
@@ -4820,6 +4855,7 @@ git_session_env() {
             for host in "${GIT_HOSTS[@]}"; do
                 if ! git_resolve_cred "$host"; then
                     lwarn "--sandbox-git: no credential stored for $host; pushing will fail"
+                    git_repo_helper_note "$host"
                     continue
                 fi
                 # The first credential keeps the plain names; each further
@@ -4837,6 +4873,9 @@ git_session_env() {
                 # get a credential is no longer readable off one remote.
                 [ -z "$GIT_HOSTS_BELOW" ] \
                     || lwarn "--sandbox-git: forwarding a credential for $host, the remote of a repository below this directory"
+                # The credential is the user's own helper's answer, which may
+                # be another account's than the repository's helper gave.
+                git_repo_helper_note "$host"
             done
         fi
     fi
@@ -8092,6 +8131,10 @@ doctor_tail() {
                     printf '  git credential      available for %s%s — forward with --sandbox-git\n' "$host" "$below"
                 else
                     printf '  git credential      none stored for %s%s\n' "$host" "$below"
+                fi
+                if [ -n "$GIT_CRED_ASKED" ] && git_repo_helper "$host"; then
+                    printf '                      the credential.helper this repository sets is not used:\n'
+                    printf '                      a session can change it. Set it in your global git config\n'
                 fi
             done
         fi

@@ -612,7 +612,9 @@ the refusal.
   `credential.<url>.username`, which is how somebody with two accounts on one
   host says whose a project is: the session was given the other account's
   token, and nothing said so. That one is data and not a command, and goes
-  into the request (`git config --get-urlmatch`). On Windows the place to ask
+  into the request (`git config --get-urlmatch`). A helper that is passed over
+  is said to be (`git_repo_helper`), or whoever set it on purpose sees only
+  "no credential stored". On Windows the place to ask
   from is not the root of the drive, which is the project for somebody who
   works there, but the system's directory, with `GIT_CEILING_DIRECTORIES` on
   its parent: `C:\` is above it (`Get-GitAskDir`). A test of "the planted

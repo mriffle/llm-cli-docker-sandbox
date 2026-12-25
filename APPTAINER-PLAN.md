@@ -302,6 +302,8 @@ decision owed: GPU passthrough (§5.6) and login profiles (§5.3).
 
 | D38 | **The PowerShell side supports PowerShell 7.3 and later only.** The PowerShell installer and both launchers refuse anything older, with a message that gives the command to install a current one (`winget install --id Microsoft.PowerShell --source winget`). Decided 2026-12-24, after the audit of §8.8. | Owner's decision, over making Windows PowerShell 5.1 work. 5.1 does not escape a double quote inside an argument to a program. The launcher passes git's `user.name` to docker, and reads it in the project, whose `.git/config` an agent can write: under a real 5.1 one planted name became `--privileged` and `-v C:\Users:/host`. PowerShell 7.0 to 7.2 are documented to pass arguments the same way (not run), so v1.8.1 probably has the hole there today. v1.8.1 never started under 5.1 at all: its launcher did not parse. |
 
+| D39 | **`--sandbox-git` and doctor say so when they pass over a credential helper that the repository itself sets**, in both launchers. Two lines after the result: that the repository's `credential.helper` is not used for the host because a session can change it, and to set it in the global git configuration instead. Decided 2026-12-24. | Owner's answer ("Yes add it to those") to the question §8.6 and §8.7 had left with him. Somebody who set such a helper on purpose, and had it working in v1.8.1, otherwise sees only "no credential stored" after the upgrade. The implementer's, not his: it is also said when a helper of the user's own answered, because that may be another account's than the repository's gave; and it is not said when the token came from the environment or from `gh`, which were asked before any helper in v1.8.1 too, nor for a helper under another host's URL. |
+
 ### 2.3 Settled by the implementer, not by the owner
 
 Details with no effect a user would see, decided while writing this plan and
@@ -2166,8 +2168,9 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
 - `--sandbox-doctor` gains one Apptainer line (§5.9).
 - **`--sandbox-git` and doctor no longer run a credential helper that the
   project's own `.git/config` names** (§8.6). Somebody who configured one
-  there on purpose is told that no credential is stored. The user's own
-  helpers answer as before, for the account that `credential.<url>.username`
+  there on purpose is told that no credential is stored, and that the
+  repository's helper was passed over and where to set it instead (D39). The
+  user's own helpers answer as before, for the account that `credential.<url>.username`
   names there if it names one (§8.7). The PowerShell launcher likewise.
 - **On Windows, a PowerShell older than 7.3 is refused** (D38, §8.8), by the
   installer and by both launchers, with the command that installs a current
@@ -3211,8 +3214,9 @@ and under a current pwsh, and `tests/windows/launcher.ps1` runs on real Windows
 under 5.1 and a current one.
 
 **Left as it was:** what §8.5 lists about the translator and the proxy and
-nobody has ruled on. A repository's own helper is still passed over with only
-"no credential stored" to say so; whether to say why is the owner's.
+nobody has ruled on. A repository's own helper was still passed over with only
+"no credential stored" to say so; the owner has since said to say why (D39,
+§8.8).
 
 **What was run after the fixes** (WSL2, Docker Desktop, Apptainer 1.4.5):
 `tools/test.sh` whole (164 unit, 624 integration, 76 against real Docker, 50
@@ -3250,8 +3254,8 @@ without it.
 | `tests/windows/launcher.ps1` could not have shown the first row: its docker was a batch file, which cannot say where an argument ends. Its check of the planted helper passed wherever git was asked, because a helper of the user's own answered first. | Read. | The stand-in is a program, compiled there, that records each argument. The planted helper is tried with no helper of the user's own, and then once where it must run, to show that it can. |
 
 **What was run** (WSL2; Windows 11 beside it):
-`tools/test.sh build lint unit intg`, passing (166 unit, 647 integration, 134
-of them the PowerShell file); that file whole under pwsh 7.3.12, 7.4.6 and
+`tools/test.sh build lint unit intg`, passing (166 unit, 653 integration with
+D39's, 137 of them the PowerShell file); that file whole under pwsh 7.3.12, 7.4.6 and
 7.6.11 on Linux; and `tests/windows/launcher.ps1` on
 real Windows under Windows PowerShell 5.1 (the refusals) and under pwsh 7.3.12
 and 7.6.11, unpacked into a temporary directory and not installed. Each new
@@ -3263,6 +3267,9 @@ window; a real install on Windows, which has never been possible in CI.
 
 **CI at `f602695`:** all six jobs pass (run 51686172608), the Windows job
 under 5.1 and under the runner's current pwsh among them.
+
+**CI at `8863d4d`**, after the review below: all six jobs pass (run
+51688823671).
 
 **Then a review for one thing only**, by a model that had not written the
 change: is anything left that exists because of a PowerShell older than 7.3?
@@ -3295,9 +3302,12 @@ least. It found the removal complete but for these, which are done:
 - CI runs the PowerShell suite under 7.4 and a current pwsh, not under 7.3
   itself. 7.3.12 was run by hand, on Linux and on Windows.
 
-**Still the owner's:** whether `--sandbox-git` should say so when it passes
-over a credential helper that the repository itself configures. And what §8.5
-lists about the translator and the proxy.
+**The owner then answered the question §8.7 had left with him:** when
+`--sandbox-git` or doctor passes over a helper the repository sets, it says so
+(D39). Built, in both launchers, with tests that fail without it, and tests
+that fail if it is said for a helper that would not have answered.
+
+**Still the owner's:** what §8.5 lists about the translator and the proxy.
 
 ## 9. Testing
 

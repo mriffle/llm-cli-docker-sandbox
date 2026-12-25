@@ -299,6 +299,9 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
     $doc = Start-Launcher $claude @('--sandbox-doctor')
     if (Test-Path -LiteralPath $marker) { throw "the helper the project names was run: $($r.Text) $($doc.Text)" }
     if ($r.Code -ne 7 -or $r.Text -notmatch 'no credential stored for example\.invalid') { throw "a launch with a planted helper (exit $($r.Code)): $($r.Text)" }
+    if ($r.Text -notmatch 'the credential\.helper this repository sets is not used for example\.invalid' -or $doc.Text -notmatch 'the credential\.helper this repository sets is not used') {
+        throw "nothing said that the repository's helper was passed over: $($r.Text) $($doc.Text)"
+    }
     if (@(Get-Record | Where-Object { $_ -like '*SANDBOX_GIT_TOKEN*' }).Count -gt 0) { throw 'a credential was forwarded' }
     # That it would have run, had git been asked in the project: without this,
     # the check above passes for a helper that could never run.

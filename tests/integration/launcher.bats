@@ -2782,3 +2782,88 @@ stage_login() {
     ! grep -n -e '/opt/agent-sandbox' -e '^--entrypoint' "$FAKE_DOCKER_ARGV" \
         || fail_with "a docker command names the image's layout"
 }
+
+# --- a credential helper the repository itself sets --------------------------
+# It is passed over, because a session can write it (see git_host_fill). With
+# the real git: whose a setting is, is git's to say.
+
+repo_helper_setup() {
+    local real
+    real=$(PATH=$(path_excluding "$REPO_ROOT/tests/fixtures/fakebin") command -v git) || skip "git is not installed"
+    mkdir -p "$TESTDIR/realgit"; ln -s "$real" "$TESTDIR/realgit/git"
+    export PATH="$TESTDIR/realgit:$PATH"
+    cd "$PROJECT"
+    git init -q . && git remote add origin https://example.invalid/x.git
+    git config --show-scope --get remote.origin.url >/dev/null 2>&1 || skip "this git does not say whose a setting is"
+    NOTE='--sandbox-git: the credential.helper this repository sets is not used for example.invalid,'
+}
+
+@test "--sandbox-git says so when it passes over a credential helper the repository sets" {
+    repo_helper_setup
+    # None set: nothing more is said than before.
+    run bash "$LAUNCH" --sandbox-git
+    assert_success
+    assert_output_contains 'no credential stored for example.invalid; pushing will fail'
+    refute_output_contains 'this repository sets'
+    # One for every host, and nothing of the user's own.
+    git config credential.helper "!f(){ : > '$TESTDIR/ran'; echo username=u; echo password=planted; }; f"
+    run bash "$LAUNCH" --sandbox-git
+    assert_success
+    assert_output_contains 'no credential stored for example.invalid; pushing will fail'
+    assert_output_contains "sandbox: $NOTE"
+    assert_output_contains 'sandbox:   because a session can change it. Set it in your global git config instead.'
+    [ ! -e "$TESTDIR/ran" ] || fail_with "it was run"
+    # The user's own answers: said all the same, since the account may differ.
+    git config --global credential.helper "!f(){ echo username=ada; echo password=mine; }; f"
+    run bash "$LAUNCH" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=mine"
+    refute_output_contains 'no credential stored'
+    assert_output_contains "$NOTE"
+    # One under a URL that names this host.
+    git config --unset credential.helper
+    git config credential.https://example.invalid.helper "!f(){ echo username=u; echo password=planted; }; f"
+    run bash "$LAUNCH" --sandbox-git
+    assert_output_contains "$NOTE"
+}
+
+@test "--sandbox-git says nothing of a helper that would not have answered" {
+    repo_helper_setup
+    # Another host's, and the empty value that only clears the list.
+    git config credential.https://other.example.helper "!f(){ echo username=u; echo password=planted; }; f"
+    git config --add credential.helper ''
+    run bash "$LAUNCH" --sandbox-git
+    assert_success
+    assert_output_contains 'no credential stored for example.invalid'
+    refute_output_contains 'this repository sets'
+    # A token from the environment comes before every helper, and always did.
+    git remote set-url origin https://github.com/ada/looms.git
+    git config credential.helper "!f(){ echo username=u; echo password=planted; }; f"
+    GH_TOKEN=ghp_from_env run bash "$LAUNCH" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=ghp_from_env"
+    refute_output_contains 'this repository sets'
+    # And without the flag nothing is asked, and nothing said.
+    run bash "$LAUNCH"
+    assert_success
+    refute_output_contains 'this repository sets'
+}
+
+@test "--sandbox-doctor says so too" {
+    repo_helper_setup
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains '  git credential      none stored for example.invalid'
+    refute_output_contains 'this repository sets'
+    git config credential.helper "!f(){ : > '$TESTDIR/ran'; echo username=u; echo password=planted; }; f"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains '  git credential      none stored for example.invalid'
+    assert_output_contains '                      the credential.helper this repository sets is not used:'
+    assert_output_contains '                      a session can change it. Set it in your global git config'
+    [ ! -e "$TESTDIR/ran" ] || fail_with "it was run"
+    git config --global credential.helper "!f(){ echo username=ada; echo password=mine; }; f"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_output_contains '  git credential      available for example.invalid'
+    assert_output_contains '                      the credential.helper this repository sets is not used:'
+}

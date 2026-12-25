@@ -13,6 +13,7 @@
 #   a tmux session's pane   is handed three more settings, each of them empty
 # And a fourth that needs the real git, and is in tests/unit/launcher-lists.bats:
 #   --sandbox-git, doctor   run no credential helper that the project itself names
+# and say that they passed one over, which is at the end of launcher.bats.
 
 load '../helper'
 load 'parity-helper'

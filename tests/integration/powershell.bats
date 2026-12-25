@@ -2051,3 +2051,80 @@ ps_name_hash() { printf '%s' "$1" | { sha256sum 2>/dev/null || shasum -a 256; } 
     done
 }
 
+# --- a credential helper the repository itself sets --------------------------
+# The mirror of the three tests at the end of launcher.bats.
+
+ps_repo_helper_setup() {
+    local real
+    real=$(PATH=$(path_excluding "$REPO_ROOT/tests/fixtures/fakebin") command -v git) || skip "git is not installed"
+    ps_install claude
+    mkdir -p "$TESTDIR/proj" "$TESTDIR/realgit"; ln -s "$real" "$TESTDIR/realgit/git"
+    export PATH="$TESTDIR/realgit:$PATH"
+    cd "$TESTDIR/proj"
+    git init -q . && git remote add origin https://example.invalid/x.git
+    git config --show-scope --get remote.origin.url >/dev/null 2>&1 || skip "this git does not say whose a setting is"
+    NOTE='--sandbox-git: the credential.helper this repository sets is not used for example.invalid,'
+}
+
+@test "ps launcher: --sandbox-git says so when it passes over a credential helper the repository sets" {
+    ps_repo_helper_setup
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    assert_output_contains 'no credential stored for example.invalid; pushing will fail'
+    refute_output_contains 'this repository sets'
+    git config credential.helper "!f(){ : > '$TESTDIR/ran'; echo username=u; echo password=planted; }; f"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    assert_output_contains 'no credential stored for example.invalid; pushing will fail'
+    assert_output_contains "sandbox: $NOTE"
+    assert_output_contains 'sandbox:   because a session can change it. Set it in your global git config instead.'
+    [ ! -e "$TESTDIR/ran" ] || fail_with "it was run"
+    git config --global credential.helper "!f(){ echo username=ada; echo password=mine; }; f"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=mine"
+    refute_output_contains 'no credential stored'
+    assert_output_contains "$NOTE"
+    git config --unset credential.helper
+    git config credential.https://example.invalid.helper "!f(){ echo username=u; echo password=planted; }; f"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_output_contains "$NOTE"
+}
+
+@test "ps launcher: --sandbox-git says nothing of a helper that would not have answered" {
+    ps_repo_helper_setup
+    git config credential.https://other.example.helper "!f(){ echo username=u; echo password=planted; }; f"
+    git config --add credential.helper ''
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    assert_output_contains 'no credential stored for example.invalid'
+    refute_output_contains 'this repository sets'
+    git remote set-url origin https://github.com/ada/looms.git
+    git config credential.helper "!f(){ echo username=u; echo password=planted; }; f"
+    GH_TOKEN=ghp_from_env run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=ghp_from_env"
+    refute_output_contains 'this repository sets'
+    run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    refute_output_contains 'this repository sets'
+}
+
+@test "ps launcher: --sandbox-doctor says so too" {
+    ps_repo_helper_setup
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_success
+    assert_output_contains '  git credential      none stored for example.invalid'
+    refute_output_contains 'this repository sets'
+    git config credential.helper "!f(){ : > '$TESTDIR/ran'; echo username=u; echo password=planted; }; f"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_success
+    assert_output_contains '  git credential      none stored for example.invalid'
+    assert_output_contains '                      the credential.helper this repository sets is not used:'
+    assert_output_contains '                      a session can change it. Set it in your global git config'
+    [ ! -e "$TESTDIR/ran" ] || fail_with "it was run"
+    git config --global credential.helper "!f(){ echo username=ada; echo password=mine; }; f"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_output_contains '  git credential      available for example.invalid'
+    assert_output_contains '                      the credential.helper this repository sets is not used:'
+}
