@@ -221,7 +221,8 @@ real 5.1. (An installer saved to a file and run with `powershell -File` is
 the one case not covered: it has no byte order mark, and 5.1 gives parse
 errors in place of the refusal. `irm ... | iex` is what is documented.)
 `SANDBOX_FAKE_PSVERSION` and `SANDBOX_FAKE_PWSH` let the Linux suite ask for
-the refusal.
+the refusal. The first can only make a PowerShell older than it is: a test
+seam must never be a way past a refusal.
 
 ## Bugs worth not reintroducing
 
@@ -668,10 +669,18 @@ the refusal.
 - **`exit` in a script piped into `iex` closes the window it was typed in.**
   The installer is run as `irm ... | iex`, so every refusal it had, and
   `-Check`, took the window and the message with it. `Stop-Installer` exits
-  only where that ends a file or a `pwsh -Command`, which it tells from
-  `$PSCommandPath` and the process's own command line; otherwise it leaves the
-  code in `$LASTEXITCODE` and throws, and `Invoke-Installer` catches. Do not
-  write a bare `exit` in `src/ps/lib.ps1` or the two installers.
+  everywhere but in a window; there it leaves the code in `$LASTEXITCODE` and
+  throws, and `Invoke-Installer` catches. The first version asked the wrong
+  question, "was this started with `-File` or `-Command`?", and so took a
+  script that runs the installer through `iex` for a window: the script went
+  on after a refusal and the process answered 0. The question is whether a
+  script file is running anywhere above (`Get-PSCallStack`), and failing
+  that, whether the process has a keyboard and nothing to run. For the same
+  reason the installer's `$ErrorActionPreference` is set inside
+  `Invoke-Installer`: outside a function it would be the window's from then
+  on. Do not write a bare `exit` in `src/ps/lib.ps1` or the two installers.
+  A pwsh at a real keyboard is not in the suite (its line editor waits on a
+  terminal's answers); `-NoExit` stands in for the window there.
 - **`return ,$list` and `@(...)` do not go together.** The comma makes the
   list one object, so that an empty or single one survives the return, and
   `@()` around the call then holds that one object: two profile volumes were
@@ -690,7 +699,8 @@ the refusal.
   not install and `John Smith` could not start. `Get-ImageUser` and
   `Get-VolumeUser`, the same in the installer and the launcher, change only a
   name docker refuses: every name that worked keeps its volumes, which hold
-  the logins.
+  the logins. "A name docker refuses" is judged on the whole image name: the
+  first version judged the account's part alone, and moved `-a`.
 - **The filters refuse two requests of `ioctl`, and must go on refusing
   them.** While a session was on the user's terminal, `ioctl(TIOCSTI)` let it
   type a command there and exit, and the user's shell ran it, outside every

@@ -216,9 +216,17 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
             # In a window that stays, the refusal stays with it.
             $r = Invoke-Child $engine ('-NoProfile -ExecutionPolicy Bypass -NoExit -Command ' + (Q $text)) $still
             if ($r.Text -notmatch 'This installer needs PowerShell 7\.3 or later' -or $r.Text -notmatch 'window still open: 78') { throw "$agent installer, in a window: $($r.Text)" }
+            # A PowerShell that is fed its commands is no window: the code is its own.
             $r = Invoke-Child $engine '-NoProfile -ExecutionPolicy Bypass' ($text + "`r`n" + $still)
-            if ($r.Text -notmatch 'This installer needs PowerShell 7\.3 or later' -or $r.Text -notmatch 'window still open: 78') { throw "$agent installer, typed: $($r.Text)" }
+            if ($r.Code -ne 78 -or $r.Text -notmatch 'This installer needs PowerShell 7\.3 or later' -or $r.Text -match 'window still open: \d') { throw "$agent installer, fed its commands (exit $($r.Code)): $($r.Text)" }
         }
+        # The variable the tests use to ask for a refusal is no way past one.
+        $env:SANDBOX_FAKE_PSVERSION = '7.3'
+        $r = Start-Launcher $claude
+        $i = Invoke-Child $engine ('-NoProfile -ExecutionPolicy Bypass -Command ' + (Q "iex ([IO.File]::ReadAllText('$(Join-Path $repo 'install\claude.ps1')', [Text.Encoding]::UTF8))"))
+        Remove-Item Env:SANDBOX_FAKE_PSVERSION
+        if ($r.Code -ne 1 -or $r.Text -notmatch 'needs PowerShell 7\.3 or later') { throw "the launcher took a variable's word for its version (exit $($r.Code)): $($r.Text)" }
+        if ($i.Code -ne 78 -or $i.Text -notmatch 'needs PowerShell 7\.3 or later') { throw "the installer took a variable's word for its version (exit $($i.Code)): $($i.Text)" }
         # An account name that has to be worked on before docker takes it:
         # none of that work is done before the refusal.
         $env:SANDBOX_FAKE_USER = 'John Smith'
@@ -242,9 +250,10 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
     }
 
     # A project whose own git settings are written to do harm: a name with a
-    # quote in it, which once ended the argument and made options of the rest,
+    # quote in it, which once ended the argument and made options of the rest
+    # (with a space before the quote: without one the old way kept it whole),
     # and one that ends in a backslash, which swallowed the quote after it.
-    $hostileName = 'x" --privileged -v "C:\Users:/host'
+    $hostileName = 'a b" --privileged -v "C:\Users:/host'
     $hostileMail = 'a b\'
     $helper = '!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER" "$SANDBOX_GIT_TOKEN"; }; f'
     $r = Invoke-Child 'git.exe' 'init -q .' '' $proj
@@ -275,6 +284,30 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
         throw "the end of the session's arguments: $($rec[-5..-1] -join ' | ')"
     }
     Write-Host 'launch: a hostile name, the helper and quoted arguments reach docker whole'
+
+    # The same, typed in a window that has asked for the old way of passing
+    # arguments: the launcher runs in that session, and sets its own.
+    Clear-Record
+    $r = Invoke-Child $engine ('-NoProfile -ExecutionPolicy Bypass -Command ' + (Q "`$PSNativeCommandArgumentPassing = 'Legacy'; & '$claude' --sandbox-git; exit `$LASTEXITCODE")) '' $proj
+    if ($r.Code -ne 7) { throw "a launch from a session set to Legacy (exit $($r.Code)): $($r.Text)" }
+    Assert-Recorded "arg GIT_CONFIG_VALUE_0=$hostileName" 'the git name, from a Legacy session'
+    Assert-Recorded "arg GIT_CONFIG_VALUE_1=$hostileMail" 'the git email, from a Legacy session'
+    Assert-NotRecorded 'arg --privileged' 'the git name, from a Legacy session'
+    Assert-Recorded "arg GIT_CONFIG_VALUE_2=$helper" 'the credential helper, from a Legacy session'
+    Write-Host 'launch: and from a session set to the old way of passing arguments'
+
+    # The installer itself, against the stand-ins, from such a session too: its
+    # label template has quotes in it. Into a home of this script's own, and
+    # told to leave the PATH alone besides.
+    Clear-Record
+    $r = Invoke-Child $engine ('-NoProfile -ExecutionPolicy Bypass -Command ' + (Q "`$PSNativeCommandArgumentPassing = 'Legacy'; & '$(Join-Path $repo 'install\claude.ps1')' -NoPathEdit; exit `$LASTEXITCODE"))
+    if ($r.Code -ne 0 -or $r.Text -notmatch 'Done\.') { throw "an install against the stand-ins (exit $($r.Code)): $($r.Text)" }
+    Assert-Recorded 'arg {{index .Config.Labels "sandbox.dockerfile_sha"}}' "the installer's label template"
+    Assert-Recorded 'arg build' 'the build'
+    $installed = Join-Path $env:SANDBOX_FAKE_HOME 'bin\claude-sandbox.ps1'
+    if (-not (Test-Path -LiteralPath $installed) -or [IO.File]::ReadAllText($installed) -cne [IO.File]::ReadAllText($claude)) { throw 'the installed launcher is not the one this test wrote' }
+    if (Test-Path -LiteralPath $env:SANDBOX_FAKE_USERPATH_FILE) { throw 'the installer wrote a PATH' }
+    Write-Host 'install: goes through against the stand-ins, its arguments whole'
 
     Clear-Record
     $r = Start-Launcher $claude @('--sandbox-doctor')
@@ -310,7 +343,15 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
     Remove-Item Env:SANDBOX_FAKE_SYSTEM_DIR
     if (-not (Test-Path -LiteralPath $marker)) { throw "the planted helper does not run even where it should: $($r.Text)" }
     Remove-Item -LiteralPath $marker -Force
-    Write-Host 'git credential: a helper the project names is not run'
+    # And asked from a directory two below a repository that names a helper,
+    # git looks for no repository above it: C:\ is above the system's directory.
+    $below = Join-Path $proj 'one\two'
+    New-Item -ItemType Directory -Force -Path $below | Out-Null
+    $env:SANDBOX_FAKE_SYSTEM_DIR = $below.ToUpperInvariant()
+    $r = Start-Launcher $claude @('--sandbox-git')
+    Remove-Item Env:SANDBOX_FAKE_SYSTEM_DIR
+    if (Test-Path -LiteralPath $marker) { throw "git looked above the directory it was asked from: $($r.Text)" }
+    Write-Host 'git credential: a helper the project names is not run, nor one above where git is asked'
 
     # The project as the root of a drive, where git was once asked: a drive
     # letter of this script's own, for as long as this takes.

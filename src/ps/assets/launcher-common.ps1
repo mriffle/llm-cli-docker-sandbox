@@ -25,9 +25,9 @@ function Get-VolumeUser {
 function Get-ImageUser {
     $u = Get-User
     $valid = '^[a-z0-9]+((\.|__?|-+)[a-z0-9]+)*$'
-    if ($u -cmatch $valid) { return $u }
+    if ("x-$u" -cmatch $valid) { return $u }
     $l = $u.ToLowerInvariant()
-    if ($l -cmatch $valid) { return $l }
+    if ("x-$l" -cmatch $valid) { return $l }
     return (($l -replace '[^a-z0-9]+', '-').Trim('-') + '-' + (Get-NameHash $u)).TrimStart('-')
 }
 
@@ -44,9 +44,12 @@ function Get-ImageUser {
 # it, and above that call a launcher only defines things.
 $MinPowerShell = '7.3'
 
+# SANDBOX_FAKE_PSVERSION is a test seam, and can only make this PowerShell
+# older than it is: a variable must not be a way past the refusal.
 function Get-PowerShellVersion {
-    if ($env:SANDBOX_FAKE_PSVERSION) { return $env:SANDBOX_FAKE_PSVERSION }
-    return "$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)"
+    $real = "$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)"
+    if ($env:SANDBOX_FAKE_PSVERSION -and (Compare-SandboxVersion $env:SANDBOX_FAKE_PSVERSION $real) -lt 0) { return $env:SANDBOX_FAKE_PSVERSION }
+    return $real
 }
 
 # The version of the pwsh on PATH, or '' when there is none.
@@ -1215,26 +1218,36 @@ function Show-Doctor {
 # The installer's options arrive as words, and words handed to a script block
 # one after another are taken by position: -Check became the value of the
 # first parameter that takes one. So they are sorted into names and values
-# first: "-Name value", "-Name:value", and a bare "-Name" for a switch, where
-# a value is the word after a name unless it begins with a dash itself.
-# SANDBOX_FAKE_INSTALLER is a test seam: a file to run in place of the download.
+# first, and which names take a value is read off the installer itself: a
+# switch stands alone, and any other option takes the next word, whatever it
+# begins with, or what follows a colon. A name the installer has not got is
+# refused here: handed over, it would be taken for a loose word and ignored.
+# SANDBOX_FAKE_INSTALLER is a test seam: a file to run in place of the
+# download.
 function Invoke-Upgrade {
     param([string[]]$Passthrough)
-    $named = @{}
-    $loose = @()
-    for ($i = 0; $i -lt $Passthrough.Count; $i++) {
-        $m = [regex]::Match($Passthrough[$i], '^-([A-Za-z]\w*)(?::(.*))?$', 'Singleline')
-        if (-not $m.Success) { $loose += $Passthrough[$i] }
-        elseif ($m.Groups[2].Success) { $named[$m.Groups[1].Value] = $m.Groups[2].Value }
-        elseif ($i + 1 -lt $Passthrough.Count -and $Passthrough[$i + 1] -notlike '-*') {
-            $named[$m.Groups[1].Value] = $Passthrough[++$i]
-        }
-        else { $named[$m.Groups[1].Value] = $true }
-    }
     Write-Note "fetching the latest installer from $RawBase"
     $script = if ($env:SANDBOX_FAKE_INSTALLER) { Get-Content -Raw -LiteralPath $env:SANDBOX_FAKE_INSTALLER }
               else { Invoke-RestMethod -Uri "$RawBase/install/$Agent.ps1" }
-    & ([scriptblock]::Create($script)) @named @loose
+    $block = [scriptblock]::Create($script)
+    $takesValue = @{}
+    foreach ($p in $block.Ast.ParamBlock.Parameters) { $takesValue[$p.Name.VariablePath.UserPath] = ($p.StaticType -ne [switch]) }
+    $named = @{}
+    for ($i = 0; $i -lt $Passthrough.Count; $i++) {
+        $m = [regex]::Match($Passthrough[$i], '^-([A-Za-z]\w*)(?::(.*))?$', 'Singleline')
+        if (-not $m.Success) { Stop-Launcher "--sandbox-upgrade: `"$($Passthrough[$i])`" is not an option of the installer" }
+        # As PowerShell reads a name: any case, and any beginning that fits one option only.
+        $name = $m.Groups[1].Value
+        $fits = @($takesValue.Keys | Where-Object { $_ -eq $name })
+        if ($fits.Count -eq 0) { $fits = @($takesValue.Keys | Where-Object { $_ -like "$name*" }) }
+        if ($fits.Count -ne 1) { Stop-Launcher "--sandbox-upgrade: -$name is not an option of the installer" }
+        $name = $fits[0]
+        if ($m.Groups[2].Success) { $named[$name] = $m.Groups[2].Value }
+        elseif (-not $takesValue[$name]) { $named[$name] = $true }
+        elseif ($i + 1 -lt $Passthrough.Count) { $named[$name] = $Passthrough[++$i] }
+        else { Stop-Launcher "--sandbox-upgrade: -$name needs a value" }
+    }
+    & $block @named
     exit $LASTEXITCODE
 }
 

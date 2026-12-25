@@ -40,20 +40,24 @@ function Remedy {
 function Fail { param([string]$Text, [int]$Code = 1) Oops $Text; Stop-Installer $Code }
 
 # ---- how the installer ends -----------------------------------------------
-# Run from a file, or by `pwsh -Command`, the installer ends with `exit`, and
-# whoever started it reads the code. Piped into iex in a window somebody is
-# typing in, `exit` closes that window and takes the message with it. There the
-# installer stops where it is, with the code in $LASTEXITCODE: Stop-Installer
-# throws, and Invoke-Installer, which every installer ends in, catches it.
+# The installer ends with `exit`, and whoever started it reads the code: a
+# script that runs it, `pwsh -File`, `pwsh -Command`, a pwsh that is fed its
+# commands. The one exception is a window somebody is typing in, where
+# `irm ... | iex` runs the installer in the window itself: `exit` would close
+# it and take the message with it. There the installer stops where it is, with
+# the code in $LASTEXITCODE: Stop-Installer throws, and Invoke-Installer, which
+# every installer ends in, catches it.
 
-$script:InstallerFile = $PSCommandPath
 $script:Stopped = $false
 
-# True when `exit` would close a window that goes on being used: the text was
-# not run from a file, and the process was not started to run one command.
-# PowerShell takes any unambiguous beginning of an option's name.
+# True when `exit` would close a window that goes on being used. Not when a
+# script file is running anywhere above this, the installer's own included:
+# there `exit` ends that script, as its author expects. Otherwise it is a
+# window when the process was told to stay (-NoExit), or was started with
+# nothing to run and reads what it runs from a keyboard. PowerShell takes any
+# unambiguous beginning of an option's name.
 function Test-ExitClosesWindow {
-    if ($script:InstallerFile) { return $false }
+    if (@(Get-PSCallStack | Where-Object { $_.ScriptName }).Count -gt 0) { return $false }
     if ($Host.Name -ne 'ConsoleHost') { return $true }
     foreach ($a in @([Environment]::GetCommandLineArgs() | Select-Object -Skip 1)) {
         if ($a -notmatch '^(?:--?|/)(\w+)') { continue }
@@ -64,7 +68,7 @@ function Test-ExitClosesWindow {
             if ($name.StartsWith($k)) { return $false }
         }
     }
-    return $true
+    return (-not [Console]::IsInputRedirected)
 }
 
 function Stop-Installer {
@@ -75,10 +79,14 @@ function Stop-Installer {
     throw 'the installer has stopped'
 }
 
-# The window this runs in may have either of these set otherwise. The first
-# decides whether a quote inside an argument reaches docker as part of it; the
-# second would make an error of a docker that answers "no such image".
+# The window this runs in may have either of the last two set otherwise. The
+# first decides whether a quote inside an argument reaches docker as part of
+# it; the second would make an error of a docker that answers "no such image".
+# All three are this function's alone, and reach everything it calls: piped
+# into iex, a setting made outside a function would be the window's from then
+# on.
 function Invoke-Installer {
+    $ErrorActionPreference = 'Stop'
     $PSNativeCommandArgumentPassing = 'Standard'
     $PSNativeCommandUseErrorActionPreference = $false
     try { Assert-PowerShell; Invoke-Main } catch { if (-not $script:Stopped) { throw } }
@@ -93,9 +101,12 @@ function Invoke-Installer {
 # can read: it is how the refusal gets said.
 $script:MinPowerShell = '7.3'
 
+# SANDBOX_FAKE_PSVERSION is a test seam, and can only make this PowerShell
+# older than it is: a variable must not be a way past the refusal.
 function Get-PowerShellVersion {
-    if ($env:SANDBOX_FAKE_PSVERSION) { return $env:SANDBOX_FAKE_PSVERSION }
-    return "$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)"
+    $real = "$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)"
+    if ($env:SANDBOX_FAKE_PSVERSION -and (Compare-Version $env:SANDBOX_FAKE_PSVERSION $real) -lt 0) { return $env:SANDBOX_FAKE_PSVERSION }
+    return $real
 }
 
 # The version of the pwsh on PATH, or '' when there is none.
@@ -169,12 +180,14 @@ function Get-VolumeUser {
     return (($u -replace '[^a-zA-Z0-9_.-]+', '-').Trim('-') + '-' + (Get-NameHash $u)).TrimStart('-')
 }
 
+# Judged as the end of the image's whole name, which goes on from a dash:
+# "-a" has always given claude-sandbox--a, and docker takes that.
 function Get-ImageUser {
     $u = Get-SandboxUser
     $valid = '^[a-z0-9]+((\.|__?|-+)[a-z0-9]+)*$'
-    if ($u -cmatch $valid) { return $u }
+    if ("x-$u" -cmatch $valid) { return $u }
     $l = $u.ToLowerInvariant()
-    if ($l -cmatch $valid) { return $l }
+    if ("x-$l" -cmatch $valid) { return $l }
     return (($l -replace '[^a-z0-9]+', '-').Trim('-') + '-' + (Get-NameHash $u)).TrimStart('-')
 }
 

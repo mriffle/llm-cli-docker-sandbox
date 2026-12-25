@@ -126,7 +126,7 @@ codex-sandbox login --device-auth                  # device code, approve at cha
 
 Daily use: `claude-sandbox --dangerously-skip-permissions` / `codex-sandbox` from a project directory. `claude-sandbox --sandbox-doctor` reports on the image, volumes and versions; `claude-sandbox --sandbox-upgrade` re-runs the installer.
 
-A second account works here as it does everywhere else: `claude-sandbox --sandbox-profile work` (or `$env:SANDBOX_PROFILE = 'work'`) runs under a separate, persistent login, `--sandbox-list-profiles` shows them and `--sandbox-delete-profile NAME` removes one — see [Multiple logins](README.md#multiple-logins). Claude Code logins share their project memory, which needs Docker Desktop 4.29 or later (Docker Engine 26). The volume names are the same on both routes, so a profile created from WSL and one created from PowerShell against the same Docker Desktop are one login.
+A second account works here as it does everywhere else: `claude-sandbox --sandbox-profile work` (or `$env:SANDBOX_PROFILE = 'work'`) runs under a separate, persistent login, `--sandbox-list-profiles` shows them and `--sandbox-delete-profile NAME` removes one — see [Multiple logins](README.md#multiple-logins). Claude Code logins share their project memory, which needs Docker Desktop 4.29 or later (Docker Engine 26). The volume names are built the same way on both routes, so where your Windows and WSL account names are the same (and need no rewriting for docker, see below), a profile created from WSL and one created from PowerShell against the same Docker Desktop are one login.
 
 ### Native-route caveats
 

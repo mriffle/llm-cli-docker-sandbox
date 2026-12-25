@@ -714,13 +714,18 @@ implementer's:
     and leaves winget out. It asks that pwsh for its version to know.
   - **The `.cmd` shim no longer falls back to `powershell`.** With no `pwsh`
     it prints the same advice itself.
-  - **How the installer ends.** It calls `exit` when it was run from a file
-    or by `pwsh -Command` (`-File`, `-EncodedCommand` likewise), which it
-    reads off the process's command line. Anywhere else, a window somebody
-    typed `irm ... | iex` into, a window started with `-NoExit`, or a host
-    that is not the console, it stops without `exit` and leaves the code in
+  - **How the installer ends.** It calls `exit`, as v1.8.1 did, wherever
+    that is not a window somebody is typing in: when a script file is running
+    anywhere above it (its own, or a script that runs it through `iex`), when
+    the process was started with a command or a file, and when the process is
+    fed its commands and has no keyboard. In a window, which is a pwsh with a
+    keyboard and nothing to run, one started with `-NoExit`, or a host that
+    is not the console, it stops without `exit` and leaves the code in
     `$LASTEXITCODE`. That holds for `-Check`, `-Uninstall`, `-Help` and
-    `-Version` as well as for the refusals.
+    `-Version` as well as for the refusals. The first version took every
+    `iex` for a window, and the audit caught it (§8.8). The installer's
+    `$ErrorActionPreference = 'Stop'` is now inside its entry function, so a
+    window is not left with it.
   - **Both entry functions set `$PSNativeCommandArgumentPassing` to
     `Standard`** (the owner asked for this to be considered) **and
     `$PSNativeCommandUseErrorActionPreference` to false**, which the owner did
@@ -736,9 +741,13 @@ implementer's:
     (`[Environment]::SystemDirectory`, as the owner suggested), **with
     `GIT_CEILING_DIRECTORIES` set to its parent**, which he did not: `C:\` is
     above `C:\Windows\System32`, and may be the project.
-  - **`--sandbox-upgrade` reads its options as `-Name value`, `-Name:value`
-    or a bare `-Name`.** A value is the word after a name unless that word
-    begins with a dash.
+  - **`--sandbox-upgrade` reads which options take a value off the installer
+    it has fetched.** A switch stands alone; any other option takes the next
+    word, whatever it begins with, or what follows a colon. A name the
+    installer has not got, a value that is missing, and a word that belongs
+    to no option are refused before the installer runs.
+  - **`SANDBOX_FAKE_PSVERSION` can only make a PowerShell older than it is.**
+    A variable must not be a way past the refusal.
   - **Four test seams are new**: `SANDBOX_FAKE_PSVERSION` and
     `SANDBOX_FAKE_PWSH` for the refusal, `SANDBOX_FAKE_SYSTEM_DIR` for where
     git is asked, `SANDBOX_FAKE_INSTALLER` for `--sandbox-upgrade`.
@@ -2182,11 +2191,18 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
 - **On Windows, from §8.8, each a fix to v1.8.1:**
   - An account whose name has a capital letter can install, and one with a
     space can install and start. Every name that works in v1.8.1 keeps its
-    image's name and its volumes' names.
-  - The installer piped into `iex` no longer closes the window when it
-    refuses, or after `-Check`, `-Uninstall`, `-Help` or `-Version`. Run by
-    `pwsh -File` or `pwsh -Command` it ends with the same exit codes as
-    before.
+    image's name and its volumes' names (a test holds a list of them, a
+    leading dash among them, which the first version moved).
+  - The installer piped into `iex` in a window no longer closes the window
+    when it refuses, or after `-Check`, `-Uninstall`, `-Help` or `-Version`,
+    and does not leave the window stopping at every error. Its functions and
+    variables stay defined there, as after an install they always did. Run
+    from a script, by `pwsh -File` or `pwsh -Command`, or fed to a pwsh, it
+    ends with the same exit codes as before.
+  - The installer's `-Help` says which PowerShell it needs: one line more.
+  - `--sandbox-upgrade` refuses an option the installer has not got, and one
+    that needs a value and has none. v1.8.1 installed into a directory named
+    after the option.
   - `-Uninstall -Purge` deletes every login profile. With two or more it
     deleted none.
   - `--sandbox-upgrade -Check` checks. It ran a whole install with `-Check`
@@ -3290,7 +3306,7 @@ least. It found the removal complete but for these, which are done:
   cannot parse, so that the rule is checked on Linux as well as on CI's
   Windows runner.
 
-**Three things it noticed that are left as they are, and said here:**
+**Three things that review noticed that are left as they are, and said here:**
 
 - An installer saved to a file and run with `powershell -File` under 5.1 gives
   parse errors, not the refusal: the installers have no byte order mark. Piped
@@ -3307,7 +3323,47 @@ least. It found the removal complete but for these, which are done:
 (D39). Built, in both launchers, with tests that fail without it, and tests
 that fail if it is said for a helper that would not have answered.
 
-**Still the owner's:** what §8.5 lists about the translator and the proxy.
+**Then the independent audit of all three commits**, at `90881a3` (CI green
+there, run 51691679240), by a model that had written none of them. It said
+not to release, for the first row. The owner said to fix what follows, and it
+is fixed:
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| **A script that runs the installer through `iex` was no longer ended by a refusal**, and the process answered 0. `Stop-Installer` took everything that was not `-File` or `-Command` for a window. New in `f602695`; v1.8.1 stopped with the code. | Run by the audit, on Windows and Linux, against v1.8.1's installer as well. | `exit` wherever a script file is running above the installer, and in a pwsh that is fed its commands (§2.3). |
+| `SANDBOX_FAKE_PSVERSION=7.3` in the environment switched the refusal off under 5.1. | Read; then run here under a real 5.1, where the launcher started a session. | The variable can only make a PowerShell older. |
+| `--sandbox-upgrade -Prefix`, with no value, installed into a directory called `True`. | Run by the audit. | The installer's own parameters say which options take a value. |
+| An account name beginning with a dash got a new image name. | Run by the audit, over 34 names. | Judged as the end of the whole name. |
+| Four fixes had no test that failed without them: the installer's own argument passing; the launcher's, on Windows, in a session set to the old way; the note of D39 when only the user's own helper is set; the ceiling, on Windows. And the hostile name in the Windows test was one the old way did not split. | Run by the audit, with each line taken out. | Each has its test now, and each was run against the code without its fix. |
+
+**Two things it found that are left, and are the owner's to rule on:**
+
+- **With `docker` as a batch file (`docker.cmd`), a planted git name still
+  runs a command on the host**, under 7.6: cmd.exe does not read the
+  escaping that 7.3 writes for a program. Run by the audit on Windows. Docker
+  Desktop's is `docker.exe`; this needs a wrapper script of somebody's own.
+  From reading, v1.8.1 has it too.
+- In a host with no user interface at all, the refusal prints nothing, and
+  only `$LASTEXITCODE` says 78.
+
+**What the audit did to the machine, which it should not have:** in one
+experiment its own `PATH` let the real docker through, and the installer
+rebuilt the image `claude-sandbox-testuser`, the test suite's name and not an
+account's. Nothing else was touched, and nothing removed.
+
+**What was run after these fixes:** `tools/test.sh build lint unit intg`,
+passing (166 unit, 656 integration, 140 of them the PowerShell file); that
+file whole under pwsh 7.3.12 and 7.6.11 as well as the vendored 7.4.6;
+`tests/windows/launcher.ps1` on real Windows under Windows PowerShell 5.1,
+pwsh 7.3.12 and pwsh 7.6.11; each new check against the code without its fix,
+three of them on Windows; and by hand, once, a pwsh on a terminal of its own
+(`script(1)`): a refusal typed at its prompt left it open with the code, and
+a script that ran the installer was ended by it. That case is not in the
+suite: a test that types at PowerShell's line editor passes or fails by
+timing.
+
+**Still the owner's:** what §8.5 lists about the translator and the proxy, and
+the two findings just above.
 
 ## 9. Testing
 

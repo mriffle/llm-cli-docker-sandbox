@@ -2847,6 +2847,20 @@ repo_helper_setup() {
     run bash "$LAUNCH"
     assert_success
     refute_output_contains 'this repository sets'
+    # A helper of the user's own, and none of the repository's: it answers,
+    # and nothing is said. On Windows git comes with one set for everybody.
+    git config --unset-all credential.helper
+    git config --unset credential.https://other.example.helper
+    git remote set-url origin https://example.invalid/x.git
+    git config --global credential.helper "!f(){ echo username=ada; echo password=mine; }; f"
+    git config --global credential.https://example.invalid.helper "!f(){ echo username=ada; echo password=mine; }; f"
+    run bash "$LAUNCH" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=mine"
+    refute_output_contains 'this repository sets'
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_output_contains '  git credential      available for example.invalid'
+    refute_output_contains 'this repository sets'
 }
 
 @test "--sandbox-doctor says so too" {

@@ -22,7 +22,6 @@ param(
     [string]$SrcDir,
     [string]$Runtime
 )
-$ErrorActionPreference = 'Stop'
 
 $script:InstallerVersion = '@@VERSION@@'
 $script:RawBase          = '@@RAW_BASE@@'

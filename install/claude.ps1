@@ -27,7 +27,6 @@ param(
     [string]$SrcDir,
     [string]$Runtime
 )
-$ErrorActionPreference = 'Stop'
 
 $script:InstallerVersion = '1.8.1'
 $script:RawBase          = 'https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main'
@@ -80,20 +79,24 @@ function Remedy {
 function Fail { param([string]$Text, [int]$Code = 1) Oops $Text; Stop-Installer $Code }
 
 # ---- how the installer ends -----------------------------------------------
-# Run from a file, or by `pwsh -Command`, the installer ends with `exit`, and
-# whoever started it reads the code. Piped into iex in a window somebody is
-# typing in, `exit` closes that window and takes the message with it. There the
-# installer stops where it is, with the code in $LASTEXITCODE: Stop-Installer
-# throws, and Invoke-Installer, which every installer ends in, catches it.
+# The installer ends with `exit`, and whoever started it reads the code: a
+# script that runs it, `pwsh -File`, `pwsh -Command`, a pwsh that is fed its
+# commands. The one exception is a window somebody is typing in, where
+# `irm ... | iex` runs the installer in the window itself: `exit` would close
+# it and take the message with it. There the installer stops where it is, with
+# the code in $LASTEXITCODE: Stop-Installer throws, and Invoke-Installer, which
+# every installer ends in, catches it.
 
-$script:InstallerFile = $PSCommandPath
 $script:Stopped = $false
 
-# True when `exit` would close a window that goes on being used: the text was
-# not run from a file, and the process was not started to run one command.
-# PowerShell takes any unambiguous beginning of an option's name.
+# True when `exit` would close a window that goes on being used. Not when a
+# script file is running anywhere above this, the installer's own included:
+# there `exit` ends that script, as its author expects. Otherwise it is a
+# window when the process was told to stay (-NoExit), or was started with
+# nothing to run and reads what it runs from a keyboard. PowerShell takes any
+# unambiguous beginning of an option's name.
 function Test-ExitClosesWindow {
-    if ($script:InstallerFile) { return $false }
+    if (@(Get-PSCallStack | Where-Object { $_.ScriptName }).Count -gt 0) { return $false }
     if ($Host.Name -ne 'ConsoleHost') { return $true }
     foreach ($a in @([Environment]::GetCommandLineArgs() | Select-Object -Skip 1)) {
         if ($a -notmatch '^(?:--?|/)(\w+)') { continue }
@@ -104,7 +107,7 @@ function Test-ExitClosesWindow {
             if ($name.StartsWith($k)) { return $false }
         }
     }
-    return $true
+    return (-not [Console]::IsInputRedirected)
 }
 
 function Stop-Installer {
@@ -115,10 +118,14 @@ function Stop-Installer {
     throw 'the installer has stopped'
 }
 
-# The window this runs in may have either of these set otherwise. The first
-# decides whether a quote inside an argument reaches docker as part of it; the
-# second would make an error of a docker that answers "no such image".
+# The window this runs in may have either of the last two set otherwise. The
+# first decides whether a quote inside an argument reaches docker as part of
+# it; the second would make an error of a docker that answers "no such image".
+# All three are this function's alone, and reach everything it calls: piped
+# into iex, a setting made outside a function would be the window's from then
+# on.
 function Invoke-Installer {
+    $ErrorActionPreference = 'Stop'
     $PSNativeCommandArgumentPassing = 'Standard'
     $PSNativeCommandUseErrorActionPreference = $false
     try { Assert-PowerShell; Invoke-Main } catch { if (-not $script:Stopped) { throw } }
@@ -133,9 +140,12 @@ function Invoke-Installer {
 # can read: it is how the refusal gets said.
 $script:MinPowerShell = '7.3'
 
+# SANDBOX_FAKE_PSVERSION is a test seam, and can only make this PowerShell
+# older than it is: a variable must not be a way past the refusal.
 function Get-PowerShellVersion {
-    if ($env:SANDBOX_FAKE_PSVERSION) { return $env:SANDBOX_FAKE_PSVERSION }
-    return "$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)"
+    $real = "$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)"
+    if ($env:SANDBOX_FAKE_PSVERSION -and (Compare-Version $env:SANDBOX_FAKE_PSVERSION $real) -lt 0) { return $env:SANDBOX_FAKE_PSVERSION }
+    return $real
 }
 
 # The version of the pwsh on PATH, or '' when there is none.
@@ -209,12 +219,14 @@ function Get-VolumeUser {
     return (($u -replace '[^a-zA-Z0-9_.-]+', '-').Trim('-') + '-' + (Get-NameHash $u)).TrimStart('-')
 }
 
+# Judged as the end of the image's whole name, which goes on from a dash:
+# "-a" has always given claude-sandbox--a, and docker takes that.
 function Get-ImageUser {
     $u = Get-SandboxUser
     $valid = '^[a-z0-9]+((\.|__?|-+)[a-z0-9]+)*$'
-    if ($u -cmatch $valid) { return $u }
+    if ("x-$u" -cmatch $valid) { return $u }
     $l = $u.ToLowerInvariant()
-    if ($l -cmatch $valid) { return $l }
+    if ("x-$l" -cmatch $valid) { return $l }
     return (($l -replace '[^a-z0-9]+', '-').Trim('-') + '-' + (Get-NameHash $u)).TrimStart('-')
 }
 
@@ -1134,9 +1146,9 @@ function Get-VolumeUser {
 function Get-ImageUser {
     $u = Get-User
     $valid = '^[a-z0-9]+((\.|__?|-+)[a-z0-9]+)*$'
-    if ($u -cmatch $valid) { return $u }
+    if ("x-$u" -cmatch $valid) { return $u }
     $l = $u.ToLowerInvariant()
-    if ($l -cmatch $valid) { return $l }
+    if ("x-$l" -cmatch $valid) { return $l }
     return (($l -replace '[^a-z0-9]+', '-').Trim('-') + '-' + (Get-NameHash $u)).TrimStart('-')
 }
 
@@ -1153,9 +1165,12 @@ function Get-ImageUser {
 # it, and above that call a launcher only defines things.
 $MinPowerShell = '7.3'
 
+# SANDBOX_FAKE_PSVERSION is a test seam, and can only make this PowerShell
+# older than it is: a variable must not be a way past the refusal.
 function Get-PowerShellVersion {
-    if ($env:SANDBOX_FAKE_PSVERSION) { return $env:SANDBOX_FAKE_PSVERSION }
-    return "$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)"
+    $real = "$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)"
+    if ($env:SANDBOX_FAKE_PSVERSION -and (Compare-SandboxVersion $env:SANDBOX_FAKE_PSVERSION $real) -lt 0) { return $env:SANDBOX_FAKE_PSVERSION }
+    return $real
 }
 
 # The version of the pwsh on PATH, or '' when there is none.
@@ -2690,26 +2705,36 @@ function Show-Doctor {
 # The installer's options arrive as words, and words handed to a script block
 # one after another are taken by position: -Check became the value of the
 # first parameter that takes one. So they are sorted into names and values
-# first: "-Name value", "-Name:value", and a bare "-Name" for a switch, where
-# a value is the word after a name unless it begins with a dash itself.
-# SANDBOX_FAKE_INSTALLER is a test seam: a file to run in place of the download.
+# first, and which names take a value is read off the installer itself: a
+# switch stands alone, and any other option takes the next word, whatever it
+# begins with, or what follows a colon. A name the installer has not got is
+# refused here: handed over, it would be taken for a loose word and ignored.
+# SANDBOX_FAKE_INSTALLER is a test seam: a file to run in place of the
+# download.
 function Invoke-Upgrade {
     param([string[]]$Passthrough)
-    $named = @{}
-    $loose = @()
-    for ($i = 0; $i -lt $Passthrough.Count; $i++) {
-        $m = [regex]::Match($Passthrough[$i], '^-([A-Za-z]\w*)(?::(.*))?$', 'Singleline')
-        if (-not $m.Success) { $loose += $Passthrough[$i] }
-        elseif ($m.Groups[2].Success) { $named[$m.Groups[1].Value] = $m.Groups[2].Value }
-        elseif ($i + 1 -lt $Passthrough.Count -and $Passthrough[$i + 1] -notlike '-*') {
-            $named[$m.Groups[1].Value] = $Passthrough[++$i]
-        }
-        else { $named[$m.Groups[1].Value] = $true }
-    }
     Write-Note "fetching the latest installer from $RawBase"
     $script = if ($env:SANDBOX_FAKE_INSTALLER) { Get-Content -Raw -LiteralPath $env:SANDBOX_FAKE_INSTALLER }
               else { Invoke-RestMethod -Uri "$RawBase/install/$Agent.ps1" }
-    & ([scriptblock]::Create($script)) @named @loose
+    $block = [scriptblock]::Create($script)
+    $takesValue = @{}
+    foreach ($p in $block.Ast.ParamBlock.Parameters) { $takesValue[$p.Name.VariablePath.UserPath] = ($p.StaticType -ne [switch]) }
+    $named = @{}
+    for ($i = 0; $i -lt $Passthrough.Count; $i++) {
+        $m = [regex]::Match($Passthrough[$i], '^-([A-Za-z]\w*)(?::(.*))?$', 'Singleline')
+        if (-not $m.Success) { Stop-Launcher "--sandbox-upgrade: `"$($Passthrough[$i])`" is not an option of the installer" }
+        # As PowerShell reads a name: any case, and any beginning that fits one option only.
+        $name = $m.Groups[1].Value
+        $fits = @($takesValue.Keys | Where-Object { $_ -eq $name })
+        if ($fits.Count -eq 0) { $fits = @($takesValue.Keys | Where-Object { $_ -like "$name*" }) }
+        if ($fits.Count -ne 1) { Stop-Launcher "--sandbox-upgrade: -$name is not an option of the installer" }
+        $name = $fits[0]
+        if ($m.Groups[2].Success) { $named[$name] = $m.Groups[2].Value }
+        elseif (-not $takesValue[$name]) { $named[$name] = $true }
+        elseif ($i + 1 -lt $Passthrough.Count) { $named[$name] = $Passthrough[++$i] }
+        else { Stop-Launcher "--sandbox-upgrade: -$name needs a value" }
+    }
+    & $block @named
     exit $LASTEXITCODE
 }
 

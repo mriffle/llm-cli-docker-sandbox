@@ -1680,12 +1680,11 @@ ps_nothing_installed() {
     ps_nothing_installed
 }
 
-@test "ps: 7.3 itself, and anything later, installs" {
-    local v
-    for v in 7.3 7.4 7.10 8.0; do
-        SANDBOX_FAKE_PSVERSION=$v ps_install claude -Version
-        assert_success
-    done
+@test "ps: 7.3 itself installs" {
+    # The variable can only make a PowerShell older than it is, so under a
+    # pwsh of 7.4 or later this is 7.3, and under 7.3 it is what it is.
+    SANDBOX_FAKE_PSVERSION=7.3 ps_install claude -Version
+    assert_success
     SANDBOX_FAKE_PSVERSION=7.3 ps_install claude
     assert_success
     assert_file_exists "$LAUNCHER"
@@ -1743,18 +1742,24 @@ ps_nothing_installed() {
     done
 }
 
-# --- a refusal in a window ---------------------------------------------------
+# --- how the installer ends --------------------------------------------------
 # `irm ... | iex` runs the installer in the window it was typed in, and `exit`
-# there closes the window, message and all. These type into a PowerShell that
-# goes on reading: the line after the installer still has to run.
+# there closes the window, message and all. Everywhere else `exit` is right,
+# and whoever started the installer reads the code.
+#
+# The window here is a pwsh started with -NoExit, which stays and reads on. A
+# pwsh at a keyboard is the other kind, and is not in this file: its line
+# editor waits on answers from a terminal, and a test that types at it passes
+# or fails by timing. That one was tried by hand (APPTAINER-PLAN.md, 8.8).
 
 ps_window() {
-    # $1: what is typed first. The second line says the window is still there.
-    # shellcheck disable=SC2016  # pwsh's variable
-    run bash -c 'printf "%s\n" "$2" "Write-Host \"window still open: \$LASTEXITCODE\"" | "$1" -NoProfile' _ "$PWSH" "$1"
+    # $1: the command the window was started with. The line typed after it
+    # says the window is still there, and what was left set in it.
+    # shellcheck disable=SC2016  # pwsh's variables
+    run bash -c 'printf "%s\n" "Write-Host \"window still open: \$LASTEXITCODE, errors: \$ErrorActionPreference\"" | "$1" -NoProfile -NoExit -Command "$2"' _ "$PWSH" "$1"
 }
 
-@test "ps: a refusal piped into iex leaves the window open, with the message and the code" {
+@test "ps: a refusal piped into iex in a window leaves the window open, with the message and the code" {
     local f="$REPO_ROOT/install/claude.ps1"
     SANDBOX_FAKE_PSVERSION=5.1 SANDBOX_FAKE_PWSH=none ps_window "iex (Get-Content -Raw '$f')"
     assert_output_contains 'This installer needs PowerShell 7.3 or later'
@@ -1764,10 +1769,12 @@ ps_window() {
     PATH="$(path_without docker)" ps_window "iex (Get-Content -Raw '$f')"
     assert_output_contains 'Docker Desktop is not installed'
     assert_output_contains 'window still open: 10'
+    # And the window is not left stopping at every error from then on.
+    assert_output_contains 'errors: Continue'
     FAKE_DOCKER_OSTYPE=windows ps_window "iex (Get-Content -Raw '$f')"
     assert_output_contains 'Switch to Linux containers'
     assert_output_contains 'window still open: 11'
-    # And with options, as the README gives it.
+    # With options, as the README gives it.
     ps_window "& ([scriptblock]::Create((Get-Content -Raw '$f'))) -Check"
     assert_output_contains 'not installed'
     assert_output_contains 'window still open: 1'
@@ -1775,15 +1782,12 @@ ps_window() {
     assert_output_contains 'window still open: 10'
 }
 
-@test "ps: a window started with -NoExit is kept open too, and an install in a window goes through" {
+@test "ps: an install in a window goes through, and leaves the window as it was" {
     local f="$REPO_ROOT/install/claude.ps1"
-    # shellcheck disable=SC2016  # pwsh's variable
-    PATH="$(path_without docker)" run bash -c 'printf "%s\n" "Write-Host \"window still open: \$LASTEXITCODE\"" | "$1" -NoProfile -NoExit -Command "$2"' _ "$PWSH" "iex (Get-Content -Raw '$f')"
-    assert_output_contains 'Docker Desktop is not installed'
-    assert_output_contains 'window still open: 10'
     ps_window "iex (Get-Content -Raw '$f')"
     assert_output_contains 'Done.'
     assert_output_contains 'window still open'
+    assert_output_contains 'errors: Continue'
     assert_file_exists "$LAUNCHER"
     ps_window "& ([scriptblock]::Create((Get-Content -Raw '$f'))) -Uninstall"
     assert_output_contains 'window still open: 0'
@@ -1804,6 +1808,37 @@ ps_window() {
     # A file ends itself alone, as a script always has.
     run "$PWSH" -NoProfile -Command "& '$f' -Check; exit (\$LASTEXITCODE + 40)"
     assert_status 41
+    # A pwsh that is fed its commands is no window either.
+    PATH="$(path_without docker)" run bash -c 'printf "%s\n" "$2" "Write-Host went-on" | "$1" -NoProfile' _ "$PWSH" "iex (Get-Content -Raw '$f')"
+    assert_status 10
+    refute_output_contains 'went-on'
+}
+
+@test "ps: a script that runs the installer through iex is ended by its refusal, with the code" {
+    # A script that sets a machine up. In v1.8.1 the installer's exit ended
+    # it; taking every iex for a window let it go on, and report success.
+    local f="$REPO_ROOT/install/claude.ps1" nodocker
+    nodocker=$(path_without docker)
+    printf "iex (Get-Content -Raw '%s')\n'went on'\n" "$f" > "$TESTDIR/setup.ps1"
+    PATH="$nodocker" run "$PWSH" -NoProfile "$TESTDIR/setup.ps1"
+    assert_status 10
+    assert_output_contains 'Docker Desktop is not installed'
+    refute_output_contains 'went on'
+    PATH="$nodocker" run "$PWSH" -NoProfile -File "$TESTDIR/setup.ps1"
+    assert_status 10
+    refute_output_contains 'went on'
+    SANDBOX_FAKE_PSVERSION=5.1 SANDBOX_FAKE_PWSH=none run "$PWSH" -NoProfile "$TESTDIR/setup.ps1"
+    assert_status 78
+    refute_output_contains 'went on'
+    # Started from a window, the script ends and the window stays, as with
+    # any script that calls exit.
+    PATH="$nodocker" ps_window "& '$TESTDIR/setup.ps1'"
+    assert_output_contains 'window still open: 10'
+    refute_output_contains 'went on'
+    # And one that succeeds goes on.
+    run "$PWSH" -NoProfile "$TESTDIR/setup.ps1"
+    assert_success
+    assert_output_contains 'went on'
 }
 
 # --- what the window it runs in has set --------------------------------------
@@ -1811,16 +1846,17 @@ ps_window() {
 @test "ps launcher: a quote in the git name stays inside its argument, whatever the session's setting" {
     # The name is the project's to set (.git/config), and a session writes
     # that. Under the old way of passing arguments, which a session can still
-    # ask for, this one became four arguments, --privileged among them.
+    # ask for, this one became four arguments, --privileged among them. The
+    # space before the quote matters: without one the old way kept it whole.
     ps_install claude
     mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
-    export FAKE_GIT_NAME='x" --privileged -v "/:/host' FAKE_GIT_EMAIL=ada@example.com
+    export FAKE_GIT_NAME='a b" --privileged -v "/:/host' FAKE_GIT_EMAIL=ada@example.com
     local setting
     for setting in Legacy Standard Windows; do
         : > "$FAKE_DOCKER_ARGV"
         run "$PWSH" -NoProfile -Command "\$PSNativeCommandArgumentPassing = '$setting'; & '$LAUNCHER' -p 'say \"hi\" there'; exit \$LASTEXITCODE"
         assert_success
-        grep -qxF -- 'GIT_CONFIG_VALUE_0=x" --privileged -v "/:/host' "$FAKE_DOCKER_ARGV" || fail_with "$setting: the name did not arrive whole: $(cat "$FAKE_DOCKER_ARGV")"
+        grep -qxF -- 'GIT_CONFIG_VALUE_0=a b" --privileged -v "/:/host' "$FAKE_DOCKER_ARGV" || fail_with "$setting: the name did not arrive whole: $(cat "$FAKE_DOCKER_ARGV")"
         if grep -qxF -- '--privileged' "$FAKE_DOCKER_ARGV"; then fail_with "$setting: the name became an option of docker's"; fi
         # The user's own argument with quotes in it, likewise.
         grep -qxF -- 'say "hi" there' "$FAKE_DOCKER_ARGV" || fail_with "$setting: the user's argument did not arrive whole"
@@ -1838,6 +1874,18 @@ ps_window() {
     grep -qxF -- 'GIT_CONFIG_VALUE_0=!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER" "$SANDBOX_GIT_TOKEN"; }; f' "$FAKE_DOCKER_ARGV" \
         || fail_with "the helper: $(grep GIT_CONFIG_VALUE "$FAKE_DOCKER_ARGV")"
     grep -qxF -- '{{index .Config.Labels "sandbox.apptainer"}}' "$FAKE_DOCKER_ARGV" || fail_with "the label template: $(grep index "$FAKE_DOCKER_ARGV")"
+}
+
+@test "ps: the installer's own arguments arrive whole in a session set to the old way of passing them" {
+    # The label template has quotes in it, and is how a second run knows the
+    # image is current. The installer runs in the session that started it.
+    ps_install claude
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -Command "\$PSNativeCommandArgumentPassing = 'Legacy'; & '$REPO_ROOT/install/claude.ps1'; exit \$LASTEXITCODE"
+    assert_success
+    grep -qxF -- '{{index .Config.Labels "sandbox.dockerfile_sha"}}' "$FAKE_DOCKER_ARGV" || fail_with "the label template: $(grep index "$FAKE_DOCKER_ARGV")"
+    # And so it finds the image current, and does not build again.
+    refute_docker_ran 'docker build'
 }
 
 @test "ps: a session that makes errors of failed programs does not stop the installer or the launcher" {
@@ -1974,6 +2022,44 @@ ps_window() {
     assert_success
 }
 
+@test "ps launcher: --sandbox-upgrade knows which options take a value, from the installer itself" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    export SANDBOX_FAKE_INSTALLER="$REPO_ROOT/install/claude.ps1"
+    : > "$FAKE_DOCKER_LOG"
+    # One that takes a value and is given none: not a directory called True.
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-upgrade -NoPathEdit -Prefix
+    assert_status 1
+    assert_output_contains '--sandbox-upgrade: -Prefix needs a value'
+    [ ! -e "$TESTDIR/proj/True" ] || fail_with "a directory called True was made"
+    # A value that begins with a dash is still the value.
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-upgrade -NoPathEdit -Prefix "-bin" -SrcDir "$TESTDIR/src2"
+    assert_success
+    assert_file_exists "$TESTDIR/proj/-bin/claude-sandbox.ps1"
+    assert_file_exists "$TESTDIR/src2/Dockerfile"
+    # A word that belongs to no option is refused, and nothing runs.
+    : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-upgrade -Check extra
+    assert_status 1
+    assert_output_contains '"extra" is not an option of the installer'
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "the installer ran: $(cat "$FAKE_DOCKER_LOG")"
+    # A name as PowerShell takes one: any case, and a beginning that fits one option.
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-upgrade -check
+    assert_output_contains 'Claude Code sandbox — status'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-upgrade -Vers
+    assert_success
+    [ "$(printf '%s\n' "$output" | tail -1)" = "$(tr -d ' \n' < "$REPO_ROOT/VERSION")" ] || fail_with "-Vers did not print the version"
+    # One the installer has not got, and a beginning that fits two.
+    : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-upgrade -Nonsense
+    assert_status 1
+    assert_output_contains '--sandbox-upgrade: -Nonsense is not an option of the installer'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-upgrade -P
+    assert_status 1
+    assert_output_contains '-P is not an option of the installer'
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "the installer ran: $(cat "$FAKE_DOCKER_LOG")"
+}
+
 # --- account names docker does not take ---------------------------------------
 
 ps_name_hash() { printf '%s' "$1" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-8; }
@@ -2032,7 +2118,7 @@ ps_name_hash() { printf '%s' "$1" | { sha256sum 2>/dev/null || shasum -a 256; } 
 @test "ps: every account name docker takes already is used as it is" {
     # These work in v1.8.1, and the volumes hold logins: no name may move.
     local u
-    for u in testuser bob.smith a_b a__b x--y 9lives; do
+    for u in testuser bob.smith a_b a__b x--y 9lives -a --a; do
         export SANDBOX_FAKE_USER=$u
         : > "$FAKE_DOCKER_LOG"
         ps_install claude -Force
@@ -2041,7 +2127,7 @@ ps_name_hash() { printf '%s' "$1" | { sha256sum 2>/dev/null || shasum -a 256; } 
         assert_docker_ran "volume inspect claude-config-$u"
     done
     # Not one for an image, and fine for a volume: only the image's is changed.
-    for u in bob. _bob a..b; do
+    for u in bob. _bob a..b .a a-b-; do
         export SANDBOX_FAKE_USER=$u
         : > "$FAKE_DOCKER_LOG"
         ps_install claude -Force
@@ -2107,6 +2193,20 @@ ps_repo_helper_setup() {
     refute_output_contains 'this repository sets'
     run "$PWSH" -NoProfile -File "$LAUNCHER"
     assert_success
+    refute_output_contains 'this repository sets'
+    # A helper of the user's own, and none of the repository's: it answers,
+    # and nothing is said. On Windows git comes with one set for everybody.
+    git config --unset-all credential.helper
+    git config --unset credential.https://other.example.helper
+    git remote set-url origin https://example.invalid/x.git
+    git config --global credential.helper "!f(){ echo username=ada; echo password=mine; }; f"
+    git config --global credential.https://example.invalid.helper "!f(){ echo username=ada; echo password=mine; }; f"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=mine"
+    refute_output_contains 'this repository sets'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_output_contains '  git credential      available for example.invalid'
     refute_output_contains 'this repository sets'
 }
 
