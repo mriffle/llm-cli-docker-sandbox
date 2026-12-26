@@ -660,6 +660,14 @@ seam must never be a way past a refusal.
   cannot say where one argument ends: the stand-in on Windows is a compiled
   program, and the test starts every process with a command line it wrote
   itself.
+- **A batch file is not a program, and 7.3 does not make one safe.** PowerShell
+  escapes an argument for a program's own reading of its command line. A
+  `docker.cmd` is run by cmd.exe, which reads `&`, `|`, `>` and quotes by rules
+  of its own first: with one on `PATH`, a planted git name ran a command on
+  the host under 7.6. The launcher and the installer refuse a `docker`, `git`
+  or `gh` that resolves to a `.cmd` or `.bat` (`Assert-Programs`). pwsh on
+  Linux has no such resolution, so only `tests/windows/launcher.ps1` shows
+  this, on CI's Windows runner.
 - **Windows PowerShell 5.1 reads a script without a byte order mark in the
   machine's old code page.** The launcher has dashes in its messages, and the
   last byte of one is a closing quote there: up to v1.8.1 the installed

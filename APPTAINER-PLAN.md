@@ -304,6 +304,8 @@ decision owed: GPU passthrough (§5.6) and login profiles (§5.3).
 
 | D39 | **`--sandbox-git` and doctor say so when they pass over a credential helper that the repository itself sets**, in both launchers. Two lines after the result: that the repository's `credential.helper` is not used for the host because a session can change it, and to set it in the global git configuration instead. Decided 2026-12-24. | Owner's answer ("Yes add it to those") to the question §8.6 and §8.7 had left with him. Somebody who set such a helper on purpose, and had it working in v1.8.1, otherwise sees only "no credential stored" after the upgrade. The implementer's, not his: it is also said when a helper of the user's own answered, because that may be another account's than the repository's gave; and it is not said when the token came from the environment or from `gh`, which were asked before any helper in v1.8.1 too, nor for a helper under another host's URL. |
 
+| D40 | **On Windows, a `docker`, `git` or `gh` that is a batch file is refused**, by the launchers and by the installer, naming the file. Decided 2026-12-26. | Owner's decision ("refuse a batch-file docker, git or gh"), over only documenting it. The audit of §8.8 ran it: with a `docker.cmd` on `PATH`, a git name planted in a project ran a command on the host under PowerShell 7.6, because cmd.exe takes a batch file's arguments apart by rules that 7.3's escaping does not cover. It is the hole D38 exists to close, by another door. The implementer's, not his: help and the version are not held up; doctor is refused like a launch, since it hands `gh` the remote's host; the installer refuses an install and only reports under `-Check`, and `-Uninstall` goes on, since nothing the installer passes comes from a project; an alias is followed to what it names, and a PowerShell function of that name passes. |
+
 ### 2.3 Settled by the implementer, not by the owner
 
 Details with no effect a user would see, decided while writing this plan and
@@ -2188,6 +2190,10 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
   first. Under Windows PowerShell 5.1 nothing is lost: v1.8.1's installer ran
   there, and its launcher did not parse. The `.cmd` shim no longer falls back
   to `powershell` where there is no `pwsh`, and says the same thing itself.
+- **On Windows, a `docker`, `git` or `gh` that is a batch file is refused**
+  (D40). For somebody who has such a wrapper on `PATH` ahead of the program,
+  this is a change: v1.8.1 ran it. They are told which file, and to put the
+  program first.
 - **On Windows, from §8.8, each a fix to v1.8.1:**
   - An account whose name has a capital letter can install, and one with a
     space can install and start. Every name that works in v1.8.1 keeps its
@@ -3336,15 +3342,20 @@ is fixed:
 | An account name beginning with a dash got a new image name. | Run by the audit, over 34 names. | Judged as the end of the whole name. |
 | Four fixes had no test that failed without them: the installer's own argument passing; the launcher's, on Windows, in a session set to the old way; the note of D39 when only the user's own helper is set; the ceiling, on Windows. And the hostile name in the Windows test was one the old way did not split. | Run by the audit, with each line taken out. | Each has its test now, and each was run against the code without its fix. |
 
-**Two things it found that are left, and are the owner's to rule on:**
+**Two more things it found:**
 
 - **With `docker` as a batch file (`docker.cmd`), a planted git name still
-  runs a command on the host**, under 7.6: cmd.exe does not read the
+  ran a command on the host**, under 7.6: cmd.exe does not read the
   escaping that 7.3 writes for a program. Run by the audit on Windows. Docker
   Desktop's is `docker.exe`; this needs a wrapper script of somebody's own.
-  From reading, v1.8.1 has it too.
+  From reading, v1.8.1 has it too. **The owner ruled: refuse one (D40).**
+  Built, for `docker`, `git` and `gh`, in the launchers and the installer.
+  `tests/windows/launcher.ps1` puts each of the three on `PATH` as a batch
+  file, with the audit's own name in the project; without the refusal the
+  batch file runs. pwsh on Linux does not find a `docker.cmd` by the name
+  `docker`, so the Linux suite has nothing to say here.
 - In a host with no user interface at all, the refusal prints nothing, and
-  only `$LASTEXITCODE` says 78.
+  only `$LASTEXITCODE` says 78. Left as it is.
 
 **What the audit did to the machine, which it should not have:** in one
 experiment its own `PATH` let the real docker through, and the installer
@@ -3362,8 +3373,10 @@ a script that ran the installer was ended by it. That case is not in the
 suite: a test that types at PowerShell's line editor passes or fails by
 timing.
 
-**Still the owner's:** what §8.5 lists about the translator and the proxy, and
-the two findings just above.
+**CI at `fcbd3c0`**, with the audit's fixes: all six jobs pass (run
+51732098859).
+
+**Still the owner's:** what §8.5 lists about the translator and the proxy.
 
 ## 9. Testing
 

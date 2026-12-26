@@ -334,6 +334,38 @@ function Assert-Wsl2 {
     }
 }
 
+# docker, git and gh must be programs. The launcher hands them values that come
+# out of a project, and PowerShell hands a program each argument whole; a batch
+# file is run by cmd.exe, which takes the line apart again by rules of its own.
+# The launcher refuses one, so an install beside one would not start: said
+# here, before anything is written. The launcher carries the full note. An
+# alias is followed to what it names.
+function Get-BatchFile {
+    param([string]$Name)
+    $c = Get-Command $Name -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c -and $c.CommandType -eq 'Alias') { $c = $c.ResolvedCommand }
+    if ($c -and $c.CommandType -eq 'Application' -and $c.Extension -in @('.cmd', '.bat')) { return $c.Source }
+    return ''
+}
+
+function Assert-Programs {
+    foreach ($name in @('docker', 'git', 'gh')) {
+        $file = Get-BatchFile $name
+        if (-not $file) { continue }
+        Oops "$name on this machine is a batch file ($file), and the sandbox does not run one."
+        Say ''
+        Say 'cmd.exe runs a batch file, and takes its arguments apart in ways PowerShell cannot'
+        Say 'guard against: a value read from a project could become a command on this machine.'
+        Remedy @(
+            "Put the program itself ($name.exe) ahead of the batch file on your PATH",
+            "Check with:  (Get-Command $name).Source",
+            "Re-run this installer"
+        )
+        Say 'Nothing was installed.'
+        Stop-Installer $script:ExitUnsupported
+    }
+}
+
 function Assert-Docker {
     if (-not (Test-HaveCommand 'docker')) {
         Oops "Docker Desktop is not installed (no ``docker`` on PATH)."
@@ -775,6 +807,7 @@ changed and rebuilds the image only when the Dockerfile changed.
 function Invoke-Install {
     Assert-Windows
     Assert-Wsl2
+    Assert-Programs
     Assert-Docker
 
     Step "Installing the $script:AgentName sandbox (v$script:InstallerVersion)"
@@ -845,6 +878,10 @@ function Invoke-Check {
     if ($userPath -and (($userPath -split ';') -contains $script:BinDirPath)) { Write-Host "  PATH                ok" }
     else { Write-Host "  PATH                $script:BinDirPath is not on your user PATH"; $rc = 1 }
 
+    foreach ($name in @('docker', 'git', 'gh')) {
+        $file = Get-BatchFile $name
+        if ($file) { Write-Host ("  {0,-19} a batch file ({1}): the launcher refuses one" -f $name, $file); $rc = 1 }
+    }
     if (-not (Test-HaveCommand 'docker')) { Write-Host "  docker              not installed"; return 1 }
     & docker info 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Host "  docker              installed but unreachable"; return 1 }
@@ -1137,6 +1174,35 @@ function Assert-PowerShell {
     }
     foreach ($line in $lines) { $Host.UI.WriteErrorLine("sandbox: $line") }
     exit 1
+}
+
+# --- a program that is a batch file -------------------------------------------
+# docker, git and gh are handed values that come out of the project: a git
+# name, a remote's host, the name of a directory below. PowerShell hands a
+# program each argument whole. A batch file is not a program: cmd.exe runs it,
+# and takes the line apart again at its own & | < > and quotes, which nothing
+# done here reaches. Through a docker.cmd, a name planted in a project ran a
+# command on the host. So a batch file under one of the three names is
+# refused. An alias is followed to what it names; a function is PowerShell's
+# own to run, and passes.
+function Get-BatchFile {
+    param([string]$Name)
+    $c = Get-Command $Name -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c -and $c.CommandType -eq 'Alias') { $c = $c.ResolvedCommand }
+    if ($c -and $c.CommandType -eq 'Application' -and $c.Extension -in @('.cmd', '.bat')) { return $c.Source }
+    return ''
+}
+
+function Assert-Programs {
+    foreach ($name in @('docker', 'git', 'gh')) {
+        $file = Get-BatchFile $name
+        if (-not $file) { continue }
+        Write-Note "$name on this machine is a batch file ($file), and $LauncherName does not run one."
+        Write-Note "  cmd.exe runs a batch file, and takes its arguments apart in ways PowerShell cannot"
+        Write-Note "  guard against: a value read from a project could become a command. Nothing was started."
+        Write-Note "  Put the program itself ($name.exe) ahead of it on PATH."
+        exit 1
+    }
 }
 
 # --- login profiles --------------------------------------------------------
@@ -2951,6 +3017,9 @@ function Invoke-LauncherMain {
             exit 1
         }
     }
+    # Before docker, git or gh is run for anything. Help and the version run
+    # none of them, and an upgrade is the installer's to refuse.
+    if ($first -notin @('--sandbox-help', '--sandbox-version', '--sandbox-upgrade')) { Assert-Programs }
     switch ($first) {
         '--sandbox-help'    { Show-LauncherUsage; exit 0 }
         '--sandbox-version' { Write-Host $SandboxVersion; exit 0 }

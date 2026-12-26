@@ -80,6 +80,35 @@ function Assert-PowerShell {
     exit 1
 }
 
+# --- a program that is a batch file -------------------------------------------
+# docker, git and gh are handed values that come out of the project: a git
+# name, a remote's host, the name of a directory below. PowerShell hands a
+# program each argument whole. A batch file is not a program: cmd.exe runs it,
+# and takes the line apart again at its own & | < > and quotes, which nothing
+# done here reaches. Through a docker.cmd, a name planted in a project ran a
+# command on the host. So a batch file under one of the three names is
+# refused. An alias is followed to what it names; a function is PowerShell's
+# own to run, and passes.
+function Get-BatchFile {
+    param([string]$Name)
+    $c = Get-Command $Name -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c -and $c.CommandType -eq 'Alias') { $c = $c.ResolvedCommand }
+    if ($c -and $c.CommandType -eq 'Application' -and $c.Extension -in @('.cmd', '.bat')) { return $c.Source }
+    return ''
+}
+
+function Assert-Programs {
+    foreach ($name in @('docker', 'git', 'gh')) {
+        $file = Get-BatchFile $name
+        if (-not $file) { continue }
+        Write-Note "$name on this machine is a batch file ($file), and $LauncherName does not run one."
+        Write-Note "  cmd.exe runs a batch file, and takes its arguments apart in ways PowerShell cannot"
+        Write-Note "  guard against: a value read from a project could become a command. Nothing was started."
+        Write-Note "  Put the program itself ($name.exe) ahead of it on PATH."
+        exit 1
+    }
+}
+
 # --- login profiles --------------------------------------------------------
 # A profile is a second login for the same user: its own config volume and
 # nothing else. Both agents keep a login, and everything recorded under it, in
@@ -1526,6 +1555,9 @@ function Invoke-LauncherMain {
             exit 1
         }
     }
+    # Before docker, git or gh is run for anything. Help and the version run
+    # none of them, and an upgrade is the installer's to refuse.
+    if ($first -notin @('--sandbox-help', '--sandbox-version', '--sandbox-upgrade')) { Assert-Programs }
     switch ($first) {
         '--sandbox-help'    { Show-LauncherUsage; exit 0 }
         '--sandbox-version' { Write-Host $SandboxVersion; exit 0 }

@@ -295,6 +295,38 @@ function Assert-Wsl2 {
     }
 }
 
+# docker, git and gh must be programs. The launcher hands them values that come
+# out of a project, and PowerShell hands a program each argument whole; a batch
+# file is run by cmd.exe, which takes the line apart again by rules of its own.
+# The launcher refuses one, so an install beside one would not start: said
+# here, before anything is written. The launcher carries the full note. An
+# alias is followed to what it names.
+function Get-BatchFile {
+    param([string]$Name)
+    $c = Get-Command $Name -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c -and $c.CommandType -eq 'Alias') { $c = $c.ResolvedCommand }
+    if ($c -and $c.CommandType -eq 'Application' -and $c.Extension -in @('.cmd', '.bat')) { return $c.Source }
+    return ''
+}
+
+function Assert-Programs {
+    foreach ($name in @('docker', 'git', 'gh')) {
+        $file = Get-BatchFile $name
+        if (-not $file) { continue }
+        Oops "$name on this machine is a batch file ($file), and the sandbox does not run one."
+        Say ''
+        Say 'cmd.exe runs a batch file, and takes its arguments apart in ways PowerShell cannot'
+        Say 'guard against: a value read from a project could become a command on this machine.'
+        Remedy @(
+            "Put the program itself ($name.exe) ahead of the batch file on your PATH",
+            "Check with:  (Get-Command $name).Source",
+            "Re-run this installer"
+        )
+        Say 'Nothing was installed.'
+        Stop-Installer $script:ExitUnsupported
+    }
+}
+
 function Assert-Docker {
     if (-not (Test-HaveCommand 'docker')) {
         Oops "Docker Desktop is not installed (no ``docker`` on PATH)."
@@ -736,6 +768,7 @@ changed and rebuilds the image only when the Dockerfile changed.
 function Invoke-Install {
     Assert-Windows
     Assert-Wsl2
+    Assert-Programs
     Assert-Docker
 
     Step "Installing the $script:AgentName sandbox (v$script:InstallerVersion)"
@@ -806,6 +839,10 @@ function Invoke-Check {
     if ($userPath -and (($userPath -split ';') -contains $script:BinDirPath)) { Write-Host "  PATH                ok" }
     else { Write-Host "  PATH                $script:BinDirPath is not on your user PATH"; $rc = 1 }
 
+    foreach ($name in @('docker', 'git', 'gh')) {
+        $file = Get-BatchFile $name
+        if ($file) { Write-Host ("  {0,-19} a batch file ({1}): the launcher refuses one" -f $name, $file); $rc = 1 }
+    }
     if (-not (Test-HaveCommand 'docker')) { Write-Host "  docker              not installed"; return 1 }
     & docker info 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Host "  docker              installed but unreachable"; return 1 }

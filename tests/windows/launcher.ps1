@@ -323,6 +323,45 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
     if ($doc.Text -notmatch 'UNREACHABLE') { throw "doctor did not report a docker that is down: $($doc.Text)" }
     Write-Host 'launch: says when docker cannot be reached'
 
+    # docker, git or gh as a batch file, ahead of the program on PATH. cmd.exe
+    # runs a batch file and takes its arguments apart by rules of its own: with
+    # this name in the project, a docker.cmd that hands its arguments on ran
+    # the command in the middle. So one is refused, and not run.
+    $batch = Join-Path $work 'batch'
+    New-Item -ItemType Directory -Force -Path $batch | Out-Null
+    $ranBatch = Join-Path $work 'batch-ran'
+    $injected = Join-Path $work 'injected'
+    Set-ProjectConfig $proj ("[user]`n`tname = $(ConvertTo-GitValue ('x" & echo injected>"' + $injected + '" & rem "'))`n")
+    $path = $env:PATH
+    foreach ($case in @(@('docker', 'cmd'), @('git', 'cmd'), @('gh', 'bat'))) {
+        $name = $case[0]
+        $file = Join-Path $batch "$name.$($case[1])"
+        $rest = if ($name -eq 'docker') { "@`"$(Join-Path $bin 'docker.exe')`" %*" } else { '@exit /b 1' }
+        [IO.File]::WriteAllText($file, "@echo ran>`"$ranBatch`"`r`n$rest`r`n")
+        $env:PATH = "$batch;$path"
+        Clear-Record
+        $r = Start-Launcher $claude @('--sandbox-git')
+        $doc = Start-Launcher $claude @('--sandbox-doctor')
+        $ver = Start-Launcher $claude @('--sandbox-version')
+        $env:SANDBOX_FAKE_HOME = Join-Path $work 'home2'
+        $env:SANDBOX_STATE_DIR = Join-Path $work 'state2'
+        $inst = Invoke-Child $engine ('-NoProfile -ExecutionPolicy Bypass -File ' + (Q (Join-Path $repo 'install\claude.ps1')) + ' -NoPathEdit')
+        $env:SANDBOX_FAKE_HOME = Join-Path $work 'home'
+        $env:SANDBOX_STATE_DIR = Join-Path $work 'state'
+        $env:PATH = $path
+        Remove-Item -LiteralPath $file -Force
+        if ((Test-Path -LiteralPath $ranBatch) -or (Test-Path -LiteralPath $injected)) { throw "$name as a batch file was run: $($r.Text) $($doc.Text) $($inst.Text)" }
+        foreach ($x in @($r, $doc)) {
+            if ($x.Code -ne 1 -or $x.Text -notmatch "$name on this machine is a batch file" -or $x.Text -notmatch "$name\.exe") { throw "$name as a batch file was not refused by the launcher (exit $($x.Code)): $($x.Text)" }
+        }
+        if ($ver.Code -ne 0 -or $ver.Text.Trim() -ne $want) { throw "the version was held up by a batch file (exit $($ver.Code)): $($ver.Text)" }
+        if ($inst.Code -ne 78 -or $inst.Text -notmatch "$name on this machine is a batch file" -or $inst.Text -notmatch 'Nothing was installed') { throw "$name as a batch file was not refused by the installer (exit $($inst.Code)): $($inst.Text)" }
+        if ((Test-Path -LiteralPath (Join-Path $work 'home2')) -or (Test-Path -LiteralPath (Join-Path $work 'state2'))) { throw "the installer wrote something beside a $name that is a batch file" }
+        # The installer asks wsl what is there before it looks at the three.
+        if (@(Get-Record | Where-Object { $_ -like '--- *' -and $_ -cne '--- wsl' }).Count -gt 0) { throw "docker or gh was run beside a $name that is a batch file:`n$((Get-Record) -join "`n")" }
+    }
+    Write-Host 'batch files: docker, git or gh as one is refused, and not run'
+
     # A credential helper the project names, and none of the user's own to
     # answer before it. It must not run: not for a launch, not for doctor.
     [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
