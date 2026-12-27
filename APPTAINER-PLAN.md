@@ -229,7 +229,17 @@
 > process group was killed). For the rest, three: on Windows the fix for links
 > did not hold for a link a session makes, an old git could be handed the
 > wrong account's settings, and the manual's credential recipe ran a value
-> from the project. Fixed. Nothing is released.
+> from the project. Fixed. **Round 4 found one more of the first kind**, read
+> and not run: the filter's answer for `clone3` could be overridden from
+> inside a session by a second filter with a listener, which would have
+> given a default session the user namespace it is denied. Closed, with a
+> rule in the filter. For the rest: a purge that said "removed" of a login
+> kept through a link and left it, and a README that said to customise a
+> file the installer puts back. Fixed, with what else the round found. Four
+> rounds have each found something significant, each narrower than the
+> last; a fifth is the last the brief allows before stopping to say what
+> keeps turning up. Nine matters are with the owner (§8.9). Nothing is
+> released.
 
 ---
 
@@ -335,7 +345,12 @@ changed without asking, with a reason.
 - The proxy reads the host's own addresses at each connection, not once at
   startup (§5.7 item 5): interfaces come and go during a session.
 - The line about warning when a tmux attach crosses runtimes is removed
-  from §5.5. Session names differ by runtime (§5.3), so it cannot happen.
+  from §5.5. Session names differ by runtime (§5.3), so an attach is to a
+  session of the same runtime. (This said "it cannot happen" until §8.9's
+  fourth round: a flag given after `--sandbox-tmux` is not read for the
+  name, in v1.8.1 either, so `--sandbox-tmux --sandbox-runtime=apptainer`
+  attaches to a Docker session of the same directory if one is running. The
+  runtime is named before `--sandbox-tmux` in every example.)
 - With one release (D24) the launcher's "oldest image it will drive" starts
   as v1.9.0; there is no older Apptainer image.
 - A value of `-Runtime` the PowerShell installer does not know is refused
@@ -928,6 +943,59 @@ implementer's:
     takes from `PATH` any directory that holds a real `claude-sandbox` or
     `codex-sandbox`, or the new warning would be in every installer test on
     a machine where the sandbox is installed.
+- **In the fifth review's fourth round (§8.9).** On the same footing, for
+  the Apptainer runtime:
+  - **A session may not ask for a listener on a filter of its own**
+    (Appendix B step 7). What is lost is seccomp user notification inside a
+    session. The alternative was to leave `clone3` to a second mechanism,
+    and there is none: step 3's TRACE is the only way Apptainer can be made
+    to answer "not implemented".
+  - **A launch is refused when a container started with the filter is not
+    under one.** It is asked with the namespaces, so it costs no container
+    more. A warning would have started an unfiltered session.
+  - **"No network of its own" is judged by what connects and what is
+    routed**, not by the list of interfaces: an idle tunnel device passes
+    and is named by doctor. An interface that is up and has a route is
+    refused as before.
+  - **The proxy tries a name's IPv4 addresses before its IPv6 ones.** They
+    are still tried one after another. Trying them side by side (as browsers
+    do) was the other way, and is more code in the one program that stands
+    between a session and the network.
+  - **Under Apptainer a tmux pane is handed the state directory the launch
+    resolved**, as it is handed `PATH`. Docker's pane is as it was.
+  - **A read-only path inside the project is not made safe against
+    `--sandbox-apptainer`**: it is said in the README. Both cures tried in
+    round 1 for the shared directories fail here for the same reason.
+  - **A login that is a link is deleted with what it leads to**, by a purge
+    and by `--sandbox-delete-profile`, after the list or the question has
+    named both. Removing the link alone and saying so was the other honest
+    way; it leaves credentials behind after "purge", which is the one thing
+    the word promises not to. A link that leads to the home directory, the
+    state directory or above either is taken for no login and left. Codex's
+    own directory is followed the same way on a plain `--uninstall`, which
+    asks nothing: it holds a program, not a login.
+  - **A remembered directory that is gone falls back to the default, with a
+    warning that `--quiet` keeps.** One that was the default says nothing.
+    Refusing was the alternative, and would have stopped the documented
+    upgrade for anybody whose home moved.
+  - **`--uninstall` removes a Dockerfile only when it has the installer's
+    header**, and tries the image only when the manifest names Docker or
+    that file was found: an install that is Apptainer's alone still asks
+    docker nothing.
+  - **On Windows the launcher reads the process's own argument list only
+    when it is the file the process was started for** (the bottom of the
+    call stack is its own file, and an argument names that file). Anywhere
+    else, and if that cannot be told, it gets PowerShell's words as before.
+    `-Runtime ''` ends 64, as an unknown runtime name does there; bash's
+    installer ends 1 for the same mistake, as it does for every bad flag.
+    A switch given a value in `--sandbox-upgrade` (`-Check:$true`) is on or
+    off by it.
+  - **Not given a test, because no test can tell**: three second lines that
+    each stand behind a tested one. `kill -CONT` before a session is ended
+    (the SIGKILL that follows ends a stopped process too); the watcher
+    killed by the launcher's own cleanup (it would find nothing left to do);
+    the proxy's `umask` before it listens (the socket is in a directory only
+    its owner can enter, and is `chmod`ed as soon as it exists).
 
 ## 3. What was measured (evidence)
 
@@ -2474,6 +2542,32 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
     `--sandbox-ro`/`--sandbox-rw` or lying on the way to the path given, is
     refused, with the reason. v1.8.1 mounted what it pointed at. A directory
     with `[` or `]` in its name is compared as it is written.
+- **From the fifth review's fourth round (§8.9):**
+  - **`--sandbox-doctor` with `SANDBOX_NO_GIT` set prints one line**, "git
+    switched off for this launch", where v1.8.1 printed the identity and
+    the credential that such a launch does not pass. Held whole in
+    `docker-differences.bats`. Both launchers.
+  - **After a home directory has moved, an install, `--check` and
+    `--uninstall` print a warning** naming the directory the last install
+    went to and the one used now. The install lands where v1.8.1's did, in
+    the new home's defaults. (This is the remembering of round 2, held to
+    directories that still exist.)
+  - **From cmd.exe on Windows, an argument with a colon after a dash, or
+    with a parenthesis, arrives whole**: `--sandbox-ro=C:\data`,
+    `--mcp-config=https://...`, `Bash(git:*)`. v1.8.1 split the first two
+    in two and answered the third with "no pwsh". Typed in a PowerShell
+    window nothing changes.
+  - A relative `BIN_DIR` or `SRC_DIR` in the environment is recorded as an
+    absolute path; the install lands in the same place.
+  - `--uninstall` removes a Dockerfile in the source directory that has the
+    installer's own header, whatever the manifest names. A hand-written one
+    stays.
+  - `--quiet` keeps every line of a warning; a download cut inside the
+    installer's last line runs nothing.
+  - PowerShell: `-Runtime ''` is refused where it installed, and
+    `--sandbox-upgrade -Name:Value` is read as typed.
+  - The README says that under `--sandbox-tmux` the `GH_TOKEN` a session
+    gets is the tmux server's. Nothing in the code changed.
 - **From M2, and each held by a test that names it**
   (`tests/integration/docker-differences.bats`):
   - `--sandbox-help` has every line it had, in order, and more: two
@@ -2567,6 +2661,7 @@ Rules 1 and 2 are the installer's, and M1's to test.
 | Control | Docker | Apptainer mode |
 |---|---|---|
 | Host home and secrets not mounted | not mounted | `--containall` (default exposure is unsafe), and `--no-mount bind-paths,hostfs`: a site can have every filesystem of the host mounted into a container (`mount hostfs = yes`), which the second of those switches off (§8.9) |
+| The system-call filter is in force | always: the daemon's | A container started with the session's filter is asked at every launch whether it is under one (`Seccomp: 2`), with the namespaces below: Apptainer takes a file that says nothing for no filter, and the file is in the user's own directory (§8.9) |
 | A process and an IPC namespace of its own | always | `--containall` asks for both, and a site's `apptainer.conf` can refuse either (`allow pid ns = no`). A container is asked at install, at every launch and by doctor, and a machine that does not give them is refused (§8.9) |
 | Host environment isolation | only `-e` | every variable but six un-exported (never `env -i`, which would put values on a command line; §10), exported functions too, plus `--containall` and `--no-eval` |
 | Capabilities, `no_new_privs` | `--cap-drop=ALL`, `no-new-privileges` | default 0 and 1, plus `--no-privs` |
@@ -3977,6 +4072,113 @@ regression for a Docker user beyond §5.10's list but for a git older than
   stood in); a real docker on Windows; the owner's cluster; a logged-in
   session.
 
+CI for round 3's fixes: run 52077869645 on `143a0e5`, all six jobs green at
+the first try.
+
+#### Round 4, of the branch at `143a0e5`
+
+Two more reviewers that had seen none of it, briefed as before.
+
+**The verdicts.** For the Apptainer runtime: "I would not release it, for one
+thing", the first row below, and otherwise that the launcher, the proxy and
+the installer held against everything tried. For the rest: "I would release
+it once finding 1 and the README sentence in finding 5 are fixed", the first
+and fifth rows of the second table; no difference for a Docker user that
+§5.10 does not list, over about 130 more scenarios side by side with v1.8.1.
+
+*The Apptainer runtime:*
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| **The filter's answer for `clone3` could be overridden from inside a session.** Appendix B's steps 3 to 5 rest on `SCMP_ACT_TRACE` answering "not implemented". Every filter on a process is run and the lowest answer wins; "ask a listener" is lower than TRACE, and since Linux 5.5 a listener can answer "carry on". A session could install a filter of its own with a listener, and its `clone3` would run with flags nobody had read: a user namespace, which is what the default session is denied. | The precondition run in a real session (`seccomp` with the listener flag was accepted); the override itself read from the kernel's source and not run, by the rules of the review. | `seccomp` is allowed only without the listener flag, in the two session profiles (Appendix B step 7). The real tier's probe asks for a listener and is refused. |
+| **A machine with a tunnel module loaded was refused by the installer, and failed by doctor, for ever.** The check for "no network of its own" was "no interface but `lo`", and such a kernel puts `sit0`, `tunl0` and the like, down and unaddressed, into every new network namespace. | Run against the stand-in, and read from the kernel; no machine with the modules loaded was at hand. | "No network" is: nothing connects, and nothing is routed but over `lo`. An idle device is named by doctor and passes. |
+| **The proxy let a session reach a service on an IPv6 range routed to the machine**, once the machine had a global IPv6 address: §8.9's "from loopback" answer holds only while there is no other address to send from. | Run, in the table's network namespace with an address added. | The kernel's IPv6 route list is read as a third question. |
+| **Under `--sandbox-tmux`, the pane took its state directory from the tmux server's environment**, so with two installs (`XDG_DATA_HOME`) a session ran on other logins than the launch had checked. | Run. | The pane is handed the directory the launch resolved. |
+| **A filter file that says `{}` is no filter to Apptainer**, and a launch only looked for the file. The file is the user's own; nothing a session can write. | Read by the reviewer; run afterwards on Apptainer 1.4.5, where such a container reports `Seccomp: 0`. | The container asked for its namespaces at every launch is started with the filter and asked whether it is under one. |
+| A name with an IPv6 and an IPv4 address waited twenty seconds on the first where IPv6 goes nowhere; a session directory that could not be removed lost its lock file, so nothing tried again; a build directory with a comma in its path was refused after it had been made, and left. | The first run (forty seconds for a name with two dead addresses), the others read. | IPv4 is tried first; the lock file stays with the directory; refused before. |
+| **Eleven lines that no test held**: descriptors above 9 closed before a session; "no answer" for a namespace (launcher and installer) and for capabilities; a session base directory open to others closed; an image's record without its image; and in the proxy the read-and-drop before a refusal, the 30-second wait for a request, the second question failing closed. And the proxy's questions to a real kernel, which CI's account cannot make a namespace for, ran nowhere but on a developer's machine. | Each taken out in a copy. | Each has a test that fails without it; CI runs the kernel group as root and fails if it cannot. |
+| The docs: `--sandbox-host-services` read as reaching any service, where it is still the proxy and so https or `CONNECT`; "metadata services, wherever the provider puts them" where it is a range and a list; "`--no-build` … nothing can start a session" which is true of a first install only; the manual's proxy started without the filter. | Read. | Each sentence corrected. |
+| **With `--sandbox-apptainer`, a `--sandbox-ro` directory inside the project can be renamed or replaced**, though not written into: a mount namespace of the session's own steps outside the read-only mount. Round 2's fix cannot reach it (§10: tried in round 1 for the shared directories). | Run. | The README says it, and to put such a path outside what the session writes. |
+
+*Docker, the installers, PowerShell and the docs:*
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| **`--uninstall --purge` said "removed" of a login whose directory is a link, and left the credentials where the link leads**: the link went and the directory stayed. Somebody whose home has a quota keeps a login on scratch space that way. The same in `--sandbox-delete-profile` and for Codex's own directory. New: under Docker a login is a volume. | Run. | The directory a link leads to is deleted and then the link; the list a purge shows names both before it asks; "removed" is said after looking. A link that leads to the home directory, the directory the logins are kept in, or anything above either, is left and said to be. |
+| **A home directory that has moved broke the plain upgrade**: round 2 made the installer go back to the directories the manifest remembers, and those are absolute. v1.8.1 followed `$HOME`. | Run. | A remembered directory is used while it is a directory. Otherwise the default is, and one line says so; `--check` and `--uninstall` too. Both installers. |
+| **From cmd.exe, the Windows shim split an argument at a colon and lost its place at a parenthesis**: `--sandbox-ro=C:\data` arrived as two words, and `Bash(git:*)` ended in a false "no pwsh" and a lost exit code. In v1.8.1 too. | Run, on Windows. | The launcher started as a file takes its words from the process's own argument list; the shim runs pwsh on a line of its own. |
+| **The README said to customise the image by changing `claude.def`**, which the installer's next run puts back as shipped (keeping a `.bak`) and never builds. | Read. | The README and the file's own header say to build an edited definition by hand, and what the installer does with it. |
+| **With `--sandbox-git --sandbox-tmux`, `GH_TOKEN` is read in the pane from the tmux server's environment**, not from the shell that launched; the README said it is read from the environment. In v1.8.1 too. | Run, old and new side by side. | The README says where it is read. The stand-in `tmux` gave a pane the caller's token, which is why no test showed it; it no longer does. Whether the token should travel into the pane is put to the owner: a secret must not go on the pane's command line (§10), so it needs a way of its own. |
+| In the installer: `--check --runtime docker` on an install that is Apptainer's alone said nothing and ended 0; a relative `BIN_DIR` or `SRC_DIR` in the environment was remembered as typed; after a plain run that failed on such an install, `--uninstall` left the Dockerfile; `--quiet` cut the warning about another launcher on `PATH` to its first line; a download cut inside the last line, at `main`, ran the installer without its arguments (v1.8.1 too). | Run. | Each corrected; the last line is `{ main "$@"; }`, and every cut of it is tried. |
+| Doctor listed the git identity and credential with `SANDBOX_NO_GIT` set, when a launch passes neither (v1.8.1 too). PowerShell: `-Runtime ''` installed; `--sandbox-upgrade -SrcDir:VALUE` typed in a window was not read. | Run. | Doctor says git is switched off, in both launchers; the other two corrected. |
+| **Two checks of the docs that held less than they said, and seven behaviours with no test.** The manual's Dockerfiles were compared with the shipped ones as a subset of lines, and its session script was searched for option names anywhere in the text. | Each undone in a copy. | The Dockerfiles are compared whole, both ways; the options are looked for among the words of the script's own `apptainer run`. Each of the seven has a test. |
+
+**Set aside, with the reason:**
+
+- **A flag given after `--sandbox-tmux` is not read for the session's
+  name** (`--sandbox-tmux --sandbox-profile work` names the session as the
+  default login's). v1.8.1's; changing how a Docker user's tmux sessions
+  are named is the owner's. §2.3's line that an attach across runtimes
+  "cannot happen" is corrected.
+- **A `--sandbox-ro` path inside the project under `--sandbox-apptainer`**
+  (the first table's last row): documented, not cured.
+- **`pkill -f node` inside a session ends the relay**, and the session has
+  no network from then on. It is the session's own process.
+- **A home directory shared by machines of two architectures** has one
+  image, built on the first. **A session started from inside a filtered
+  process** inherits that filter as well. Neither was tried.
+- **The installer reads `PURGE`, `ASSUME_YES`, `NO_BUILD` and the like from
+  the caller's environment.** v1.8.1's, kept on purpose (§2.3). So does
+  Codex's `--uninstall` with `SRC_DIR`.
+- **On Windows, a path typed as an 8.3 short name, or through a folder that
+  is a mounted volume named by its GUID**, is judged by the name typed. The
+  user types it; a session cannot make either.
+- **A Dockerfile comment** that says `--src-dir` overwrites without a
+  backup (v1.8.1's wording).
+- **Three second lines that no test can hold** (§2.3).
+
+**Put to the owner:**
+
+7. **Whether `GH_TOKEN` should reach a tmux pane from the shell that
+   launched it.** Today the pane has the tmux server's, under v1.8.1 too.
+8. **Three more things a v1.8.1 user can notice**, done because each was
+   wrong, and listed in §5.10: doctor's line with `SANDBOX_NO_GIT` set; the
+   warning after a home directory has moved; and, from cmd.exe on Windows,
+   an argument with a colon or a parenthesis arriving whole.
+9. **Two more refusals under Apptainer, added without asking**: a launch
+   where a container is not under the system-call filter, and a session's
+   request for a listener on a filter of its own.
+
+**What was run after round 4's fixes** (the same machine):
+
+- `tools/test.sh build lint unit intg`, in a copy of the merged tree: the
+  build check and lint pass; 182 unit and 801 integration tests,
+  171 of them the PowerShell file. One failed at first, here and in the
+  Darwin sweep: the docs test that holds the README's sentence about the
+  filter still had it in the words this round changed. Corrected, and that
+  file run again both ways; nothing else was rerun for it.
+- The Darwin sweep of the unit and integration tiers: 983 of 983, with that
+  correction.
+- `tools/test.sh e2e-apptainer`: 56 of 56 on Apptainer 1.4.5, with the probe
+  that asks for a listener and the filter file that says nothing among
+  them. `tools/test.sh e2e`: 76 of 76 against real Docker.
+- The PowerShell file whole under pwsh 7.3.12, 7.4.6 and 7.6.11, and
+  `tests/windows/launcher.ps1` on real Windows under Windows PowerShell 5.1,
+  pwsh 7.3.12 and pwsh 7.6.11.
+- The proxy's questions to a real kernel, in a network namespace made
+  without root on this machine: an interface that is down, a range routed
+  to the machine, and a global IPv6 address beside it.
+- **Each new test against the code without its line:** 23 runs for the
+  Apptainer runtime, two of them in real sessions; each of the 22 new tests
+  of the Docker side; each new PowerShell test, the shim's on Windows. All
+  failed.
+  Three lines were taken out and no test noticed, as §2.3 now says.
+- **Not run:** the override of the filter itself (only that the kernel
+  takes the request it needs, and after the fix refuses it); a machine with
+  a tunnel module loaded (the stand-in, and the kernel's source); a machine
+  with IPv6 and no IPv6 way out; CI's new step as root, until CI ran it; a
+  real macOS but CI's; the owner's cluster; a logged-in session.
+
 ## 9. Testing
 
 - **Fake `apptainer`** (`tests/fixtures/fakebin/apptainer`), modelled on the fake
@@ -4455,6 +4657,22 @@ installer; it is not generated at install time, which has no python.
    checks its own output against every 16-bit request and every upper bit.
    This step applies to the nested profiles too. The resolver below is the
    one the first measurements used and does not have it.
+
+7. **Since the fifth review's fourth round (§8.9):** take `seccomp` out of
+   its allow list too, and allow it only while bit 8 of its second argument
+   (`SECCOMP_FILTER_FLAG_NEW_LISTENER`) is clear. Every filter on a process
+   is run and the lowest answer wins, and "ask a listener"
+   (`SECCOMP_RET_USER_NOTIF`) is lower than step 3's TRACE. A session could
+   install a filter of its own that sends `clone3` to a listener, and answer
+   "carry on" (`SECCOMP_USER_NOTIF_FLAG_CONTINUE`, Linux 5.5): the call then
+   runs, flags unread, which is the user namespace steps 3 to 5 exist to
+   keep away. Step 4 closed the tracer; this closes the only other thing
+   that outranks TRACE and does not end the call. What is lost is seccomp
+   user notification inside a session, which container runtimes use and
+   little else does; an ordinary filter is installed as before. Not in the
+   nested profiles, where `clone3` is allowed and there is nothing to get
+   round. One masked rule, so 99 rules for amd64 and 98 for arm64. The
+   resolver below does not have it either.
 
 Keep only `names`, `action` and `args` on each entry. The resolver used for
 the measurement; it becomes a second output of `tools/gen-seccomp.sh`:
