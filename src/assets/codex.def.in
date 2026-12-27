@@ -16,7 +16,11 @@
 # directory of the host and binds it at /opt/agent-sandbox/codex.
 #
 # The installer builds it with
-#   apptainer build --fakeroot --ignore-fakeroot-command codex.sif codex.def
+#   apptainer build --fakeroot --ignore-fakeroot-command \
+#       --bind DIR/tmp:/tmp --bind DIR/var-tmp:/var/tmp codex.sif codex.def
+# where DIR is a directory of the build's own. The steps below keep what they
+# download in /tmp, and `apptainer build` would otherwise give them the
+# machine's, which everybody on it shares.
 
 # @from
 

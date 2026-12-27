@@ -79,7 +79,7 @@ setup() {
     case "$(uname -m)" in x86_64) ARCH=amd64 ;; *) ARCH=arm64 ;; esac
     PROFILE="$STATE/seccomp-$ARCH.json"
     NESTED="$STATE/seccomp-nested-$ARCH.json"
-    BASE=(--containall --no-eval --no-privs --no-mount bind-paths)
+    BASE=(--containall --no-eval --no-privs --no-mount bind-paths,hostfs)
     SESSION=("${BASE[@]}" --net --network=none --security "seccomp:$PROFILE")
     PROXY_PID=''
 }
@@ -512,4 +512,26 @@ EOF
     assert_success
     [ ! -e "$STATE" ] || fail_with "left under $STATE: $(ls -A "$STATE")"
     [ ! -e "$XDG_CACHE_HOME/agent-sandbox/apptainer" ]
+}
+
+@test "a build's steps have a /tmp and a /var/tmp of the build's own, not this machine's" {
+    # Under Docker a RUN step's /tmp is the build container's, and the steps
+    # were written for that: they download to fixed names there and run them.
+    # `apptainer build` gives %post the host's, which everybody on it shares.
+    local marker="sbx-post-marker-$$"
+    cat > "$BATS_TEST_TMPDIR/build.sh" <<EOF
+set -u
+AGENT=claude; AGENT_NAME='Claude Code'
+. "$REPO_ROOT/src/lib/common.sh"
+build_begin
+printf 'Bootstrap: docker\nFrom: node:24-slim\n\n%%post\n    touch /tmp/$marker /var/tmp/$marker\n    ls -A /tmp | grep -v -x -e $marker -e seen > /tmp/seen || true\n' > "\$SANDBOX_BUILD_DIR/t.def"
+apptainer_clean build --fakeroot --ignore-fakeroot-command "\${BUILD_BINDS[@]}" "\$SANDBOX_BUILD_DIR/t.sif" "\$SANDBOX_BUILD_DIR/t.def" > "$BATS_TEST_TMPDIR/build.log" 2>&1 || { cat "$BATS_TEST_TMPDIR/build.log"; exit 1; }
+echo "in the build's own: \$(ls "\$SANDBOX_BUILD_DIR/post/tmp" | tr '\n' ' ')/ \$(ls "\$SANDBOX_BUILD_DIR/post/var-tmp" | tr '\n' ' ')"
+echo "what %post saw in /tmp besides: [\$(tr '\n' ' ' < "\$SANDBOX_BUILD_DIR/post/tmp/seen")]"
+EOF
+    run bash "$BATS_TEST_TMPDIR/build.sh"
+    assert_success
+    assert_output_contains "in the build's own: $marker seen / $marker"
+    assert_output_contains 'what %post saw in /tmp besides: []'
+    [ ! -e "/tmp/$marker" ] && [ ! -e "/var/tmp/$marker" ] || { rm -f "/tmp/$marker" "/var/tmp/$marker"; fail_with "the build's steps wrote into this machine's own /tmp"; }
 }

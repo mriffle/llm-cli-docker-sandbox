@@ -2421,11 +2421,12 @@ Rules 1 and 2 are the installer's, and M1's to test.
 
 | Control | Docker | Apptainer mode |
 |---|---|---|
-| Host home and secrets not mounted | not mounted | `--containall` (default exposure is unsafe) |
+| Host home and secrets not mounted | not mounted | `--containall` (default exposure is unsafe), and `--no-mount bind-paths,hostfs`: a site can have every filesystem of the host mounted into a container (`mount hostfs = yes`), which the second of those switches off (§8.9) |
+| A process and an IPC namespace of its own | always | `--containall` asks for both, and a site's `apptainer.conf` can refuse either (`allow pid ns = no`). A container is asked at install, at every launch and by doctor, and a machine that does not give them is refused (§8.9) |
 | Host environment isolation | only `-e` | every variable but six un-exported (never `env -i`, which would put values on a command line; §10), exported functions too, plus `--containall` and `--no-eval` |
 | Capabilities, `no_new_privs` | `--cap-drop=ALL`, `no-new-privileges` | default 0 and 1, plus `--no-privs` |
 | PID 1 reaps orphans | `--init` | `appinit` (pid namespace) |
-| Network | bridge: no host loopback, open egress | `--network=none` + proxy: no host loopback, no abstract sockets, none of the host's own addresses unless allowed (stricter), TCP egress only through CONNECT, no UDP, no DNS |
+| Network | bridge: no host loopback, open egress | `--network=none` + proxy: no host loopback, no abstract sockets, none of the host's own addresses unless allowed (stricter), TCP egress only through CONNECT, no UDP, no DNS. Its own loopback has a name (`/etc/hosts`, §8.9) |
 | Persistent state privacy | root-only volumes | 0700 dirs, checked |
 | Secrets off the command line | bare `-e NAME` | `APPTAINERENV_*`, exported after the proxy starts |
 | Root filesystem | writable, ephemeral | read-only SIF (stricter); writable `/tmp` and home are per session |
@@ -4075,6 +4076,14 @@ installer; it is not generated at install time, which has no python.
    the fourth argument is clear. Nine rules; libseccomp will not compare one
    argument twice in a rule, hence the ranges. Without this, a tracer inside
    the session turns step 3's ENOSYS back into a working `clone3`.
+   **As built since §8.9: 22 rules.** "Everything below 0x4200" let through
+   request 21, `PTRACE_OLDSETOPTIONS`, which x86 still has and the kernel
+   takes for `PTRACE_SETOPTIONS`: a tracer that asked the old way was given
+   seccomp events. 21 is held to the same bit as the other two, and what
+   lies between, 22 to 0x41ff, is twelve masked comparisons, since a range
+   needs the argument compared twice. The generator checks the rules
+   against every request (`check_ptrace`). The code below is the first
+   version, as it was measured.
 5. Never allow `clone3` outright. Denying it with EPERM breaks every glibc
    2.34+ `pthread_create`, Apptainer's own included, which is what pushed the
    first version of this plan into allowing it.

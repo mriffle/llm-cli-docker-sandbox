@@ -415,10 +415,14 @@ It keeps its own logins and memory, separate from Docker'"'"'s.' ] || fail_with 
 @test "a machine that can run containers and cannot build one is told so, before any real build" {
     FAKE_APPTAINER=1 FAKE_APPTAINER_NO_BUILD=1 run_install claude --runtime apptainer
     assert_status 11
-    assert_output_contains 'Apptainer is installed, but this account cannot build an image with it.'
-    # Nothing in the machine's settings explains it, so nothing is guessed:
-    # the trial is named and Apptainer's own error is shown.
+    # Nothing in the machine's settings explains it, so nothing is guessed,
+    # not even that it is the account's doing: the trial build is also the
+    # first fetch of the base image. The trial is named, where it works is
+    # named, and Apptainer's own error is shown.
+    assert_output_contains 'Apptainer is installed, but a trial build of an image failed here.'
+    refute_output_contains 'this account cannot build'
     assert_output_contains 'A trial build of a two-line image failed.'
+    assert_output_contains 'SANDBOX_APPTAINER_TMPDIR names another local'
     assert_output_contains 'mount namespace requires privileges'
     # The real image was never attempted, and no way round is offered (D10).
     [ "$(trial_builds)" -eq 1 ] && [ "$(real_builds)" -eq 0 ]
@@ -431,7 +435,7 @@ It keeps its own logins and memory, separate from Docker'"'"'s.' ] || fail_with 
     printf '0\n' > "$SANDBOX_FAKE_PROC_SYS/user/max_user_namespaces"
     FAKE_APPTAINER=1 FAKE_APPTAINER_NO_BUILD=1 run_install claude --runtime apptainer
     assert_status 11
-    assert_output_contains 'cannot build an image'
+    assert_output_contains 'Apptainer is installed, but this account cannot build an image with it.'
     assert_output_contains 'Unprivileged user namespaces are turned off on this machine'
     assert_output_contains 'sysctl -w user.max_user_namespaces=15000'
     refute_output_contains 'A trial build of a two-line image failed.'
@@ -562,6 +566,34 @@ runtime is named:
     assert_nothing_installed
 }
 
+@test "a machine whose Apptainer gives a container the host's processes, or its IPC, is refused" {
+    # A site's apptainer.conf can say `allow pid ns = no`: Apptainer warns and
+    # starts the container among the user's own processes.
+    [ -r /proc/self/ns/pid ] || skip "no /proc/self/ns here to compare a container's namespaces with"
+    FAKE_APPTAINER=1 FAKE_APPTAINER_HOST_PIDNS=1 run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'A container on this machine is not given a process namespace of its own.'
+    assert_output_contains 'allow pid ns = no'
+    assert_nothing_installed
+    FAKE_APPTAINER=1 FAKE_APPTAINER_HOST_IPCNS=1 run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'A container on this machine is not given an IPC namespace of its own.'
+    assert_nothing_installed
+}
+
+@test "either half of a network of its own is enough to refuse: an interface, or a route" {
+    # The stand-in used to give both or neither, so nothing held the two
+    # questions apart.
+    FAKE_APPTAINER=1 FAKE_APPTAINER_PROBE_NET=interfaces run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'has a network of its own although it was started without one (interfaces: lo eth0 )'
+    assert_nothing_installed
+    FAKE_APPTAINER=1 FAKE_APPTAINER_PROBE_NET=route run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'has a network of its own although it was started without one (interfaces: lo )'
+    assert_nothing_installed
+}
+
 @test "with all of them in order it goes on to build, having asked under a session's own options" {
     FAKE_APPTAINER_ARGV="$TESTDIR/argv" FAKE_APPTAINER=1 run_install claude --runtime apptainer
     assert_success
@@ -572,7 +604,7 @@ runtime is named:
     local probe
     probe=$(grep 'sandbox-probe' "$FAKE_APPTAINER_LOG")
     local flag
-    for flag in ' exec --containall --no-eval --no-privs --no-mount bind-paths ' ' --net --network=none ' " --security seccomp:$(BUILD_DIR)/seccomp.json "; do
+    for flag in ' exec --containall --no-eval --no-privs --no-mount bind-paths,hostfs ' ' --net --network=none ' " --security seccomp:$(BUILD_DIR)/seccomp.json "; do
         case "$probe" in *"$flag"*) ;; *) fail_with "the probe container was started without$flag" ;; esac
     done
     # Order: the trial build, the probe, and only then the image.
@@ -609,9 +641,9 @@ runtime is named:
         APPTAINER_BIND=/scratch,/proj APPTAINER_CACHEDIR=/site/cache APPTAINERENV_LEAK=1 SINGULARITY_BINDPATH=/x \
         run_install claude --runtime apptainer
     assert_success
-    assert_apptainer_ran "apptainer build --fakeroot --ignore-fakeroot-command $(SIF).new."
-    grep -q "apptainer build --fakeroot --ignore-fakeroot-command $(SIF)\.new\.[0-9]* $(DEF)\$" "$FAKE_APPTAINER_LOG" \
-        || fail_with "the image was not built from the installed definition file"
+    assert_apptainer_ran "apptainer build --fakeroot --ignore-fakeroot-command --bind "
+    grep -q "apptainer build --fakeroot --ignore-fakeroot-command --bind [^ ]*/post/tmp:/tmp --bind [^ ]*/post/var-tmp:/var/tmp $(SIF)\.new\.[0-9]* $(DEF)\$" "$FAKE_APPTAINER_LOG" \
+        || fail_with "the image was not built from the installed definition file: $(grep ' build ' "$FAKE_APPTAINER_LOG")"
     # None of the shell's own settings reached a container or a build. (The
     # first invocation is `apptainer --version`, which is only asked a number.)
     awk '/^--- invocation ---$/ { n++ } n > 1' "$TESTDIR/env" > "$TESTDIR/env.rest"
@@ -762,6 +794,36 @@ runtime is named:
     assert_success
     assert_file_mode 700 "$(STATE)/claude-config"
     assert_file_mode 700 "$(STATE)/claude-profile-work"
+}
+
+@test "a directory with a set-group-ID bit, or reached through a link, is private and is said to be" {
+    # A directory made under a project space inherits the bit (mode 2700),
+    # and chmod 700 leaves it there: compared with "700" it was "open to
+    # other users" at every run, and --check failed for ever.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    chmod g+s "$(STATE)/claude-config" 2>/dev/null || skip "this filesystem will not set the bit"
+    case "$(stat -c '%a' "$(STATE)/claude-config" 2>/dev/null || stat -f '%Mp%Lp' "$(STATE)/claude-config")" in
+        2700|02700) ;; *) skip "the bit did not stay" ;;
+    esac
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    refute_output_contains 'was open to other users'
+    FAKE_APPTAINER=1 run bash "$(installer claude)" --check --runtime apptainer
+    assert_output_contains "private ($(STATE)/claude-config)"
+    refute_output_contains 'open to other users'
+    # And a state directory that is a link to one elsewhere, as on a cluster
+    # whose home has a quota: the link's own mode is 777 and says nothing.
+    chmod g-s "$(STATE)/claude-config"
+    mv "$(STATE)/claude-local" "$TESTDIR/elsewhere-local"
+    ln -s "$TESTDIR/elsewhere-local" "$(STATE)/claude-local"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    refute_output_contains 'was open to other users'
+    # One that really is open is still closed, and said.
+    chmod 750 "$(STATE)/claude-config"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_output_contains "$(STATE)/claude-config was open to other users (mode 750); it is private again"
 }
 
 @test "--help says what the options do to Apptainer's files, after everything it said before" {

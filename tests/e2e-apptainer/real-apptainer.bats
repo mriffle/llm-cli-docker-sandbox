@@ -344,6 +344,8 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
     assert_output_contains 'PTRACE_SEIZE asking for seccomp events: errno=1 '
     assert_output_contains 'plain PTRACE_SEIZE: OK'
     assert_output_contains 'PTRACE_SETOPTIONS asking for seccomp events: errno=1 '
+    # Request 21, which x86 still takes for PTRACE_SETOPTIONS.
+    assert_output_contains 'PTRACE_OLDSETOPTIONS asking for seccomp events: errno=1 '
     assert_output_contains 'traced clone3(CLONE_NEWUSER): errno=38'
 }
 
@@ -398,6 +400,66 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
         refute_output_contains 'undone'
         assert_output_contains 'done'
     done
+}
+
+# A site's apptainer.conf, with one setting changed, in front of the real
+# apptainer. `-c FILE` is taken from an unprivileged installation only.
+site_apptainer() {
+    local name=$1 setting=$2 value=$3 conf real
+    conf=$(apptainer buildcfg 2>/dev/null | sed -n 's/^APPTAINER_CONF_FILE=//p')
+    [ -n "$conf" ] && [ -r "$conf" ] || skip "this Apptainer's configuration cannot be read to make another from"
+    real=$(command -v apptainer)
+    mkdir -p "$E2E_TMP/site/$name"
+    grep -v "^[[:space:]]*$setting[[:space:]]*=" "$conf" > "$E2E_TMP/site/$name.conf"
+    printf '%s = %s\n' "$setting" "$value" >> "$E2E_TMP/site/$name.conf"
+    printf '#!/bin/sh\nexec "%s" -c "%s" "$@"\n' "$real" "$E2E_TMP/site/$name.conf" > "$E2E_TMP/site/$name/apptainer"
+    chmod 755 "$E2E_TMP/site/$name/apptainer"
+    "$E2E_TMP/site/$name/apptainer" exec --containall "$STATE/claude.sif" true >/dev/null 2>&1 \
+        || skip "this Apptainer does not take a configuration file of the user's (a setuid installation)"
+}
+
+@test "confined: a site whose configuration shares the host's processes with a container is refused, and doctor says so" {
+    # `allow pid ns = no`, which Apptainer's own configuration file suggests
+    # for clusters. --containall asks for a process namespace all the same;
+    # Apptainer warns and starts the container among the user's processes.
+    site_apptainer nopid 'allow pid ns' no
+    stand_in 'echo "pid1=$(cat /proc/1/comm)"'
+    PATH="$E2E_TMP/site/nopid:$PATH" run "$LAUNCH"
+    assert_status 1
+    refute_output_contains 'pid1='
+    assert_output_contains "does not give a container a namespace of its own (pid):"
+    nothing_left
+    PATH="$E2E_TMP/site/nopid:$PATH" run "$LAUNCH" --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  processes           SHARED WITH THIS MACHINE (pid)'
+    # As it is on this machine: its own, and said.
+    run "$LAUNCH"
+    assert_success
+    assert_output_contains 'pid1=appinit'
+    run "$LAUNCH" --sandbox-doctor
+    assert_output_contains '  processes           its own'
+    nothing_left
+}
+
+@test "confined: a site that mounts the host's filesystems into every container does not get them into a session" {
+    # `mount hostfs = yes`: every filesystem of the host at its own path,
+    # with the user's rights, --containall or not.
+    stand_in 'echo "mounts=$(wc -l < /proc/self/mountinfo)"'
+    run "$LAUNCH"
+    assert_success
+    local plain; plain=$(printf '%s\n' "$output" | sed -n 's/^mounts=//p')
+    [ -n "$plain" ] || fail_with "the stand-in did not say how many mounts it has"
+    site_apptainer hostfs 'mount hostfs' yes
+    # The check on the check: with that configuration and no option against
+    # it, a container does get more.
+    local with; with=$("$E2E_TMP/site/hostfs/apptainer" exec --containall "$STATE/claude.sif" sh -c 'wc -l < /proc/self/mountinfo' 2>/dev/null)
+    local without; without=$(apptainer exec --containall "$STATE/claude.sif" sh -c 'wc -l < /proc/self/mountinfo' 2>/dev/null)
+    [ "$with" -gt "$without" ] || skip "this machine has no filesystem that the setting would add ($with against $without)"
+    PATH="$E2E_TMP/site/hostfs:$PATH" run "$LAUNCH"
+    assert_success
+    [ "$(printf '%s\n' "$output" | sed -n 's/^mounts=//p')" = "$plain" ] \
+        || fail_with "a session has $(printf '%s\n' "$output" | sed -n 's/^mounts=//p') mounts under that configuration, and $plain without it"
+    nothing_left
 }
 
 @test "confined: a file the caller redirected cannot be opened again from inside, whichever way it was opened" {
@@ -507,6 +569,9 @@ EOF
         echo "interfaces=$(awk -F: "NR > 2 { gsub(/ /, \"\", \$1); printf \"%s \", \$1 }" /proc/net/dev)"
         echo "abstract=$(grep -c "@" /proc/net/unix)"
         getent hosts github.com >/dev/null 2>&1 && echo dns-works || echo no-dns
+        echo "localhost=$(getent hosts localhost | tr -s " \t" " " | head -1)"
+        node -e "require(\"dns\").lookup(\"localhost\", (e, a) => console.log(\"node-localhost=\" + (e ? e.code : a)))"
+        node -e "const h = require(\"http\"); const s = h.createServer((q, r) => r.end(\"own-server\")).listen(8765, \"127.0.0.1\", () => fetch(\"http://localhost:8765/\").then(r => r.text()).then(t => { console.log(\"by-name=\" + t); s.close(); }, e => { console.log(\"by-name=FAILED \" + ((e.cause && e.cause.code) || e.message)); s.close(); }))"
         node -e "const s = require(\"net\").connect({host: \"1.1.1.1\", port: 443, timeout: 4000}); const say = r => { console.log(\"direct=\" + r); process.exit(); }; s.on(\"connect\", () => say(\"open\")); s.on(\"error\", () => say(\"none\")); s.on(\"timeout\", () => say(\"none\"))"
         echo "curl=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 30 https://github.com/ 2>&1)"
         node -e "fetch(\"https://api.anthropic.com/\", {signal: AbortSignal.timeout(30000)}).then(r => console.log(\"fetch=answered\"), e => console.log(\"fetch=FAILED \" + ((e.cause && (e.cause.code || e.cause.message)) || e.message)))"
@@ -518,6 +583,13 @@ EOF
     assert_output_contains 'interfaces=lo '
     assert_output_contains 'abstract=0'
     assert_output_contains 'no-dns'
+    # Its own loopback has a name all the same: a project's server on
+    # 127.0.0.1 is reached as localhost, as in a Docker container.
+    # (By either of its two addresses: which comes first is the resolver's
+    # choice, as in a Docker container, whose hosts file this is.)
+    printf '%s\n' "$output" | grep -E -q '^localhost=(127\.0\.0\.1|::1) localhost' || fail_with "localhost does not resolve in a session"
+    printf '%s\n' "$output" | grep -E -q '^node-localhost=(127\.0\.0\.1|::1)$' || fail_with "node cannot look localhost up in a session"
+    assert_output_contains 'by-name=own-server'
     assert_output_contains 'direct=none'
     assert_output_contains 'curl=200'
     assert_output_contains 'fetch=answered'

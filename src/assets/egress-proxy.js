@@ -248,6 +248,11 @@ function ownAddresses(interfaces) {
 // says nothing, which is found by trying it with an address that is nobody's,
 // and the first answer stands.
 //
+// And an answer of "from loopback" is the machine's own whatever the
+// destination: nothing sent from ::1 or 127.0.0.1 leaves the machine. That
+// is what the kernel says of a whole IPv6 range routed to the machine
+// (`ip -6 route add local ...`), which it will not let a socket be bound in.
+//
 // cb gets 'own', 'other', or 'unknown' when the kernel's answer could not
 // be had, which callers treat as a refusal: the agent in the session can
 // make this process run out of descriptors, and must gain nothing by it.
@@ -312,10 +317,16 @@ function routeAnswer(address, cb) {
         sock.on('error', failed);
         // The discard port. No datagram is sent: connect() on a datagram
         // socket only has the kernel choose a route.
-        sock.connect(9, want, () => {
+        // An error comes to this callback and not to the 'error' event. Left
+        // unread, every failure looked like "from elsewhere".
+        sock.connect(9, want, (err) => {
+            if (err) return failed(err);
             let from = null;
             try { from = parseAddress(String(sock.address().address).split('%')[0]); } catch (e) { return failed(e); }
-            finish(from && formatAddress(from) === want ? 'own' : 'other');
+            if (!from) return finish('unknown');
+            const loop = from.family === 4 ? from.bytes[0] === 127
+                : from.bytes.slice(0, 15).every((x) => x === 0) && from.bytes[15] === 1;
+            finish(loop || formatAddress(from) === want ? 'own' : 'other');
         });
     } catch (e) {
         failed(e);

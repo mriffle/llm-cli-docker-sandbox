@@ -42,11 +42,11 @@ cluster_check_profile() {
     done
 }
 
-@test "seccomp: 85 rules for amd64 and 84 for arm64" {
-    # Docker's own, resolved, are 41 and 40; ptrace's nine and clone3's one
-    # made 50 and 49; ioctl's 35 make these.
-    [ "$(rules "$ASSETS/seccomp-apptainer-amd64.json")" -eq 85 ]
-    [ "$(rules "$ASSETS/seccomp-apptainer-arm64.json")" -eq 84 ]
+@test "seccomp: 98 rules for amd64 and 97 for arm64" {
+    # Docker's own, resolved, are 41 and 40; ptrace's 22 and clone3's one
+    # make 63 and 62; ioctl's 35 make these.
+    [ "$(rules "$ASSETS/seccomp-apptainer-amd64.json")" -eq 98 ]
+    [ "$(rules "$ASSETS/seccomp-apptainer-arm64.json")" -eq 97 ]
 }
 
 # A session under Apptainer is on the user's own terminal, and input it put
@@ -115,24 +115,31 @@ cluster_check_profile() {
     done
 }
 
-@test "seccomp: ptrace has its nine rules, and none lets a tracer ask for seccomp events" {
+@test "seccomp: ptrace has its 22 rules, and none lets a tracer ask for seccomp events" {
     local f
     for f in "$ASSETS/seccomp-apptainer-amd64.json" "$ASSETS/seccomp-apptainer-arm64.json"; do
-        [ "$(rules_for "$f" ptrace)" -eq 9 ] || fail_with "$f does not have nine ptrace rules"
+        [ "$(rules_for "$f" ptrace)" -eq 22 ] || fail_with "$f does not have 22 ptrace rules"
         # Every one of them is conditional: the name is alone in its rule, and
         # the rule has arguments.
-        [ "$(grep -A3 '^    "ptrace"$' "$f" | grep -c '"args": ')" -eq 9 ] \
+        [ "$(grep -A3 '^    "ptrace"$' "$f" | grep -c '"args": ')" -eq 22 ] \
             || fail_with "$f allows ptrace without a condition"
-        # PTRACE_SETOPTIONS (16896) and PTRACE_SEIZE (16902) only with bit
-        # 0x80 of the fourth argument clear.
+        # PTRACE_SETOPTIONS (16896), PTRACE_SEIZE (16902) and x86's
+        # PTRACE_OLDSETOPTIONS (21), which the kernel takes for the first,
+        # only with bit 0x80 of the fourth argument clear.
         local req
-        for req in 16896 16902; do
+        for req in 21 16896 16902; do
             grep -qF "\"args\": [{\"index\": 0, \"value\": $req, \"op\": \"SCMP_CMP_EQ\"}, {\"index\": 3, \"value\": 128, \"valueTwo\": 0, \"op\": \"SCMP_CMP_MASKED_EQ\"}]" "$f" \
                 || fail_with "$f: request $req is not held to the seccomp-event bit"
-            [ "$(grep -c "\"value\": $req, \"op\": \"SCMP_CMP_EQ\"" "$f")" -eq 1 ] \
+            [ "$(grep -A3 '^    "ptrace"$' "$f" | grep -c "\"value\": $req, \"op\": \"SCMP_CMP_EQ\"")" -eq 1 ] \
                 || fail_with "$f: request $req is allowed by a second rule"
         done
-        grep -qF '"args": [{"index": 0, "value": 16896, "op": "SCMP_CMP_LT"}]' "$f"
+        # Below 21 outright; 22 to 0x41ff in twelve blocks, of which the
+        # first is 22 and 23; and nothing allows "below 0x4200" any more, which
+        # let 21 through with the bit set.
+        grep -qF '"args": [{"index": 0, "value": 21, "op": "SCMP_CMP_LT"}]' "$f"
+        grep -qF '"args": [{"index": 0, "value": 18446744073709551614, "valueTwo": 22, "op": "SCMP_CMP_MASKED_EQ"}]' "$f"
+        [ "$(grep -A3 '^    "ptrace"$' "$f" | grep -c '"index": 0, "value": [0-9]*, "valueTwo": [0-9]*, "op": "SCMP_CMP_MASKED_EQ"')" -eq 12 ]
+        ! grep -qF '"value": 16896, "op": "SCMP_CMP_LT"' "$f" || fail_with "$f still allows every request below PTRACE_SETOPTIONS"
         grep -qF '"args": [{"index": 0, "value": 16902, "op": "SCMP_CMP_GT"}]' "$f"
     done
 }

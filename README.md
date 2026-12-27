@@ -458,7 +458,7 @@ The dropped capabilities and `no-new-privileges` stay. See
 
 ## Running under Apptainer instead of Docker
 
-Many clusters and shared servers do not let users run Docker, because access to the Docker daemon is as good as root. They often do offer [Apptainer](https://apptainer.org/), which needs no daemon and no root. The sandbox can run under it: the same agents, the same toolchains, the same flags, and a host locked away as tightly as under Docker. It needs Linux (or WSL2) and Apptainer 1.2 or later, and nothing else but the `script` command that nearly every Linux system has (it is part of util-linux; on Fedora 42 and later it is a package of its own, `util-linux-script`).
+Many clusters and shared servers do not let users run Docker, because access to the Docker daemon is as good as root. They often do offer [Apptainer](https://apptainer.org/), which needs no daemon and no root. The sandbox can run under it: the same agents, the same toolchains, the same flags, and a host locked away as tightly as under Docker. It needs Linux (or WSL2) and Apptainer 1.2 or later, and nothing else but the `script` and `setsid` commands that nearly every Linux system has (both are part of util-linux; on Fedora 42 and later `script` is a package of its own, `util-linux-script`). A site whose Apptainer is configured not to give a container a process namespace of its own (`allow pid ns = no` in its `apptainer.conf`, which some clusters set) cannot be used: the installer, every launch and `--sandbox-doctor` check for it and say so, because a session there would see your other processes on the machine and could signal them.
 
 Two things with similar names, so that they are not confused:
 
@@ -497,9 +497,10 @@ Without root, Apptainer can give a container the host's whole network or none at
 
 - **https works** for everything that honours those variables, which is nearly everything: both agents, git over https, npm, pip, cargo, curl, Python, Node.
 - **Plain `http://` URLs are refused**, with a message saying so. A package index or an internal mirror served only over http cannot be used.
+- **`localhost` is the session's own.** A server your project starts inside the session is reached at `localhost` or `127.0.0.1`, as in a Docker container; nothing outside the session is there.
 - **There is no DNS, UDP or ping in the session**, and a program that ignores the proxy variables and opens its own connection gets nowhere. Names are resolved by the proxy.
 - **Cloud metadata services are refused**, always, wherever the provider puts them: they hand out the machine's own credentials.
-- **This machine itself is out of reach**: its loopback, always, and by default every other address the machine has. A database, a model server or a mirror you run on the same machine is one of those. `--sandbox-host-services` (or `SANDBOX_HOST_SERVICES=1`) allows the machine's own addresses for that session; loopback stays closed either way, as it is under Docker. Under Docker the flag is an error, because a Docker session is not restricted this way.
+- **This machine itself is out of reach**: its loopback, always, and by default every other address the machine has. A database, a model server or a mirror you run on the same machine is one of those. `--sandbox-host-services` (or `SANDBOX_HOST_SERVICES=1`) allows the machine's own addresses for that session; loopback stays closed either way, as it is under Docker. Under Docker the flag is an error, because a Docker session is not restricted this way. Which addresses are the machine's own is asked of the kernel at each connection. One arrangement gets past that question: on a machine set to let programs bind addresses that are not its own (`net.ipv4.ip_nonlocal_bind=1`, used for failover pairs), a second address in one subnet on an interface that is down is not recognised.
 - Other machines on your network, private addresses included, are reachable, as they are from a Docker container.
 
 It is not a filter on what the agent may talk to: like Docker's network, it is open to the internet. It exists to keep the host's own services out of the session.

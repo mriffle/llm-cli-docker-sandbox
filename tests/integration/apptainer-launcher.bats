@@ -150,10 +150,11 @@ mount_arg() {
     else printf 'type=bind,"source=%s","destination=%s"' "$1" "$2"; fi
 }
 # The destinations of the session's binds, in the order given. Not those
-# under /sys: every container gets those, and they are looked at by themselves.
+# under /sys, nor /etc/hosts: every container gets those, and they are looked
+# at by themselves.
 session_destinations() {
     sed -n 's/^type=bind,"source=.*","destination=\(.*\)"\(,ro\)\{0,1\}$/\1/p' "$TESTDIR/argv.$(session_n)" \
-        | grep -v -e '^/sys$' -e '^/sys/'
+        | grep -v -e '^/sys$' -e '^/sys/' -e '^/etc/hosts$'
 }
 # wait_for FILE — until something is in it, for ten seconds at most.
 wait_for() {
@@ -470,7 +471,7 @@ proxy_is_gone() {
     launch --sandbox-runtime=apptainer
     assert_success
     local n; n=$(session_n)
-    [ "$(sed -n '1,8p' "$TESTDIR/argv.$n" | tr '\n' ' ')" = 'run --containall --no-eval --no-privs --no-mount bind-paths --net --network=none ' ] \
+    [ "$(sed -n '1,8p' "$TESTDIR/argv.$n" | tr '\n' ' ')" = 'run --containall --no-eval --no-privs --no-mount bind-paths,hostfs --net --network=none ' ] \
         || fail_with "the session does not start with the options every session has: $(sed -n '1,8p' "$TESTDIR/argv.$n" | tr '\n' ' ')"
     session_has --security
     # The filter is a file on this machine: Apptainer reads it before there
@@ -545,6 +546,32 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
     at_parent=$(session_destinations | grep -nxF -- "$parent" | cut -d: -f1)
     at_project=$(session_destinations | grep -nxF -- "$PROJECT_P" | cut -d: -f1)
     [ "$at_parent" -lt "$at_project" ] || fail_with "the read-only parent is applied after the project inside it"
+}
+
+@test "session: every container with a session's options has a hosts file that names its own loopback" {
+    # The image's /etc/hosts is empty, the site's bind of the host's is
+    # switched off, and there is no DNS: `localhost` did not resolve.
+    export FAKE_APPTAINER_SESSION_SLEEP=5 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
+    bash "$LAUNCH" --sandbox-runtime=apptainer > "$TESTDIR/out" 2>&1 3>&- &
+    local launcher=$! hosts
+    wait_for "$TESTDIR/session.pid"
+    split_invocations
+    hosts=$(sed -n 's/^type=bind,"source=\(.*\)","destination=\/etc\/hosts",ro$/\1/p' "$TESTDIR/argv.$(session_n)")
+    [ -n "$hosts" ] || { kill "$launcher"; fail_with "the session was not given a hosts file: $(grep '^type=bind' "$TESTDIR/argv.$(session_n)")"; }
+    # Among the session's own files, which no session is given whole.
+    case "$hosts" in "$BASE"/s.*.d/hosts) ;; *) kill "$launcher"; fail_with "it is at $hosts" ;; esac
+    grep -qx '127.0.0.1 localhost' "$hosts" || { kill "$launcher"; fail_with "it says: $(cat "$hosts")"; }
+    grep -q '^::1 localhost' "$hosts" || { kill "$launcher"; fail_with "it says: $(cat "$hosts")"; }
+    kill -TERM "$launcher"
+    gone "$launcher"
+    unset FAKE_APPTAINER_SESSION_SLEEP FAKE_APPTAINER_SESSION_PIDFILE
+    # Codex's install, which is a container of its own.
+    stage codex
+    launch_codex --sandbox-runtime=apptainer
+    assert_success
+    grep -q '^type=bind,"source=.*/hosts","destination=/etc/hosts",ro$' "$(grep -l 'npm install' "$TESTDIR"/argv.*)" \
+        || fail_with "Codex was installed in a container with no hosts file"
+    no_session_left
 }
 
 @test "session: a filesystem mounted below a --sandbox-ro path is read-only too, and one below a path given read-write is left alone" {
@@ -678,6 +705,62 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
     ! grep -E '^(run|exec) .*(ODD|a-b)' "$TESTDIR/raw" || fail_with "it was passed on: $(cat "$TESTDIR/raw")"
 }
 
+# The stand-in answers for a container's namespaces with anything but the
+# caller's own, which only Linux can name.
+has_ns() { [ -r /proc/self/ns/pid ] || skip "no /proc/self/ns here to compare a container's namespaces with"; }
+
+@test "session: a site that gives a container the host's processes, or its IPC, is refused at every launch" {
+    # `allow pid ns = no` in a site's apptainer.conf: Apptainer warns, and
+    # starts the container among the user's own processes all the same.
+    has_ns
+    FAKE_APPTAINER_HOST_PIDNS=1 launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains "this machine's Apptainer does not give a container a namespace of its own (pid):"
+    assert_output_contains 'A session is not started without it.'
+    refute_session
+    [ -z "$(proxy_n)" ] || fail_with "the proxy was started for a session that was refused"
+    no_session_left
+    FAKE_APPTAINER_HOST_IPCNS=1 launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains "namespace of its own (ipc):"
+    refute_session
+    FAKE_APPTAINER_HOST_PIDNS=1 FAKE_APPTAINER_HOST_IPCNS=1 launch --sandbox-runtime=apptainer
+    assert_output_contains "namespace of its own (pid and ipc):"
+    # The listing of logins runs each login's own copy of the agent.
+    FAKE_APPTAINER_HOST_PIDNS=1 launch --sandbox-runtime=apptainer --sandbox-list-profiles
+    assert_status 1
+    assert_output_contains "namespace of its own (pid):"
+    refute_apptainer_ran 'claude auth status'
+    # No answer is not a pass.
+    FAKE_APPTAINER_NS_ERR='could not start, for a reason of its own' launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'a container could not be asked which processes it sees'
+    assert_output_contains 'could not start, for a reason of its own'
+    refute_session
+    no_session_left
+    # And with its own, as everywhere so far, nothing is said.
+    launch --sandbox-runtime=apptainer
+    assert_success
+    assert_session
+    refute_output_contains 'namespace'
+}
+
+@test "session: every container is started with the host's filesystems kept out, whatever the site mounts" {
+    # `mount hostfs = yes` puts every filesystem of the host into a container
+    # at its own path, --containall or not.
+    stage codex
+    launch_codex --sandbox-runtime=apptainer
+    assert_success
+    local f n=0
+    for f in "$TESTDIR"/argv.*; do
+        case "$(head -1 "$f")" in run|exec) ;; *) continue ;; esac
+        n=$((n + 1))
+        grep -A1 -x -- '--no-mount' "$f" | grep -qx 'bind-paths,hostfs' \
+            || fail_with "started without it: $(tr '\n' ' ' < "$f" | cut -c1-200)"
+    done
+    [ "$n" -ge 4 ] || fail_with "only $n containers were looked at"
+}
+
 @test "session: no descriptor of the launcher's is open in the proxy or in the session" {
     # bats holds 3; the launcher itself holds 8 (its lock) and 9 (the lifeline).
     forget
@@ -687,7 +770,9 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
     grep -q '^--version open: .*5 7' "$FAKE_APPTAINER_FDS" || fail_with "the stand-in did not see the descriptors this test opened: $(cat "$FAKE_APPTAINER_FDS")"
     ! grep -E -q '^(run|exec) open: ' "$FAKE_APPTAINER_FDS" \
         || fail_with "a container was started with descriptors open: $(sort -u "$FAKE_APPTAINER_FDS" | tr '\n' ';')"
-    [ "$(grep -E -c '^(run|exec) open:$' "$FAKE_APPTAINER_FDS")" -eq 2 ]
+    # Three of them: the one that is asked about its namespaces, the proxy,
+    # and the session.
+    [ "$(grep -E -c '^(run|exec) open:$' "$FAKE_APPTAINER_FDS")" -eq 3 ]
 }
 
 @test "session: what is asked of git and gh on the host is started without the lifeline and the locks" {
@@ -746,6 +831,19 @@ EOF
     ! grep -qxF "in=$(tr -d '\r' < "$TESTDIR/users")" "$TESTDIR/tty" || fail_with "the session is on the user's terminal, $(cat "$TESTDIR/users")"
     [ "$(tail -n 2 "$TESTDIR/argv.$(session_n)" | tr '\n' '|')" = "--resume|it's \$x \"b\"|" ] || fail_with "got: $(tail -n 2 "$TESTDIR/argv.$(session_n)")"
     no_session_left
+}
+
+@test "terminal: at a terminal no descriptor of the launcher's is open in the session either" {
+    # The lifeline in a session's hands would keep the proxy and the watcher
+    # from ever hearing that a killed launcher had gone. The check without a
+    # terminal does not go this way: script(1) is in between here.
+    : > "$FAKE_APPTAINER_FDS"
+    at_terminal "bash '$LAUNCH' --sandbox-runtime=apptainer 7</dev/null"
+    assert_success
+    grep -q '^--version open: .*7' "$FAKE_APPTAINER_FDS" || fail_with "the stand-in did not see the descriptor this test opened: $(cat "$FAKE_APPTAINER_FDS")"
+    grep -q '^run open:$' "$FAKE_APPTAINER_FDS" || fail_with "the session was started with descriptors open: $(grep '^run' "$FAKE_APPTAINER_FDS")"
+    ! grep -E -q '^(run|exec) open: ' "$FAKE_APPTAINER_FDS" \
+        || fail_with "a container was started with descriptors open: $(sort -u "$FAKE_APPTAINER_FDS" | tr '\n' ';')"
 }
 
 @test "terminal: with input or output redirected the session has no terminal at all, by any name" {
@@ -1101,7 +1199,7 @@ $TESTDIR/elsewhere" launch --sandbox-runtime=apptainer --sandbox-ro "$TESTDIR/to
     launch --sandbox-runtime=apptainer
     assert_success
     local n; n=$(proxy_n)
-    [ "$(sed -n '1,6p' "$TESTDIR/argv.$n" | tr '\n' ' ')" = 'exec --containall --no-eval --no-privs --no-mount bind-paths ' ] \
+    [ "$(sed -n '1,6p' "$TESTDIR/argv.$n" | tr '\n' ' ')" = 'exec --containall --no-eval --no-privs --no-mount bind-paths,hostfs ' ] \
         || fail_with "the proxy does not start with the options every container has"
     proxy_has "$(mount_arg /etc/resolv.conf /etc/resolv.conf ro)"
     proxy_has "$(mount_arg /etc/hosts /etc/hosts ro)"
@@ -1198,6 +1296,47 @@ $TESTDIR/elsewhere" launch --sandbox-runtime=apptainer --sandbox-ro "$TESTDIR/to
     proxy_is_gone
     while [ -n "$(ls -A "$BASE")" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     no_session_left
+}
+
+@test "proxy: a launcher killed while a login is asked who it is, or while doctor tries the proxy, takes that with it" {
+    linux_only
+    # Each is asked inside a command substitution, which is a shell of its
+    # own with the lifeline open: unless it lets go, nobody hears that the
+    # launcher has gone until the answer comes.
+    export FAKE_APPTAINER_ASK_SLEEP=30 FAKE_APPTAINER_ASK_PIDFILE="$TESTDIR/ask.pid"
+    local how launcher i
+    for how in --sandbox-list-profiles --sandbox-doctor; do
+        rm -f "$TESTDIR/ask.pid"
+        bash "$LAUNCH" --sandbox-runtime=apptainer "$how" > "$TESTDIR/out" 2>&1 3>&- &
+        launcher=$!
+        wait_for "$TESTDIR/ask.pid"
+        kill -KILL "$launcher"
+        gone "$(cat "$TESTDIR/ask.pid")" || fail_with "with $how what was being asked outlived its launcher"
+        proxy_is_gone
+        i=0
+        while [ -n "$(ls -A "$BASE")" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+        no_session_left
+    done
+}
+
+@test "codex: the registry is asked for the newest Codex without the lifeline and the locks" {
+    stage codex
+    mkdir -p "$TESTDIR/bin"
+    cat > "$TESTDIR/bin/curl" <<EOF
+#!/usr/bin/env bash
+open=''
+for n in 3 4 5 6 7 8 9; do if ( : >&"\$n" ) 2>/dev/null; then open="\$open \$n"; fi; done
+printf 'curl open:%s\n' "\$open" >> "$TESTDIR/host.fds"
+exec "$REPO_ROOT/tests/fixtures/fakebin/curl" "\$@"
+EOF
+    chmod 755 "$TESTDIR/bin/curl"
+    forget
+    PATH="$TESTDIR/bin:$PATH" run bash "$CODEX" --sandbox-runtime=apptainer
+    assert_success
+    [ -s "$TESTDIR/host.fds" ] || fail_with "curl was never asked; the test proves nothing"
+    # 6 is the login's lock, 8 the session's, 9 the lifeline.
+    ! grep -E -q ' (6|8|9)( |$)' "$TESTDIR/host.fds" \
+        || fail_with "open in curl: $(sort -u "$TESTDIR/host.fds" | tr '\n' ';')"
 }
 
 @test "proxy: a launcher that is killed takes its session with it wherever its input and output go" {
@@ -1712,6 +1851,25 @@ EOF
     grep -q "SANDBOX_RUNTIME=apptainer SANDBOX_HOST_SERVICES=1 SANDBOX_SESSION_DIR=" "$FAKE_TMUX_LOG"
 }
 
+@test "tmux: the pane finds apptainer where the launch found it, whatever PATH the tmux server was started with" {
+    # `module load apptainer` after the server was started: the launch found
+    # it, said "started", and the pane's own launch failed for want of it.
+    local bare; bare=$(path_without apptainer singularity)
+    case "$bare" in *' '*) skip "a directory with a space in its name cannot be given to the stand-in server" ;; esac
+    export FAKE_TMUX_SERVER_ENV="PATH=$bare"
+    launch --sandbox-runtime=apptainer --sandbox-tmux-detached
+    assert_success
+    assert_output_contains 'in the background'
+    [ -n "$(session_n)" ] || fail_with "no session was started in the pane: $(cat "$FAKE_TMUX_STATE/pane.out" 2>/dev/null)"
+    ! grep -q 'not installed' "$FAKE_TMUX_STATE/pane.out" || fail_with "the pane said: $(cat "$FAKE_TMUX_STATE/pane.out")"
+    # A Docker pane's command line is as it was: no PATH in it.
+    stage_docker
+    : > "$FAKE_TMUX_LOG"
+    launch --sandbox-tmux-detached
+    assert_success
+    ! grep -q ' PATH=' "$FAKE_TMUX_LOG" || fail_with "a Docker pane was given a PATH: $(cat "$FAKE_TMUX_LOG")"
+}
+
 @test "tmux: a server started under Docker settings does not undo an Apptainer launch" {
     export FAKE_TMUX_SERVER_ENV='SANDBOX_RUNTIME=docker SANDBOX_DOCKER=1'
     SANDBOX_RUNTIME=apptainer launch --sandbox-tmux-detached
@@ -1864,7 +2022,7 @@ EOF
     local npm; npm=$(grep -l 'npm install' "$TESTDIR"/argv.*)
     grep -qx -- '--network=none' "$npm" && grep -qx -- '--security' "$npm" || fail_with "Codex was installed outside a session's confinement"
     grep -q 'destination=/egress",ro' "$npm"
-    [ "$(grep '^type=bind' "$npm" | grep -c -v 'destination=/sys["/]')" -eq 2 ] || fail_with "the install was given more than the proxy and its own directory"
+    [ "$(grep '^type=bind' "$npm" | grep -c -v -e 'destination=/sys["/]' -e 'destination=/etc/hosts"')" -eq 2 ] || fail_with "the install was given more than the proxy and its own directory"
     [ "${npm##*.}" -gt "$(proxy_n)" ]
     # Not Docker's way of doing it.
     [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run: $(docker_log)"
@@ -2074,6 +2232,48 @@ EOF
     proxy_is_gone
 }
 
+@test "doctor: a mount that every launch from here would be refused for is said to be refused, not to go ahead" {
+    # Doctor showed `project mount X -> X` and ended 0 where the launch said
+    # "the project directory cannot be mounted".
+    cd "$HOME"
+    launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'the project directory cannot be mounted:'
+    launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  project mount       REFUSED — '
+    assert_output_contains 'where the sandbox keeps its image and every login'
+    refute_output_contains "  project mount       $(pwd -P) -> "
+    cd "$PROJECT"
+    launch --sandbox-runtime=apptainer --sandbox-ro "$HOME/.local/share" --sandbox-doctor
+    assert_status 1
+    assert_output_contains "  read-only mount     $HOME/.local/share REFUSED — "
+    # Under Docker the same path is shown as it is mounted, as in v1.8.1.
+    stage_docker
+    launch --sandbox-ro "$HOME/.local/share" --sandbox-doctor
+    refute_output_contains 'REFUSED'
+}
+
+@test "doctor and a launch call a login's directory private when only its set-group-ID bit is set" {
+    launch --sandbox-runtime=apptainer
+    assert_success
+    chmod g+s "$STATE/claude-config" 2>/dev/null || skip "this filesystem will not set the bit"
+    case "$(stat -c '%a' "$STATE/claude-config" 2>/dev/null || stat -f '%Mp%Lp' "$STATE/claude-config")" in
+        2700|02700) ;; *) skip "the bit did not stay" ;;
+    esac
+    launch --sandbox-runtime=apptainer
+    assert_success
+    refute_output_contains 'was open to other users'
+    launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_success
+    assert_output_contains "  login directory     $STATE/claude-config (private)"
+    refute_output_contains 'OPEN TO OTHER USERS'
+    # One that is open is still closed.
+    chmod 2750 "$STATE/claude-config"
+    launch --sandbox-runtime=apptainer
+    assert_output_contains 'was open to other users (mode 2750); it is private again'
+}
+
 @test "doctor: each missing protection is named, and the report fails" {
     PATH="$(path_without script)" launch --sandbox-runtime=apptainer --sandbox-doctor
     assert_status 1
@@ -2087,6 +2287,21 @@ EOF
     FAKE_APPTAINER_PROBE_PRIVS=1 launch --sandbox-runtime=apptainer --sandbox-doctor
     assert_status 1
     assert_output_contains '  privileges          NOT DROPPED (NoNewPrivs: 0'
+    if [ -r /proc/self/ns/pid ]; then
+        FAKE_APPTAINER_HOST_PIDNS=1 launch --sandbox-runtime=apptainer --sandbox-doctor
+        assert_status 1
+        assert_output_contains '  processes           SHARED WITH THIS MACHINE (pid) — a session here would see your other processes, and could signal them'
+        FAKE_APPTAINER_HOST_IPCNS=1 launch --sandbox-runtime=apptainer --sandbox-doctor
+        assert_status 1
+        assert_output_contains '  processes           SHARED WITH THIS MACHINE (ipc)'
+    fi
+    # Either half of "no network" by itself.
+    FAKE_APPTAINER_PROBE_NET=interfaces launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  network of its own  PRESENT (interfaces: lo eth0 )'
+    FAKE_APPTAINER_PROBE_NET=route launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  network of its own  PRESENT (interfaces: lo )'
     FAKE_APPTAINER_PROBE_NET=1 launch --sandbox-runtime=apptainer --sandbox-doctor
     assert_status 1
     assert_output_contains '  network of its own  PRESENT (interfaces: lo eth0 )'
@@ -2122,7 +2337,7 @@ EOF
 
 @test "doctor: what is exported for Apptainer, the site's configuration, a setuid install and a Docker beside it are all said" {
     stage_docker
-    printf '# comment\nalways use nv = yes\nbind path = /etc/localtime\n' > "$TESTDIR/apptainer.conf"
+    printf '# comment\nalways use nv = yes\nbind path = /etc/localtime\nallow pid ns = no\nallow ipc ns = yes\nmount hostfs = yes\nmount home = yes\n' > "$TESTDIR/apptainer.conf"
     mkdir -p "$TESTDIR/libexec/apptainer/bin"
     : > "$TESTDIR/libexec/apptainer/bin/starter-suid"
     export FAKE_APPTAINER_CONF="$TESTDIR/apptainer.conf" FAKE_APPTAINER_LIBEXEC="$TESTDIR/libexec"
@@ -2132,6 +2347,12 @@ EOF
     assert_output_contains '  environment         set here and kept out of a session: APPTAINERENV_FOO APPTAINER_BIND SINGULARITY_CACHEDIR'
     assert_output_contains '  site configuration  always use nv = yes'
     assert_output_contains '  site configuration  bind path = /etc/localtime'
+    # The settings that take a protection away, when they are set that way,
+    # and not the ones that are as they should be.
+    assert_output_contains '  site configuration  allow pid ns = no'
+    assert_output_contains '  site configuration  mount hostfs = yes'
+    refute_output_contains 'allow ipc ns'
+    refute_output_contains 'mount home'
     assert_output_contains '  docker runtime      also set up — a launch that names no runtime uses it'
     assert_output_contains "  host services       allowed for this launch"
 }

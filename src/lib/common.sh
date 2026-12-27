@@ -685,6 +685,7 @@ MODE=install
 RUNTIME=''
 SANDBOX_BUILD_DIR=''
 SIF_NEW=''
+BUILD_BINDS=()
 APPTAINER_FOUND=''
 parse_args() {
     while [ $# -gt 0 ]; do
@@ -1157,7 +1158,10 @@ apptainer_clean() {
 # The options every container gets, a session's and the installer's own.
 # Apptainer's defaults are the opposite of a sandbox: without these the
 # host's home directory, environment and site binds all come in.
-APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount bind-paths)
+# hostfs with it: a site whose configuration says `mount hostfs = yes` has
+# every filesystem of the host mounted into a container at its own path,
+# --containall or not.
+APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount bind-paths,hostfs)
 
 # ---- apptainer: where things are kept -------------------------------------
 
@@ -1218,7 +1222,16 @@ def_content() {
 # that makes is then one the real build needs anyway.
 def_base_image() { printf '%s\n' "$ASSET_DEF" | sed -n 's/^From: //p' | head -1; }
 
-file_mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null; }
+file_mode() { stat -L -c '%a' "$1" 2>/dev/null || stat -L -f '%Lp' "$1" 2>/dev/null; }
+
+# Whether a mode is a private directory's: everything for its owner, nothing
+# for anybody else. The bits in front of those three say nothing about who can
+# get in: a directory made under a project space is given the set-group-ID
+# bit (2700), chmod leaves that bit where it is, and compared with "700" such
+# a directory was "open to other users" at every run and never closed. The
+# mode is the directory's own, through a link to it: a state directory that
+# is a link to scratch space was "mode 777" the same way.
+mode_private() { case "$1" in 700|[0-7]700) return 0 ;; *) return 1 ;; esac; }
 
 # A directory nobody else can read. A login is a file in one of these, and
 # unlike a Docker volume, which is root's, this is in the user's own home.
@@ -1231,7 +1244,7 @@ private_dir() {
         return 0
     fi
     mode=$(file_mode "$dir")
-    if [ "$mode" != 700 ]; then
+    if ! mode_private "$mode"; then
         chmod 700 "$dir" || die "cannot make $dir private"
         warn "$dir was open to other users (mode $mode); it is private again"
     fi
@@ -1346,6 +1359,20 @@ build_begin() {
     fi
     printf '%s\n' "$$" > "$dir/pid"
     mkdir "$dir/tmp" || die "cannot create $dir/tmp"
+    # What the build's own steps have as /tmp and /var/tmp. Under Docker a
+    # RUN step's /tmp is the build container's. `apptainer build` gives %post
+    # the host's, and the steps download to fixed names there and run them
+    # (/tmp/rustup-init.sh, /tmp/claude-install.sh): on a machine others
+    # share, two builds collided on those names, anybody could stop every
+    # build by making them first, and where the kernel does not protect a
+    # file in a sticky directory, whoever made one could change what was run
+    # as the user who was building.
+    mkdir "$dir/post" "$dir/post/tmp" "$dir/post/var-tmp" || die "cannot create $dir/post"
+    # --bind splits its value at a colon and a comma.
+    case "$dir" in
+        *[,:]*) die "cannot build in $dir: Apptainer cannot be given a path with a comma or a colon in it (SANDBOX_APPTAINER_TMPDIR names another local directory)" ;;
+    esac
+    BUILD_BINDS=(--bind "$dir/post/tmp:/tmp" --bind "$dir/post/var-tmp:/var/tmp")
     SANDBOX_BUILD_DIR=$dir
     trap 'build_end' EXIT
 
@@ -1439,7 +1466,7 @@ trial_build() {
         printf '# sandbox trial build: can this account build an image here?\n'
         printf 'Bootstrap: docker\nFrom: %s\n\n%%post\n    true\n' "$(def_base_image)"
     } > "$def"
-    apptainer_clean build --fakeroot --ignore-fakeroot-command "$out" "$def" > "$SANDBOX_BUILD_DIR/trial.log" 2>&1
+    apptainer_clean build --fakeroot --ignore-fakeroot-command "${BUILD_BINDS[@]}" "$out" "$def" > "$SANDBOX_BUILD_DIR/trial.log" 2>&1
 }
 
 # What a container says about itself, from inside. One answer a line.
@@ -1448,6 +1475,8 @@ cat <<'PROBE'
 echo sandbox-probe
 sed -n -e 's/^Seccomp:[[:space:]]*/seccomp=/p' -e 's/^NoNewPrivs:[[:space:]]*/nonewprivs=/p' -e 's/^CapEff:[[:space:]]*/capeff=/p' /proc/self/status
 printf 'interfaces='; awk -F: 'NR > 2 { gsub(/ /, "", $1); printf "%s ", $1 }' /proc/net/dev; echo
+printf 'pidns=%s\n' "$(readlink /proc/self/ns/pid 2>/dev/null)"
+printf 'ipcns=%s\n' "$(readlink /proc/self/ns/ipc 2>/dev/null)"
 node -e 'const s = require("net").connect({ host: "1.1.1.1", port: 443, timeout: 3000 }); const say = (r) => { console.log("route=" + r); process.exit(0); }; s.on("connect", () => say("open")); s.on("error", () => say("none")); s.on("timeout", () => say("none"));'
 PROBE
 }
@@ -1491,7 +1520,7 @@ explain_no_container() {
 # filter on, is it without privileges, is it off the network? A machine that
 # fails one is refused, by what it does and not by what kind it is.
 protections_check() {
-    local sif=$1 profile=$2 out v
+    local sif=$1 profile=$2 out v own
     if ! out=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" --net --network=none \
                 --security "seccomp:$profile" "$sif" sh -c "$(__probe_script)" 2>&1); then
         explain_no_container "$sif" "$profile" "$out"
@@ -1521,6 +1550,34 @@ protections_check() {
             say "A session is meant to run with no privileges beyond your own user's."
             protections_refuse ;;
     esac
+    # A process namespace and an IPC namespace of its own. --containall asks
+    # for both, and a site's apptainer.conf can say no to either: Apptainer
+    # then warns and starts the container in the host's. One that could not
+    # be read is no answer, and no answer is not a pass.
+    own=$(readlink /proc/self/ns/pid 2>/dev/null) || own=''
+    if [ -n "$own" ]; then
+        v=$(probe_field "$out" pidns)
+        if [ -z "$v" ] || [ "$v" = "$own" ]; then
+            oops "A container on this machine is not given a process namespace of its own."
+            say ''
+            say "A session would see every process you have on this machine and could signal"
+            say "them. Apptainer was asked for one, and this installation does not give it:"
+            say "its configuration decides that (\`allow pid ns = no\` in apptainer.conf, which"
+            say "only an administrator can change), and no option overrides it."
+            protections_refuse
+        fi
+        own=$(readlink /proc/self/ns/ipc 2>/dev/null) || own=''
+        v=$(probe_field "$out" ipcns)
+        if [ -z "$v" ] || [ "$v" = "$own" ]; then
+            oops "A container on this machine is not given an IPC namespace of its own."
+            say ''
+            say "A session would share memory segments and message queues with your other"
+            say "programs on this machine. Apptainer was asked for one, and this installation"
+            say "does not give it: its configuration decides that (\`allow ipc ns = no\` in"
+            say "apptainer.conf, which only an administrator can change)."
+            protections_refuse
+        fi
+    fi
     v=$(probe_field "$out" interfaces)
     if [ "$v" != 'lo ' ] || [ "$(probe_field "$out" route)" != none ]; then
         oops "A container on this machine has a network of its own although it was started without one (interfaces: ${v:-unknown})."
@@ -1543,7 +1600,7 @@ protections_refuse() {
 # current, and otherwise a trial image, which is also the answer to "can this
 # account build one". Everything it makes is in the build directory.
 apptainer_preflight() {
-    local profile sif
+    local profile sif why
     if [ -n "${NO_BUILD:-}" ]; then return 0; fi
     step "Checking what Apptainer ${APPTAINER_FOUND:-} can do on this machine"
     build_begin
@@ -1554,13 +1611,24 @@ apptainer_preflight() {
     if [ -n "${FORCE:-}" ] || ! sif_is_current "$(asset_sha "$DEF_TEXT")"; then
         sif="$SANDBOX_BUILD_DIR/trial.sif"
         if ! trial_build "$sif"; then
-            oops "Apptainer is installed, but this account cannot build an image with it."
-            explain_userns || {
+            # Why, where the machine says why. Where it does not, nothing is
+            # guessed: the trial build is also the first fetch of the base
+            # image, and a registry that cannot be reached fails here just as
+            # an account that cannot build does.
+            # (The x keeps the blank line the explanation ends with.)
+            if why=$(explain_userns 2>&1 && printf x); then
+                oops "Apptainer is installed, but this account cannot build an image with it."
+                printf '%s' "${why%x}" >&2
+            else
+                oops "Apptainer is installed, but a trial build of an image failed here."
                 say ''
                 say "A trial build of a two-line image failed. Images are built on the machine"
                 say "that runs them, so the sandbox cannot be set up here until one builds."
+                say "The build fetches its base image first and unpacks it under"
+                say "${SANDBOX_APPTAINER_TMPDIR:-/tmp} (SANDBOX_APPTAINER_TMPDIR names another local"
+                say "directory): what apptainer said below tells which of those it was."
                 apptainer_said "$(cat "$SANDBOX_BUILD_DIR/trial.log" 2>/dev/null)" 10
-            }
+            fi
             apptainer_refuse
         fi
         ok "this account can build an image"
@@ -1611,9 +1679,9 @@ apptainer_build_image() {
 
     set +e
     if [ -n "${QUIET:-}" ]; then
-        apptainer_clean build --fakeroot --ignore-fakeroot-command "$SIF_NEW" "$def" >"$log" 2>&1; rc=$?
+        apptainer_clean build --fakeroot --ignore-fakeroot-command "${BUILD_BINDS[@]}" "$SIF_NEW" "$def" >"$log" 2>&1; rc=$?
     else
-        apptainer_clean build --fakeroot --ignore-fakeroot-command "$SIF_NEW" "$def" 2>&1 | tee "$log" >&2; rc=${PIPESTATUS[0]}
+        apptainer_clean build --fakeroot --ignore-fakeroot-command "${BUILD_BINDS[@]}" "$SIF_NEW" "$def" 2>&1 | tee "$log" >&2; rc=${PIPESTATUS[0]}
     fi
     set -e
 
@@ -2013,7 +2081,7 @@ apptainer_check_report() {
             continue
         fi
         mode=$(file_mode "$file")
-        if [ "$mode" = 700 ]; then
+        if mode_private "$mode"; then
             printf '  directory           %sprivate%s (%s)\n' "$C_GREEN" "$C_RESET" "$file"
         else
             printf '  directory           %sopen to other users, mode %s%s (%s)\n' "$C_RED" "$mode" "$C_RESET" "$file"; rc=1

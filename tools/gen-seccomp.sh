@@ -226,6 +226,45 @@ def ioctl_rules(res):
             {"index": 1, "value": mask, "valueTwo": value, "op": "SCMP_CMP_MASKED_EQ"}]})
 
 
+def blocks(lo, hi):
+    """[lo, hi) as the fewest runs of numbers that agree in all but their low
+    bits: (first number, how many), each a power of two long and aligned."""
+    out = []
+    while lo < hi:
+        size = lo & -lo if lo else 1 << 62
+        while lo + size > hi:
+            size >>= 1
+        out.append((lo, size))
+        lo += size
+    return out
+
+
+def check_ptrace(rules, guarded):
+    """The rules, read as the kernel's filter reads them, against what they
+    are meant to say: a request is allowed, unless it is one of the guarded
+    ones with the seccomp-event bit set. Run on every request that could be
+    confused with one, upper bits included, because the kernel compares all
+    64 and an earlier set of rules (ioctl's) was wrong in exactly that."""
+    def one(rule, args):
+        for c in rule["args"]:
+            a, v, op = args[c["index"]], c["value"], c["op"]
+            if op == "SCMP_CMP_EQ": ok = a == v
+            elif op == "SCMP_CMP_LT": ok = a < v
+            elif op == "SCMP_CMP_GT": ok = a > v
+            elif op == "SCMP_CMP_MASKED_EQ": ok = (a & v) == c["valueTwo"]
+            else: sys.exit("gen-seccomp: check_ptrace does not know %s" % op)
+            if not ok:
+                return False
+        return True
+    requests = list(range(0, 0x4300)) + [r | hi for r in guarded + (0, 20, 22, 0x41ff, 0x4207) for hi in (1 << 32, 1 << 63)]
+    for req in requests:
+        for opts in (0, 0x80, 0x7f, 0xff, 0x80 | 1 << 32):
+            want = not (req in guarded and opts & 0x80)
+            got = any(one(r, (req, 0, 0, opts)) for r in rules)
+            if want != got:
+                sys.exit("gen-seccomp: the ptrace rules are wrong for request %#x with options %#x" % (req, opts))
+
+
 def resolve(source, arch, session):
     """The profile as Docker would apply it on `arch` to a container with no
     capabilities, with ioctl held to what does not put input into a terminal.
@@ -279,17 +318,29 @@ def resolve(source, arch, session):
     def ptrace(*args):
         res["syscalls"].append({"names": ["ptrace"], "action": "SCMP_ACT_ALLOW", "args": list(args)})
 
-    # Every request but the two that can set PTRACE_O_TRACESECCOMP (0x80 in
-    # the fourth argument): PTRACE_SETOPTIONS, 0x4200, and PTRACE_SEIZE,
-    # 0x4206. libseccomp will not compare one argument twice in a rule, hence
-    # ranges and single values and no "not equal".
-    ptrace({"index": 0, "value": 0x4200, "op": "SCMP_CMP_LT"})
-    ptrace({"index": 0, "value": 0x4206, "op": "SCMP_CMP_GT"})
+    # Every request, but that the three which can set PTRACE_O_TRACESECCOMP
+    # (0x80 in the fourth argument) may not: PTRACE_SETOPTIONS, 0x4200,
+    # PTRACE_SEIZE, 0x4206, and PTRACE_OLDSETOPTIONS, 21, which x86 still has
+    # and which the kernel takes for PTRACE_SETOPTIONS. The first version of
+    # these rules allowed everything below 0x4200, 21 with it, and a tracer
+    # that asked the old way was given seccomp events after all. arm64 has no
+    # request 21 and loses nothing by the rule.
+    #
+    # libseccomp will not compare one argument twice in a rule, so "between
+    # 21 and 0x4200" cannot be said as a range: it is said as the blocks of
+    # numbers that share their leading bits, each one masked comparison over
+    # all 64 bits. Hence ranges, blocks and single values, and no "not equal".
+    guarded = (21, 0x4200, 0x4206)
+    ptrace({"index": 0, "value": 21, "op": "SCMP_CMP_LT"})
+    for base, size in blocks(22, 0x4200):
+        ptrace({"index": 0, "value": 0xFFFFFFFFFFFFFFFF ^ (size - 1), "valueTwo": base, "op": "SCMP_CMP_MASKED_EQ"})
     for req in range(0x4201, 0x4206):
         ptrace({"index": 0, "value": req, "op": "SCMP_CMP_EQ"})
-    for req in (0x4200, 0x4206):
+    ptrace({"index": 0, "value": 0x4206, "op": "SCMP_CMP_GT"})
+    for req in guarded:
         ptrace({"index": 0, "value": req, "op": "SCMP_CMP_EQ"},
                {"index": 3, "value": 0x80, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"})
+    check_ptrace([r for r in res["syscalls"] if r["names"] == ["ptrace"]], guarded)
     return res
 
 

@@ -6,7 +6,7 @@
 # left alone it hands a container the host's home directory, environment,
 # process list and network.
 #
-#   --containall --no-eval --no-privs --no-mount bind-paths
+#   --containall --no-eval --no-privs --no-mount bind-paths,hostfs
 #       nothing of the host's home, environment, processes or /tmp; a
 #       variable's value is never evaluated by a shell; no capability a site
 #       grants; none of the binds a site configures
@@ -43,7 +43,10 @@ APPTAINER_MIN=1.2
 SIF_OLDEST=1.8.1
 
 # The options every container gets, a session's and the launcher's own.
-APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount bind-paths)
+# hostfs with it: a site whose configuration says `mount hostfs = yes` has
+# every filesystem of the host mounted into a container at its own path,
+# --containall or not, and Apptainer says nothing of it.
+APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount bind-paths,hostfs)
 
 host_os() { printf '%s' "${SANDBOX_FAKE_UNAME_S:-$(uname -s)}"; }
 
@@ -100,7 +103,16 @@ singularity_version() {
     printf '%s' "$out"
 }
 
-path_mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null; }
+path_mode() { stat -L -c '%a' "$1" 2>/dev/null || stat -L -f '%Lp' "$1" 2>/dev/null; }
+
+# Whether a mode is a private directory's: everything for its owner, nothing
+# for anybody else. The bits in front of those three say nothing about who can
+# get in: a directory made under a project space is given the set-group-ID
+# bit (2700), chmod leaves that bit where it is, and compared with "700" such
+# a directory was "open to other users" at every run and never closed. The
+# mode is the directory's own, through a link to it: a state directory that
+# is a link to scratch space was "mode 777" the same way.
+mode_private() { case "$1" in 700|[0-7]700) return 0 ;; *) return 1 ;; esac; }
 
 # The launcher as it has to be typed to reach this runtime again. A launch
 # that names no runtime uses Docker, so under Apptainer every command printed
@@ -256,7 +268,7 @@ private_dir() {
         return 0
     fi
     mode=$(path_mode "$dir")
-    if [ "$mode" != 700 ]; then
+    if ! mode_private "$mode"; then
         chmod 700 "$dir" || ldie "cannot make $dir private"
         lwarn "$dir was open to other users (mode $mode); it is private again"
     fi
@@ -851,6 +863,7 @@ apptainer_session_begin() {
     cp "$(apptainer_state_dir)/seccomp-$arch.json" "$APT_SECCOMP" \
         || ldie "cannot read the system-call filter in $(apptainer_state_dir); a session is never started without it"
     APT_SIF=$(sif_path)
+    apptainer_hosts_file || ldie "cannot write $APT_SESS/hosts"
 }
 
 # End whatever still runs of this session: the container, script, which then
@@ -1166,6 +1179,26 @@ APT_SESSION_FLAGS=()
 apptainer_session_flags() {
     APT_SESSION_FLAGS=("${APPTAINER_FLAGS[@]}" --net --network=none --security "seccomp:$APT_SECCOMP")
     apptainer_sys_args
+    # Names for the session's own loopback. The image's /etc/hosts is empty,
+    # the site's bind of the host's is switched off with the rest, and there
+    # is no DNS: `localhost` did not resolve, and a project's own server on
+    # 127.0.0.1 could be reached by number alone. Docker writes this file
+    # into every container.
+    [ ! -f "$APT_SESS/hosts" ] || APT_SESSION_FLAGS+=(--mount "$(apptainer_mount_arg "$APT_SESS/hosts" /etc/hosts ro)")
+}
+
+# The session's /etc/hosts: its loopback, and this machine's name on it, which
+# is the session's name too and which some programs look up before anything
+# else.
+apptainer_hosts_file() {
+    local name
+    name=$(hostname 2>/dev/null) || name=''
+    case "$name" in ''|*[!A-Za-z0-9._-]*) name='' ;; esac
+    {
+        printf '127.0.0.1 localhost\n'
+        printf '::1 localhost ip6-localhost ip6-loopback\n'
+        [ -z "$name" ] || [ "$name" = localhost ] || printf '127.0.1.1 %s\n' "$name"
+    } > "$APT_SESS/hosts"
 }
 
 # /sys as Docker has it: there to be read. Apptainer binds the host's as it
@@ -1387,6 +1420,51 @@ apptainer_nest_args() {
     lwarn "  but more of the host's kernel is reachable from inside it."
 }
 
+# --- namespaces of its own -----------------------------------------------------
+# --containall asks for a process namespace and an IPC namespace, and a site's
+# apptainer.conf can say no to either (`allow pid ns = no` is suggested there
+# for clusters whose scheduler follows processes). Apptainer then prints a
+# warning and starts the container in the host's: a session would see every
+# process the user has on the machine, signal them, the launcher and the proxy
+# among them, and nothing that ends a session by ending its first process
+# would end the rest. No option overrides it. So it is asked, of a container,
+# and at every launch: the configuration is the site's to change at any time.
+# It costs one container start, a tenth of a second where it was measured.
+
+# apptainer_ns_shared PIDNS IPCNS: which of a container's two is this
+# shell's own ("pid", "ipc", "pid and ipc"), or nothing. One that could not be
+# read is no answer, and no answer is not a pass.
+apptainer_ns_shared() {
+    local own shared=''
+    own=$(readlink /proc/self/ns/pid 2>/dev/null) || own=''
+    # Nowhere to ask but on Linux, and nowhere else does a session run.
+    [ -n "$own" ] || return 0
+    if [ -z "$1" ] || [ "$1" = "$own" ]; then shared=pid; fi
+    own=$(readlink /proc/self/ns/ipc 2>/dev/null) || own=''
+    if [ -z "$2" ] || [ "$2" = "$own" ]; then shared="${shared:+$shared and }ipc"; fi
+    printf '%s' "$shared"
+}
+
+apptainer_ns_check() {
+    local out shared
+    out=$(let_go; apptainer_container exec "${APPTAINER_FLAGS[@]}" "$APT_SIF" \
+            sh -c 'echo "pidns=$(readlink /proc/self/ns/pid)"; echo "ipcns=$(readlink /proc/self/ns/ipc)"' 2>&1) || true
+    shared=$(apptainer_ns_shared "$(probe_field "$out" pidns)" "$(probe_field "$out" ipcns)")
+    [ -n "$shared" ] || return 0
+    case "$out" in
+        *pidns=*) ;;
+        *)  lwarn "a container could not be asked which processes it sees, and a session is not started"
+            lwarn "  on that. What apptainer said:"
+            printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 3 | sed 's/^/sandbox:   /' >&2
+            ldie "  $(launcher_cmd) --sandbox-doctor checks what this machine's Apptainer will do" ;;
+    esac
+    lwarn "this machine's Apptainer does not give a container a namespace of its own ($shared):"
+    lwarn "  a session would see your other processes here and could signal them, and"
+    lwarn "  no option changes that. Its configuration decides it (\`allow pid ns\` and"
+    lwarn "  \`allow ipc ns\` in apptainer.conf, which only an administrator can set)."
+    ldie "  A session is not started without it. $(launcher_cmd) --sandbox-doctor says more"
+}
+
 # --- the session -------------------------------------------------------------
 apptainer_session() {
     local src dst rc i
@@ -1394,6 +1472,7 @@ apptainer_session() {
     dst=$(container_workdir)
     apptainer_nest_precheck
     apptainer_session_begin
+    apptainer_ns_check
     apptainer_login_hold
     apptainer_gpu_args
     apptainer_nest_args
@@ -1489,6 +1568,7 @@ apptainer_list_profiles() {
     # What answers is each login's own copy of the agent.
     apptainer_setsid_check
     apptainer_session_begin
+    apptainer_ns_check
     # The agent is asked, as under Docker, and it may want the network to
     # answer. What the proxy says while starting is not part of the list.
     apptainer_proxy_start
@@ -1582,6 +1662,8 @@ cat <<'PROBE'
 echo sandbox-probe
 sed -n -e 's/^Seccomp:[[:space:]]*/seccomp=/p' -e 's/^NoNewPrivs:[[:space:]]*/nonewprivs=/p' -e 's/^CapEff:[[:space:]]*/capeff=/p' /proc/self/status
 printf 'interfaces='; awk -F: 'NR > 2 { gsub(/ /, "", $1); printf "%s ", $1 }' /proc/net/dev; echo
+printf 'pidns=%s\n' "$(readlink /proc/self/ns/pid 2>/dev/null)"
+printf 'ipcns=%s\n' "$(readlink /proc/self/ns/ipc 2>/dev/null)"
 printf 'sysfs='; awk '$5 == "/sys" || $5 ~ /^\/sys\// { o[$5] = $6 } END { for (m in o) if (o[m] ~ /^rw(,|$)/) print m }' /proc/self/mountinfo | { n=read-only; while read -r m; do [ ! -e "$m" ] || n="$m"; done; echo "$n"; }
 node -e 'const s = require("net").connect({ host: "1.1.1.1", port: 443, timeout: 3000 }); const say = (r) => { console.log("route=" + r); process.exit(0); }; s.on("connect", () => say("open")); s.on("error", () => say("none")); s.on("timeout", () => say("none"));'
 PROBE
@@ -1660,7 +1742,13 @@ apptainer_doctor() {
     names=$(env | sed -n -e 's/^\(APPTAINER[A-Za-z0-9_]*\)=.*/\1/p' -e 's/^\(SINGULARITY[A-Za-z0-9_]*\)=.*/\1/p' | LC_ALL=C sort | tr '\n' ' ')
     [ -z "$names" ] || printf '  environment         set here and kept out of a session: %s\n' "$names"
     if [ -n "$conf" ] && [ -r "$conf" ]; then
-        grep -E '^[[:space:]]*(always use nv|bind path)[[:space:]]*=' "$conf" 2>/dev/null | while IFS= read -r line; do
+        # What changes a session: the GPU for everybody, the site's binds,
+        # and the three settings that take a protection away whatever a
+        # container is started with (the last of them is switched off again
+        # by an option; the other two cannot be, and are refused below).
+        grep -E -e '^[[:space:]]*(always use nv|bind path)[[:space:]]*=' \
+                -e '^[[:space:]]*allow (pid|ipc) ns[[:space:]]*=[[:space:]]*no' \
+                -e '^[[:space:]]*mount hostfs[[:space:]]*=[[:space:]]*yes' "$conf" 2>/dev/null | while IFS= read -r line; do
             printf '  site configuration  %s\n' "$(printf '%s' "$line" | sed 's/^[[:space:]]*//')"
         done
     fi
@@ -1708,7 +1796,7 @@ apptainer_doctor() {
             continue
         fi
         mode=$(path_mode "$dir")
-        if [ "$mode" = 700 ]; then
+        if mode_private "$mode"; then
             printf '  login directory     %s (private)\n' "$dir"
         else
             printf '  login directory     %s OPEN TO OTHER USERS (mode %s) — the next launch closes it\n' "$dir" "$mode"
@@ -1758,6 +1846,12 @@ $out"
     else
         printf '  privileges          NOT DROPPED (NoNewPrivs: %s, CapEff: %s)\n' \
             "$(probe_field "$out" nonewprivs)" "$(probe_field "$out" capeff)"; rc=1
+    fi
+    field=$(apptainer_ns_shared "$(probe_field "$out" pidns)" "$(probe_field "$out" ipcns)")
+    if [ -z "$field" ]; then
+        printf '  processes           its own: a session sees none of yours\n'
+    else
+        printf "  processes           SHARED WITH THIS MACHINE (%s) — a session here would see your other processes, and could signal them\n" "$field"; rc=1
     fi
     field=$(probe_field "$out" interfaces)
     if [ "$field" = 'lo ' ] && [ "$(probe_field "$out" route)" = none ]; then

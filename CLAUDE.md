@@ -635,7 +635,7 @@ seam must never be a way past a refusal.
   host says whose a project is: the session was given the other account's
   token, and nothing said so. That one is data and not a command, and goes
   into the request (`git config --get-urlmatch`). A helper that is passed over
-  is said to be (`git_repo_helper`), or whoever set it on purpose sees only
+  is said to be (`git_repo_passed`, `git_repo_note`), or whoever set it on purpose sees only
   "no credential stored". On Windows the place to ask
   from is not the root of the drive, which is the project for somebody who
   works there, but the system's directory, with `GIT_CEILING_DIRECTORIES` on
@@ -814,6 +814,64 @@ seam must never be a way past a refusal.
   a developer's machine one such test would have started a container from
   their own image on their own logins. It is given a `docker` that cannot
   answer.
+- **`--containall` is a request, and a site's `apptainer.conf` can refuse
+  it.** Three settings there take a protection away whatever a container is
+  started with, and Apptainer only warns: `allow pid ns = no` (its own
+  configuration file suggests it for clusters) and `allow ipc ns = no` leave
+  a session in the host's namespaces, among the user's own processes, which
+  it can signal; `mount hostfs = yes` mounts every filesystem of the host
+  into it. The installer's check, doctor and every launch passed such a
+  machine, because none of them asked. `hostfs` is now in `--no-mount`, in
+  both copies of `APPTAINER_FLAGS`; the other two cannot be overridden, so a
+  container is asked what its namespaces are and they are compared with the
+  launcher's own (`apptainer_ns_check`, at every launch, since the file is
+  the site's to change; `protections_check`; doctor). No answer is not a
+  pass. The fake `apptainer` has no site configuration: the real tier puts
+  one in front of the real one with `apptainer -c` (`site_apptainer`).
+- **`apptainer build` gives `%post` the host's `/tmp`.** Under Docker a `RUN`
+  step's `/tmp` is the build container's, and the Dockerfiles' steps were
+  written for that: they download to fixed names (`/tmp/rustup-init.sh`,
+  `/tmp/claude-install.sh`) and run them. On a machine that others use, two
+  builds collided there, anybody could stop every build by making the names
+  first, and where the kernel does not protect files in a sticky directory
+  whoever made one could change what the installing user then ran. Both
+  builds bind a directory of their own over `/tmp` and `/var/tmp`
+  (`BUILD_BINDS`). The Dockerfiles stay as they are (rule 8 of the plan's
+  section 5.10); the manual's hand build does the same.
+- **A request has every number the kernel takes for it.** The filter held
+  `PTRACE_SETOPTIONS` and `PTRACE_SEIZE` to "no seccomp events", and allowed
+  every request below them outright. x86 still has `PTRACE_OLDSETOPTIONS`,
+  request 21, which the kernel treats as `PTRACE_SETOPTIONS`. It is held to
+  the same bit now, and "everything from 22 to 0x41ff" is twelve masked
+  rules, because libseccomp will not compare one argument twice.
+  `check_ptrace` in `tools/gen-seccomp.sh` evaluates the rules for every
+  request, upper bits included. Do not shorten them.
+- **Without the site's binds a container has no `/etc/hosts` worth the
+  name.** `--no-mount bind-paths` takes the host's away, the image's is
+  empty, and a session has no DNS: `localhost` did not resolve, and node,
+  Python and Java could not reach a project's own server by that name. Each
+  container with a session's options is given one that names its loopback
+  (`apptainer_hosts_file`).
+- **A mode is not the string `700`.** A directory made under a set-group-ID
+  parent is 2700, and `chmod 700` leaves that bit: such a login was "open to
+  other users" at every launch and in every `--check`, for ever. And a
+  directory reached through a link has the link's mode, 777, unless the
+  link is followed (`stat -L`). `mode_private`, in the launcher and the
+  installer.
+- **Doctor must refuse what a launch refuses.** It printed `project mount X
+  -> X` for a directory that every launch from there was refused for, and
+  ended 0. Whatever a launch checks before it starts, doctor asks the same
+  function (`apptainer_mount_refusal`).
+- **In node, `socket.connect`'s error comes to its callback.** The proxy
+  read the source address in that callback without looking at the argument,
+  so a question that had failed was answered "from elsewhere", which lets
+  through. And a destination the kernel would reach *from loopback* is the
+  machine's own whatever its address: an IPv6 range routed to the machine
+  answers from `::1`, and passed both of the other questions.
+- **A tmux server has the `PATH` it was started with too.** `module load
+  apptainer` after the server was started: the launch found `apptainer`,
+  said "started", and the pane's own launch did not. Under Apptainer the
+  pane is given the launching shell's `PATH`. Docker's pane is as it was.
 - **Two empty strings are equal.** `[ "$latest" != "$current" ] || return`
   skipped the Codex install when the registry could not be reached and
   nothing was installed yet: both were empty. Test for "nothing installed"

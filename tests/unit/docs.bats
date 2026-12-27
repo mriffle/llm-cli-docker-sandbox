@@ -567,8 +567,8 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
 
 @test "MANUAL.md's Apptainer session is started with the options the launcher uses" {
     local f="$REPO_ROOT/MANUAL.md" launcher="$REPO_ROOT/src/assets/launcher-apptainer.sh"
-    assert_file_contains "$f" 'BASE=(--containall --no-eval --no-privs --no-mount bind-paths)'
-    grep -qx 'APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount bind-paths)' "$launcher"
+    assert_file_contains "$f" 'BASE=(--containall --no-eval --no-privs --no-mount bind-paths,hostfs)'
+    grep -qx 'APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount bind-paths,hostfs)' "$launcher"
     assert_file_contains "$f" '--net --network=none'
     grep -q -- '--net --network=none --security "seccomp:\$APT_SECCOMP"' "$launcher"
     # The proxy's three options, which are fixed by what is in the image.
@@ -597,11 +597,13 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
     for agent in claude codex; do
         assert_file_contains "$f" "$RAW_BASE/install/$agent.def"
         [ -f "$REPO_ROOT/install/$agent.def" ] || fail_with "MANUAL.md points at install/$agent.def, which is not there"
-        assert_file_contains "$f" "apptainer build --fakeroot --ignore-fakeroot-command $agent.sif $agent.def"
+        assert_file_contains "$f" "apptainer build --fakeroot --ignore-fakeroot-command --bind \"\$T/tmp:/tmp\" --bind \"\$T/var-tmp:/var/tmp\" $agent.sif $agent.def"
         # The definition file says the same of itself.
-        assert_file_contains "$REPO_ROOT/install/$agent.def" "apptainer build --fakeroot --ignore-fakeroot-command $agent.sif $agent.def"
+        assert_file_contains "$REPO_ROOT/install/$agent.def" '#   apptainer build --fakeroot --ignore-fakeroot-command \'
+        assert_file_contains "$REPO_ROOT/install/$agent.def" "#       --bind DIR/tmp:/tmp --bind DIR/var-tmp:/var/tmp $agent.sif $agent.def"
     done
-    grep -q 'apptainer_clean build --fakeroot --ignore-fakeroot-command "$SIF_NEW" "$def"' "$REPO_ROOT/src/lib/common.sh"
+    grep -q 'apptainer_clean build --fakeroot --ignore-fakeroot-command "${BUILD_BINDS\[@\]}" "$SIF_NEW" "$def"' "$REPO_ROOT/src/lib/common.sh"
+    grep -q 'BUILD_BINDS=(--bind "$dir/post/tmp:/tmp" --bind "$dir/post/var-tmp:/var/tmp")' "$REPO_ROOT/src/lib/common.sh"
     assert_file_contains "$f" "$RAW_BASE/src/assets/seccomp-apptainer-amd64.json"
     [ -f "$REPO_ROOT/src/assets/seccomp-apptainer-amd64.json" ]
     # The markers the manual mentions are in the Dockerfile a user receives.

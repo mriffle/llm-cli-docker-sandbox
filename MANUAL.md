@@ -747,11 +747,15 @@ chmod 700 .
 curl -fsSLO https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.def
 curl -fsSLO https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.def
 
-apptainer build --fakeroot --ignore-fakeroot-command claude.sif claude.def
-apptainer build --fakeroot --ignore-fakeroot-command codex.sif codex.def
+# The steps download into /tmp and run what they downloaded. Give them one
+# of the build's own: `apptainer build` would hand them the machine's.
+T=$(mktemp -d) && mkdir "$T/tmp" "$T/var-tmp"
+apptainer build --fakeroot --ignore-fakeroot-command --bind "$T/tmp:/tmp" --bind "$T/var-tmp:/var/tmp" claude.sif claude.def
+apptainer build --fakeroot --ignore-fakeroot-command --bind "$T/tmp:/tmp" --bind "$T/var-tmp:/var/tmp" codex.sif codex.def
+rm -r "$T"
 ```
 
-Both flags matter. `--fakeroot` builds as you, in a user namespace, and works for an account with no subordinate ID range as well as for one with. `--ignore-fakeroot-command` keeps Apptainer from binding the *host's* `fakeroot` program into the build, which fails whenever the host's C library is newer than the image's. Build on a local disk: point `APPTAINER_TMPDIR` at a directory under `/tmp` if your home is a network filesystem. Check the result before trusting it (`apptainer exec --containall claude.sif claude --version`): a build has been seen to succeed with nothing in the image, which is why every step in the definition file tests its own exit status.
+The two binds matter on a machine that others use: under Docker a build step's `/tmp` is the build's own, and the steps were written for that. Both flags matter too. `--fakeroot` builds as you, in a user namespace, and works for an account with no subordinate ID range as well as for one with. `--ignore-fakeroot-command` keeps Apptainer from binding the *host's* `fakeroot` program into the build, which fails whenever the host's C library is newer than the image's. Build on a local disk: point `APPTAINER_TMPDIR` at a directory under `/tmp` if your home is a network filesystem. Check the result before trusting it (`apptainer exec --containall claude.sif claude --version`): a build has been seen to succeed with nothing in the image, which is why every step in the definition file tests its own exit status.
 
 Codex is not in `codex.sif`. An Apptainer image cannot be rebuilt one layer at a time, and Codex ships several times a week, so it is installed into a directory of the host and bound in read-only at `/opt/agent-sandbox/codex`, where the image's `PATH` expects it.
 
@@ -783,7 +787,7 @@ exec 9<>"$S/life.fifo"                              # held open for as long as t
 
 # Nothing of the host's home, environment, processes or site binds; no shell
 # evaluation of a variable's value; no capability a site grants.
-BASE=(--containall --no-eval --no-privs --no-mount bind-paths)
+BASE=(--containall --no-eval --no-privs --no-mount bind-paths,hostfs)
 
 # The proxy: the session's only way out. It runs on the host's network, from
 # the same image, and ends when descriptor 9 closes, which is when this script
@@ -849,6 +853,8 @@ What the installed launcher does beyond this, and why it is worth having:
 - It ends the session when it ends itself, whatever ended it: a session that ignores being asked is killed, and a process beside it does the same when the launcher is killed outright or its terminal closes. What is left in `/tmp` even so is removed by a later launch, by a lock and not by a process ID.
 - It passes redirected input through to the session, and an interrupt; the script above does neither. Files and pipes of yours go through a pipe of its own each way, as output does above: a session that has a file of yours open can open it again through `/proc/self/fd`, to write to what it was given to read, and the reading end of a pipe opened again that way is its writing end.
 - It makes every filesystem mounted below a read-only bind read-only too, as it does those under `/sys`: read-only does not reach a mount under a mount.
+- It asks a container, before every session, whether it was given a process namespace and an IPC namespace of its own, and starts nothing where it was not. `--containall` asks for both and a site's `apptainer.conf` can refuse either (`allow pid ns = no`); Apptainer then only warns. The `hostfs` in `--no-mount` above is for a third such setting, `mount hostfs = yes`, which that option does switch off.
+- It gives the session an `/etc/hosts` that names its own loopback (`127.0.0.1 localhost`); the image's is empty, and the script above leaves it so.
 - It probes for a GPU (`--nv`) and, for `--sandbox-apptainer`, swaps in the second filter and binds `/dev/fuse`.
 - It installs Codex, and each new release of it, into `codex-bin/` beside the image.
 - It keeps what Claude Code records per project (`projects`, `file-history`, `plans`, `paste-cache`) in a directory of its own, `claude-shared/`, and binds each of the four into every session over the login's own, so that every login shares them. They are not inside a login's directory because Apptainer follows a link at the source of a bind, and a session can write its login's directory: one session could leave a link there for the next one's bind to follow out of the sandbox. The script above keeps them in the login, where the launcher will not look for them.

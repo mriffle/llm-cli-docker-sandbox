@@ -1420,6 +1420,12 @@ tmux_env_prefix() {
     for name in "${TMUX_FORWARD[@]}"; do
         printf ' %s=%q' "$name" "${!name:-}"
     done
+    # Under Apptainer, where to find it as well. On a cluster `apptainer` is
+    # often a module's, on the PATH of the shell that loaded it and not on
+    # that of a tmux server started before: the launch had found it, said
+    # "started", and the pane's own launch then failed for want of it. Docker
+    # is left as it was: its pane is v1.8.1's.
+    [ "$RUNTIME" != apptainer ] || printf ' PATH=%q' "$PATH"
 }
 
 tmux_launch() {
@@ -1563,8 +1569,12 @@ doctor_host_mounts() {
             continue
         fi
         reason=$(host_mount_check "$mode" "$src")
+        # And what the Apptainer runtime refuses besides: a path that takes
+        # in the sandbox's own files. Doctor said such a mount went ahead.
+        if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then reason=$(apptainer_mount_refusal "$src"); fi
         if [ -n "$reason" ]; then
             printf '  %s    %s REFUSED — %s\n' "$label" "$given" "$reason"
+            DOCTOR_REFUSED=1
             continue
         fi
         note=$(host_mount_note "$mode" "$src")
@@ -1597,7 +1607,12 @@ doctor() {
     printf '  launcher version    %s (%s)\n' "$SANDBOX_VERSION" "$(launcher_self)"
     printf '  user / uid          %s / %s\n' "$(sandbox_user)" "$(id -u)"
     printf '  login profile       %s\n' "${SANDBOX_PROFILE:-default}"
+    DOCTOR_REFUSED=''
     reason=$(workdir_refusal)
+    if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then
+        reason=$(apptainer_mount_refusal "$(host_workdir)")
+        [ -z "$reason" ] || DOCTOR_REFUSED=1
+    fi
     if [ -n "$reason" ]; then
         printf '  project mount       REFUSED — %s\n' "$reason"
     else
@@ -1614,6 +1629,8 @@ doctor() {
     if [ "$RUNTIME" = apptainer ]; then
         rc=0
         if [ "$(host_os)" = Linux ]; then apptainer_doctor || rc=1; else rc=1; fi
+        # A mount that every launch from here would be refused for.
+        [ -z "$DOCTOR_REFUSED" ] || rc=1
         doctor_tail
         return "$rc"
     fi

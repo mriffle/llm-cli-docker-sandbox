@@ -12,7 +12,11 @@
 # Apptainer you change it here as well.
 #
 # The installer builds it with
-#   apptainer build --fakeroot --ignore-fakeroot-command claude.sif claude.def
+#   apptainer build --fakeroot --ignore-fakeroot-command \
+#       --bind DIR/tmp:/tmp --bind DIR/var-tmp:/var/tmp claude.sif claude.def
+# where DIR is a directory of the build's own. The steps below keep what they
+# download in /tmp, and `apptainer build` would otherwise give them the
+# machine's, which everybody on it shares.
 
 # @from
 

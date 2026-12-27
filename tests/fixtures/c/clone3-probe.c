@@ -43,6 +43,8 @@ int main(void) {
     if (r != 0) {
         say("plain PTRACE_SEIZE", ptrace(PTRACE_SEIZE, c, 0, 0));
         say("PTRACE_SETOPTIONS asking for seccomp events", ptrace(PTRACE_SETOPTIONS, c, 0, PTRACE_O_TRACESECCOMP));
+        /* Request 21 is PTRACE_OLDSETOPTIONS on x86, which the kernel takes for PTRACE_SETOPTIONS. */
+        say("PTRACE_OLDSETOPTIONS asking for seccomp events", syscall(SYS_ptrace, 21L, (long)c, 0L, (long)PTRACE_O_TRACESECCOMP));
     }
     for (int st;;) {
         if (waitpid(c, &st, __WALL) < 0 || WIFEXITED(st) || WIFSIGNALED(st)) break;

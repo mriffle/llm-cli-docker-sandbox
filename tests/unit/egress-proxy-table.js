@@ -625,6 +625,16 @@ async function downInterfaceCase(address) {
     check('route: and the first', await ask('10.98.0.5'), 'own');
     check('route: a neighbour in that subnet is not', await ask('10.98.0.7'), 'other');
     check('route: an address in a range routed to this machine is its own', await ask('10.55.1.1'), 'own');
+    // The same under IPv6, where the kernel answers "from ::1" and lets no
+    // socket be bound in the range: both of the other questions said "not
+    // this machine".
+    const local6 = require('child_process').spawnSync('ip', ['-6', 'route', 'show', 'table', 'local'], { encoding: 'utf8' }).stdout || '';
+    if (/2001:db8:77::\/64/.test(local6)) {
+        check('route: an IPv6 address in a range routed to this machine is its own', await ask('2001:db8:77::5'), 'own');
+        check('route: and one outside the range is not', await ask('2001:db8:99::5'), 'other');
+    } else {
+        console.log('note: no IPv6 range could be routed to this machine here; that case was not tried');
+    }
 
     const seen = [];
     const service = await listen(net.createServer((c) => { seen.push(1); c.end('SERVICE-HELLO'); }), { port: 0, host: '0.0.0.0' });
@@ -656,6 +666,21 @@ async function routeGroup() {
     check('route: loopback is this machine', await ask('127.0.0.1'), 'own');
     check('route: an address reserved for documentation is not', await ask('192.0.2.1'), 'other');
     check('route: what is not an address has no answer', await ask('not-an-address'), 'unknown');
+    // A failure of the question itself comes to connect()'s callback. Left
+    // unread there, it was taken for "from elsewhere", which lets through.
+    {
+        const dgram = require('dgram');
+        const real = dgram.createSocket;
+        // The second question, a bind, answers "not this machine's" here, so
+        // that the first one's answer is what decides.
+        dgram.createSocket = () => ({
+            on(ev, fn) { if (ev === 'error') this.failed = fn; }, close() {}, address() { return { address: '0.0.0.0' }; },
+            connect(port, address, cb) { const e = new Error('refused'); e.code = 'EPERM'; process.nextTick(cb, e); },
+            bind() { const e = new Error('not here'); e.code = 'EADDRNOTAVAIL'; process.nextTick(() => this.failed(e)); },
+        });
+        try { check('route: a question the kernel will not answer has no answer', await ask('198.51.100.7'), 'unknown'); }
+        finally { dgram.createSocket = real; }
+    }
     // The proxy only ever runs on Linux, and the rest is about Linux.
     if (process.platform !== 'linux') { console.log('note: not Linux; the interface that is down was not tried'); return; }
     // Every IPv4 address node does list is one the kernel agrees about.
@@ -685,7 +710,8 @@ async function routeGroup() {
     // And one made for the purpose, where a namespace may be made.
     const setup = 'ip link set lo up && ip link add sbxdown type dummy && ip addr add 10.96.0.10/32 dev sbxdown' +
         ' && ip addr add 10.98.0.5/24 dev sbxdown && ip addr add 10.98.0.6/24 dev sbxdown' +
-        ' && ip route add local 10.55.0.0/16 dev lo src 10.98.0.5';
+        ' && ip route add local 10.55.0.0/16 dev lo src 10.98.0.5' +
+        ' && { ip -6 route add local 2001:db8:77::/64 dev lo 2>/dev/null || true; }';
     if (spawnSync('unshare', ['-Urn', 'sh', '-c', setup], { stdio: 'ignore' }).status !== 0) {
         console.log('note: no network namespace can be made here; the proxy against an interface that is down was not tried');
         return;
