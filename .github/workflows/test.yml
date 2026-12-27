@@ -25,7 +25,9 @@ jobs:
 
   lint-and-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The tiers take about twenty minutes and the second PowerShell run
+    # about twelve. At 30 the job was cut in that run, with nothing failing.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Vendor the test toolchain
