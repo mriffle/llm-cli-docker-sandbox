@@ -87,6 +87,13 @@ function Clear-Record { if (Test-Path -LiteralPath $env:FAKE_LOG) { Remove-Item 
 function Assert-Recorded([string]$Line, [string]$What) {
     if ((Get-Record) -cnotcontains $Line) { throw "${What}: no line '$Line' in what docker was given:`n$((Get-Record) -join "`n")" }
 }
+# How many times docker was asked to run something, by the record.
+function Get-RunCount {
+    $rec = Get-Record
+    $n = 0
+    for ($i = 0; $i -lt $rec.Count - 1; $i++) { if ($rec[$i] -ceq '--- docker' -and $rec[$i + 1] -ceq 'arg run') { $n++ } }
+    return $n
+}
 function Assert-NotRecorded([string]$Line, [string]$What) {
     if ((Get-Record) -ccontains $Line) { throw "${What}: '$Line' reached docker as an argument of its own:`n$((Get-Record) -join "`n")" }
 }
@@ -100,12 +107,13 @@ try {
     $env:SANDBOX_FAKE_USERPATH_FILE = Join-Path $work 'userpath'
     $env:SANDBOX_NO_UPDATE_CHECK = '1'
     $env:SANDBOX_FAKE_UPSTREAM = 'fail'
+    $env:SANDBOX_FAKE_NPM = '1.2.3'
     $env:SANDBOX_NO_GPU = '1'
     $env:GIT_CONFIG_NOSYSTEM = '1'
     $env:GIT_CONFIG_GLOBAL = Join-Path $work 'gitconfig'
     $env:GIT_TERMINAL_PROMPT = '0'
     $env:FAKE_LOG = Join-Path $work 'record.txt'
-    foreach ($name in @('GH_TOKEN', 'GITHUB_TOKEN', 'SANDBOX_GIT', 'SANDBOX_PROFILE', 'SANDBOX_RUNTIME', 'SANDBOX_WORKDIR', 'GIT_DIR', 'GIT_WORK_TREE', 'NoDefaultCurrentDirectoryInExePath')) {
+    foreach ($name in @('GH_TOKEN', 'GITHUB_TOKEN', 'SANDBOX_GIT', 'SANDBOX_PROFILE', 'SANDBOX_RUNTIME', 'SANDBOX_WORKDIR', 'GIT_DIR', 'GIT_WORK_TREE', 'NoDefaultCurrentDirectoryInExePath', 'FAKE_SWAP_FROM', 'FAKE_SWAP_TO', 'SANDBOX_FAKE_INSTALLER')) {
         Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
     }
     [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
@@ -143,7 +151,14 @@ public static class StandIn {
             Console.Error.WriteLine("Error response from daemon: no such volume");
             return 1;
         }
-        if (args.Length > 0 && args[0] == "run") { Console.WriteLine("the session ran"); return 7; }
+        if (args.Length > 0 && args[0] == "run") {
+            // An upgrade made while this session is open: the shim is replaced
+            // under the cmd.exe that is running it.
+            string from = Environment.GetEnvironmentVariable("FAKE_SWAP_FROM"), to = Environment.GetEnvironmentVariable("FAKE_SWAP_TO");
+            if (!String.IsNullOrEmpty(from) && !String.IsNullOrEmpty(to)) File.Copy(from, to, true);
+            Console.WriteLine("the session ran");
+            return 7;
+        }
         return 0;
     }
 }
@@ -398,6 +413,124 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
     Remove-Item -Recurse -Force -LiteralPath $oldBin
     Write-Host 'install: an older launcher that PATH finds first is said'
 
+    # The shim replaced under a cmd.exe that is running it, which is what an
+    # upgrade does: to the cmd.exe the upgrade was typed in, and to any that
+    # has a session open. cmd.exe reads a batch file by position and opens it
+    # again after each command, so it reads on in the new file from the byte
+    # it had reached in the old one. v1.8.1's shim, installed here from the
+    # release, had reached the end of its block; what this release has at
+    # that byte must end the run. It had the middle of a comment there: a
+    # command called "m" was run (a file of that name in the project, if
+    # there was one), and the lines after it started the launcher again.
+    $home181 = Join-Path $work 'home181'
+    $swapProj = Join-Path $work 'swapproj'
+    New-Item -ItemType Directory -Force -Path $swapProj | Out-Null
+    $ranLetter = Join-Path $work 'letter-ran'
+    foreach ($n in @('m', 'em', 'e', 'rem', 'exit')) {
+        [IO.File]::WriteAllText((Join-Path $swapProj "$n.bat"), "@echo ran $n>>`"$ranLetter`"`r`n")
+    }
+    $env:SANDBOX_FAKE_HOME = $home181
+    $env:SANDBOX_STATE_DIR = Join-Path $work 'state181'
+    $env:SANDBOX_FAKE_USERPATH_FILE = Join-Path $work 'userpath181'
+    try {
+        foreach ($agent in @('claude', 'codex')) {
+            $r = Invoke-Child $engine ('-NoProfile -ExecutionPolicy Bypass -File ' + (Q (Join-Path $repo "tests\fixtures\v1.8.1\$agent.ps1")) + ' -NoPathEdit')
+            if ($r.Code -ne 0) { throw "v1.8.1's $agent installer against the stand-ins (exit $($r.Code)): $($r.Text)" }
+            $oldShim = Join-Path $home181 "bin\$agent-sandbox.cmd"
+            $oldLauncher = Join-Path $home181 "bin\$agent-sandbox.ps1"
+            $keptShim = Join-Path $work "$agent-v181.cmd"
+            $keptLauncher = Join-Path $work "$agent-v181.ps1"
+            Copy-Item -LiteralPath $oldShim -Destination $keptShim
+            Copy-Item -LiteralPath $oldLauncher -Destination $keptLauncher
+            $newShim = Join-Path $work "$agent-sandbox.cmd"
+            $at = 392
+            if ($agent -eq 'codex') { $at = 390 }
+            $newBytes = [IO.File]::ReadAllBytes($newShim)
+            if ([Text.Encoding]::ASCII.GetString($newBytes, $at, 21) -cne "exit /b %ERRORLEVEL%`n") { throw "this release's $agent shim does not have the line that ends a run at byte $at" }
+            $env:PATH = (Split-Path -Parent $engine) + ';' + $path
+
+            # A session open in cmd.exe through v1.8.1's shim while the upgrade is made.
+            $env:FAKE_SWAP_FROM = $newShim
+            $env:FAKE_SWAP_TO = $oldShim
+            Clear-Record
+            $r = Invoke-Child $cmdExe ('/d /c ' + (Q $oldShim) + ' -p hello') '' $swapProj
+            Remove-Item Env:FAKE_SWAP_FROM, Env:FAKE_SWAP_TO
+            if ([IO.File]::ReadAllText($oldShim) -cne [IO.File]::ReadAllText($newShim)) { throw "the $agent shim was not replaced while the session ran: the test proves nothing" }
+            if ($r.Code -ne 7 -or (Get-RunCount) -ne 1 -or $r.Text -match 'is not recognized' -or (Test-Path -LiteralPath $ranLetter)) {
+                throw "v1.8.1's $agent shim replaced by this release's under a session (exit $($r.Code), $(Get-RunCount) sessions): $($r.Text)"
+            }
+
+            # The same a release on: this release's shim, replaced under a
+            # session by one with a longer version in it. It reads on from
+            # the same byte, since pwsh is the line before it.
+            $nextShim = Join-Path $work "$agent-next.cmd"
+            $text = [IO.File]::ReadAllText($newShim)
+            $longer = $text -replace '\(v[0-9][^)]*\)', '(v10.20.30-longer)'
+            if ($longer -ceq $text) { throw "no version found in the $agent shim to make longer" }
+            [IO.File]::WriteAllText($nextShim, $longer, $utf8)
+            Copy-Item -LiteralPath (Join-Path $work "$agent-sandbox.ps1") -Destination $oldLauncher -Force
+            $env:FAKE_SWAP_FROM = $nextShim
+            $env:FAKE_SWAP_TO = $oldShim
+            Clear-Record
+            $r = Invoke-Child $cmdExe ('/d /c ' + (Q $oldShim) + ' -p hello') '' $swapProj
+            Remove-Item Env:FAKE_SWAP_FROM, Env:FAKE_SWAP_TO
+            if ([IO.File]::ReadAllText($oldShim) -cne $longer) { throw "the $agent shim was not replaced by the next one: the test proves nothing" }
+            if ($r.Code -ne 7 -or (Get-RunCount) -ne 1 -or $r.Text -match 'is not recognized' -or (Test-Path -LiteralPath $ranLetter)) {
+                throw "this release's $agent shim replaced by the next one under a session (exit $($r.Code), $(Get-RunCount) sessions): $($r.Text)"
+            }
+
+            # That this would show a shim that is laid out otherwise: the same
+            # shim with four characters fewer above the line, put in under
+            # v1.8.1's. cmd.exe then reads on in the middle of the line.
+            $shifted = Join-Path $work "$agent-shifted.cmd"
+            [IO.File]::WriteAllText($shifted, ($text -replace 'rem -----', 'rem -'), $utf8)
+            Copy-Item -LiteralPath $keptShim -Destination $oldShim -Force
+            Copy-Item -LiteralPath $keptLauncher -Destination $oldLauncher -Force
+            $env:FAKE_SWAP_FROM = $shifted
+            $env:FAKE_SWAP_TO = $oldShim
+            Clear-Record
+            $r = Invoke-Child $cmdExe ('/d /c ' + (Q $oldShim) + ' -p hello') '' $swapProj
+            Remove-Item Env:FAKE_SWAP_FROM, Env:FAKE_SWAP_TO
+            if ($r.Code -eq 7 -and (Get-RunCount) -eq 1 -and $r.Text -notmatch 'is not recognized' -and -not (Test-Path -LiteralPath $ranLetter)) {
+                throw "a $agent shim with its last line four bytes early made no difference: this test cannot see the fault it is for"
+            }
+            if (Test-Path -LiteralPath $ranLetter) { Remove-Item -LiteralPath $ranLetter -Force }
+
+            # And the upgrade itself, typed in cmd.exe through v1.8.1's shim.
+            # v1.8.1's launcher fetches the installer from the network: the
+            # one expression that does is given this tree's installer to read.
+            Copy-Item -LiteralPath $keptShim -Destination $oldShim -Force
+            $fetch = 'Invoke-RestMethod -Uri "$RawBase/install/$Agent.ps1"'
+            $old181 = [IO.File]::ReadAllText($keptLauncher, $utf8)
+            if (-not $old181.Contains($fetch)) { throw "v1.8.1's $agent launcher does not fetch its installer the way this test expects" }
+            $installerHere = Join-Path $repo "install\$agent.ps1"
+            [IO.File]::WriteAllText($oldLauncher, $old181.Replace($fetch, "Get-Content -Raw -LiteralPath '$installerHere'"), $utf8)
+            $env:SANDBOX_FAKE_INSTALLER = $installerHere
+            Clear-Record
+            # With nothing after it, as it is typed: v1.8.1's launcher hands
+            # an option on as the value of the installer's first parameter.
+            $r = Invoke-Child $cmdExe ('/d /c ' + (Q $oldShim) + ' --sandbox-upgrade') '' $swapProj
+            Remove-Item Env:SANDBOX_FAKE_INSTALLER
+            # Not by its exit code: v1.8.1's launcher ends an upgrade with
+            # whatever the last program answered, and the stand-in answers
+            # the installer's own `docker run` (Codex's seeding) with 7.
+            $began = ([regex]::Matches($r.Text, 'Installing the')).Count
+            $ended = ([regex]::Matches($r.Text, 'Done\.')).Count
+            if ($began -ne 1 -or $ended -ne 1 -or $r.Text -match 'is not recognized' -or $r.Text -match 'needs PowerShell' -or (Test-Path -LiteralPath $ranLetter)) {
+                throw "an upgrade typed in cmd.exe through v1.8.1's $agent shim (exit $($r.Code), the installer began $began times): $($r.Text)"
+            }
+            if ([IO.File]::ReadAllText($oldShim) -cne [IO.File]::ReadAllText($newShim)) { throw "the upgrade did not leave this release's $agent shim ($((Get-Item -LiteralPath $oldShim).Length) bytes against $((Get-Item -LiteralPath $newShim).Length)): $($r.Text)" }
+            $env:PATH = $path
+        }
+    } finally {
+        $env:PATH = $path
+        $env:SANDBOX_FAKE_HOME = Join-Path $work 'home'
+        $env:SANDBOX_STATE_DIR = Join-Path $work 'state'
+        $env:SANDBOX_FAKE_USERPATH_FILE = Join-Path $work 'userpath'
+        foreach ($name in @('FAKE_SWAP_FROM', 'FAKE_SWAP_TO', 'SANDBOX_FAKE_INSTALLER')) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+    }
+    Write-Host 'shim: replaced under a cmd.exe that is running it, by this release and by the next, it ends that run and starts nothing'
+
     Clear-Record
     $r = Start-Launcher $claude @('--sandbox-doctor')
     if ($r.Code -ne 0) { throw "doctor (exit $($r.Code)): $($r.Text)" }
@@ -449,6 +582,27 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
         # The installer asks wsl what is there before it looks at the three.
         if (@(Get-Record | Where-Object { $_ -like '--- *' -and $_ -cne '--- wsl' }).Count -gt 0) { throw "docker or gh was run beside a $name that is a batch file:`n$((Get-Record) -join "`n")" }
     }
+    # A docker that is an alias for a batch file is one too: the alias is
+    # what the name finds, and the batch file is what would run.
+    $aliased = Join-Path $batch 'aliased.cmd'
+    [IO.File]::WriteAllText($aliased, "@echo ran>`"$ranBatch`"`r`n@`"$(Join-Path $bin 'docker.exe')`" %*`r`n")
+    Clear-Record
+    $r = Invoke-Child $engine ('-NoProfile -ExecutionPolicy Bypass -Command ' + (Q "Set-Alias -Name docker -Value '$aliased'; & '$claude' --sandbox-doctor; exit `$LASTEXITCODE")) '' $proj
+    Remove-Item -LiteralPath $aliased -Force
+    if ((Test-Path -LiteralPath $ranBatch) -or $r.Code -ne 1 -or $r.Text -notmatch 'docker on this machine is a batch file') { throw "docker as an alias for a batch file (exit $($r.Code)): $($r.Text)" }
+    # And -Check, on the install made above, says so for each, and does not
+    # go on to ask a docker that is one.
+    $file = Join-Path $batch 'docker.cmd'
+    [IO.File]::WriteAllText($file, "@echo ran>`"$ranBatch`"`r`n@`"$(Join-Path $bin 'docker.exe')`" %*`r`n")
+    $env:PATH = "$batch;$path"
+    Clear-Record
+    $c = Invoke-Child $engine ('-NoProfile -ExecutionPolicy Bypass -File ' + (Q (Join-Path $repo 'install\claude.ps1')) + ' -Check')
+    $env:PATH = $path
+    Remove-Item -LiteralPath $file -Force
+    if ($c.Code -eq 0 -or $c.Text -notmatch 'docker\s+a batch file \(.*docker\.cmd\): the launcher refuses one' -or $c.Text -notmatch 'launcher\s+current') {
+        throw "-Check beside a docker that is a batch file (exit $($c.Code)): $($c.Text)"
+    }
+    if (Test-Path -LiteralPath $ranBatch) { throw "-Check ran a docker that is a batch file: $($c.Text)" }
     Write-Host 'batch files: docker, git or gh as one is refused, and not run'
 
     # A credential helper the project names, and none of the user's own to
@@ -671,6 +825,35 @@ public static class TestReparse {
         } finally {
             if (Test-Path -LiteralPath $asVolume) { [IO.Directory]::Delete($asVolume) }
         }
+    }
+
+    # A project entered through a junction, and a path inside it given to
+    # --sandbox-ro. The project is mounted under the name it was entered by;
+    # the path has its links followed. Mounted under its own name, the
+    # directory pinned was one the session never looks in, and the project's
+    # stayed writable.
+    $realProj = Join-Path $work 'realproj'
+    $junction = Join-Path $work 'jproj'
+    New-Item -ItemType Directory -Force -Path (Join-Path $realProj 'sub'), (Join-Path $realProj 'out') | Out-Null
+    $r = Invoke-Child $cmdExe ('/d /c mklink /J ' + (Q $junction) + ' ' + (Q $realProj))
+    if ($r.Code -ne 0) { throw "mklink /J for a project: $($r.Text)" }
+    try {
+        $asContainer = { param([string]$p) '/mnt/' + $p.Substring(0, 1).ToLower() + ($p.Substring(2) -replace '\\', '/') }
+        Clear-Record
+        $r = Start-Launcher $claude @('--sandbox-ro', '.\sub', '--sandbox-rw', '.\out') $junction
+        $rec = Get-Record
+        $wantProject = "arg ${junction}:$(& $asContainer $junction)"
+        $wantRo = "arg $(Join-Path $realProj 'sub'):$(& $asContainer $junction)/sub:ro"
+        $wantRw = "arg $(Join-Path $realProj 'out'):$(& $asContainer $junction)/out"
+        foreach ($want in @($wantProject, $wantRo, $wantRw)) {
+            if (@($rec | Where-Object { $_ -ieq $want }).Count -ne 1) {
+                throw "from a project entered through a junction (exit $($r.Code)), no '$want' in: $(@($rec | Where-Object { $_ -like 'arg *:/mnt/*' }) -join ' | ')`n$($r.Text)"
+            }
+        }
+        if ($r.Code -ne 7) { throw "a launch from a project entered through a junction (exit $($r.Code)): $($r.Text)" }
+        Write-Host 'launch: a path inside a project entered through a junction is pinned where the project is'
+    } finally {
+        if (Test-Path -LiteralPath $junction) { [IO.Directory]::Delete($junction) }
     }
 
     # A credential helper kept under a directory with an accented letter, and a

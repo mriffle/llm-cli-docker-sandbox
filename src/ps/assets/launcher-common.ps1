@@ -905,6 +905,24 @@ function Get-HostMountNote {
     return "contains the project, which is writable only at $workdir"
 }
 
+# Where in the container a resolved path is mounted: at its own name, as the
+# container spells it, but for one case. A path inside the project goes where
+# the project is. The project is mounted under the name it was entered by,
+# which may be a link or a junction, and the path has had its links followed:
+# mounted under its own name, `--sandbox-ro .\sub` from such a project would
+# pin a directory the session never looks in, and leave the project's `sub`
+# writable. The project's own name is kept, because the agent's memory is
+# filed under it.
+function Get-HostMountTarget {
+    param([string]$Src)
+    $dst = ConvertTo-ContainerPath $Src
+    $forms = @(Get-ContainerForms (Get-HostWorkdir))
+    if ($forms.Count -gt 1 -and (Test-PathBelow $dst $forms[1]) -and -not (Test-PathBelow $dst $forms[0])) {
+        $dst = $forms[0] + $dst.Substring($forms[1].Length)
+    }
+    return $dst
+}
+
 function Get-HostMountArgs {
     # Always an array, never $null, and never an empty element (see Get-GitEnvArgs).
     $mountArgs = @()
@@ -927,7 +945,7 @@ function Get-HostMountArgs {
             }
             $reason = Get-HostMountReason $m.Mode $src
             if ($reason) { Stop-Launcher "--sandbox-$($m.Mode): $reason" }
-            $dst = ConvertTo-ContainerPath $src
+            $dst = Get-HostMountTarget $src
             if ($seen -contains "$($m.Mode):$dst") { continue }
             if ($seen -contains "$($m.Other):$dst") {
                 Stop-Launcher "--sandbox-$($m.Mode): $src is also given to --sandbox-$($m.Other); pick one"
@@ -1295,8 +1313,8 @@ function Show-Doctor {
             $reason = Get-HostMountReason $m.Mode $src
             if ($reason) { Write-Host "  $($m.Label)    $given REFUSED — $reason"; continue }
             $note = Get-HostMountNote $m.Mode $src
-            if ($note) { Write-Host "  $($m.Label)    $src -> $(ConvertTo-ContainerPath $src) ($note)" }
-            else { Write-Host "  $($m.Label)    $src -> $(ConvertTo-ContainerPath $src)" }
+            if ($note) { Write-Host "  $($m.Label)    $src -> $(Get-HostMountTarget $src) ($note)" }
+            else { Write-Host "  $($m.Label)    $src -> $(Get-HostMountTarget $src)" }
         }
     }
 

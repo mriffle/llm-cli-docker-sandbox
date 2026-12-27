@@ -166,7 +166,7 @@ function Invoke-Main {
 
     if ($Check)     { Stop-Installer (Invoke-Check) }
     if ($Uninstall) { Invoke-Uninstall; Stop-Installer 0 }
-    Invoke-Install
+    Install-Sandbox
 }
 
 Invoke-Installer

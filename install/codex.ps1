@@ -548,6 +548,7 @@ function Test-Installed { Test-Path -LiteralPath (Get-ManifestPath) -PathType Le
 # that is renamed or a profile that moves leaves them naming nothing. The
 # usual place is used then, as v1.8.1 used it, and said. (For -Check and
 # -Uninstall too, which look where an install would go.)
+$script:UnknownDirs = @()
 function Get-InstallDir {
     param([string]$Given, [string]$Key, [string]$Default)
     if ($Given) { return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Given) }
@@ -558,6 +559,9 @@ function Get-InstallDir {
     # directory this run is started in, a project's own src\Dockerfile.
     if (-not [System.IO.Path]::IsPathFullyQualified($recorded)) {
         Warn "the last install recorded $recorded, a relative name, which names no place from here: $Default is used. What is in the old place is left there."
+        # -Uninstall removes nothing from the usual place for it: that install
+        # put nothing there, so what is there is somebody's own.
+        $script:UnknownDirs += $Key
         return $Default
     }
     if (Test-Path -LiteralPath $recorded -PathType Container) { return $recorded }
@@ -928,7 +932,11 @@ changed and rebuilds the image only when the Dockerfile changed.
 
 # ---- modes ----------------------------------------------------------------
 
-function Invoke-Install {
+# Not Invoke-Install: the file's last line is Invoke-Installer, and a download
+# cut a few bytes short would end in the name of this function, which would
+# then run without the check of the PowerShell it is running under. No
+# function here may have a name that the last line begins with.
+function Install-Sandbox {
     Assert-Windows
     Assert-Wsl2
     Assert-Programs
@@ -1011,10 +1019,14 @@ function Invoke-Check {
     $other = Get-OtherLauncher
     if ($other) { Write-Host "  launcher on PATH    $other comes first, and is not the one installed: typing $script:LauncherName runs it"; $rc = 1 }
 
+    $batch = $false
     foreach ($name in @('docker', 'git', 'gh')) {
         $file = Get-BatchFile $name
-        if ($file) { Write-Host ("  {0,-19} a batch file ({1}): the launcher refuses one" -f $name, $file); $rc = 1 }
+        if ($file) { Write-Host ("  {0,-19} a batch file ({1}): the launcher refuses one" -f $name, $file); $rc = 1; $batch = $true }
     }
+    # And the report ends here: what follows would run docker, and one of
+    # these is not run, by this either.
+    if ($batch) { return 1 }
     if (-not (Test-HaveCommand 'docker')) { Write-Host "  docker              not installed"; return 1 }
     & docker info 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Host "  docker              installed but unreachable"; return 1 }
@@ -1057,12 +1069,19 @@ function Invoke-Uninstall {
     }
     Step "Removing the $script:AgentName sandbox"
 
-    foreach ($f in @((Join-Path $script:BinDirPath "$script:LauncherName.ps1"),
-                     (Join-Path $script:BinDirPath "$script:LauncherName.cmd"),
-                     (Join-Path $script:SrcDirPath 'Dockerfile'))) {
+    # Not from a directory that stands in for one the manifest names by a
+    # relative name (Get-InstallDir): the image and the manifest go, and the
+    # files stay where that install put them, wherever that was.
+    $files = @()
+    if ($script:UnknownDirs -notcontains 'bin_dir') {
+        $files += @((Join-Path $script:BinDirPath "$script:LauncherName.ps1"),
+                    (Join-Path $script:BinDirPath "$script:LauncherName.cmd"))
+    }
+    if ($script:UnknownDirs -notcontains 'src_dir') { $files += @(Join-Path $script:SrcDirPath 'Dockerfile') }
+    foreach ($f in $files) {
         if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force; Ok "removed $f" }
     }
-    Remove-AgentExtra
+    if ($script:UnknownDirs -notcontains 'src_dir') { Remove-AgentExtra }
 
     if ((Test-HaveCommand 'docker') -and (Test-DockerImage $script:Image)) {
         & docker image rm $script:Image 2>&1 | Out-Null
@@ -2249,6 +2268,24 @@ function Get-HostMountNote {
     return "contains the project, which is writable only at $workdir"
 }
 
+# Where in the container a resolved path is mounted: at its own name, as the
+# container spells it, but for one case. A path inside the project goes where
+# the project is. The project is mounted under the name it was entered by,
+# which may be a link or a junction, and the path has had its links followed:
+# mounted under its own name, `--sandbox-ro .\sub` from such a project would
+# pin a directory the session never looks in, and leave the project's `sub`
+# writable. The project's own name is kept, because the agent's memory is
+# filed under it.
+function Get-HostMountTarget {
+    param([string]$Src)
+    $dst = ConvertTo-ContainerPath $Src
+    $forms = @(Get-ContainerForms (Get-HostWorkdir))
+    if ($forms.Count -gt 1 -and (Test-PathBelow $dst $forms[1]) -and -not (Test-PathBelow $dst $forms[0])) {
+        $dst = $forms[0] + $dst.Substring($forms[1].Length)
+    }
+    return $dst
+}
+
 function Get-HostMountArgs {
     # Always an array, never $null, and never an empty element (see Get-GitEnvArgs).
     $mountArgs = @()
@@ -2271,7 +2308,7 @@ function Get-HostMountArgs {
             }
             $reason = Get-HostMountReason $m.Mode $src
             if ($reason) { Stop-Launcher "--sandbox-$($m.Mode): $reason" }
-            $dst = ConvertTo-ContainerPath $src
+            $dst = Get-HostMountTarget $src
             if ($seen -contains "$($m.Mode):$dst") { continue }
             if ($seen -contains "$($m.Other):$dst") {
                 Stop-Launcher "--sandbox-$($m.Mode): $src is also given to --sandbox-$($m.Other); pick one"
@@ -3005,8 +3042,8 @@ function Show-Doctor {
             $reason = Get-HostMountReason $m.Mode $src
             if ($reason) { Write-Host "  $($m.Label)    $given REFUSED — $reason"; continue }
             $note = Get-HostMountNote $m.Mode $src
-            if ($note) { Write-Host "  $($m.Label)    $src -> $(ConvertTo-ContainerPath $src) ($note)" }
-            else { Write-Host "  $($m.Label)    $src -> $(ConvertTo-ContainerPath $src)" }
+            if ($note) { Write-Host "  $($m.Label)    $src -> $(Get-HostMountTarget $src) ($note)" }
+            else { Write-Host "  $($m.Label)    $src -> $(Get-HostMountTarget $src)" }
         }
     }
 
@@ -3654,20 +3691,14 @@ Invoke-LauncherMain @args
 '@
 $AssetShim = @'
 @echo off
-rem Shim so `codex-sandbox` works from cmd.exe and never trips execution policy.
-rem Installed by the agent-sandbox installer (v1.8.1).
 setlocal
-rem cmd.exe looks for a program in the current directory before PATH, and the
-rem current directory is the project: a pwsh.bat left there would be run in
-rem place of PowerShell. With this set it looks on PATH alone, for `where` too,
-rem and $PATH: has `where` itself do the same.
 set "NoDefaultCurrentDirectoryInExePath=1"
 set "SANDBOX_PS1=%~dp0codex-sandbox.ps1"
 where $PATH:pwsh >nul 2>nul
 if errorlevel 1 goto nopwsh
-rem What was typed is on a line of its own, outside every pair of parentheses:
-rem inside one, a closing parenthesis in an argument (--allowedTools Bash(git))
-rem ends the block, and what comes after it is run as a command of its own.
+rem Nothing above the exit line may change its length. Why is at the end.
+rem The next line but one begins at a fixed byte of this file, for good.
+rem --------------
 pwsh -NoProfile -ExecutionPolicy Bypass -File "%SANDBOX_PS1%" %*
 exit /b %ERRORLEVEL%
 :nopwsh
@@ -3675,6 +3706,32 @@ exit /b %ERRORLEVEL%
 >&2 echo sandbox:   Install it with:  winget install --id Microsoft.PowerShell --source winget
 >&2 echo sandbox:   then run codex-sandbox again, in a new terminal.
 exit /b 1
+
+rem Shim so `codex-sandbox` works from cmd.exe and never trips execution policy.
+rem Installed by the agent-sandbox installer (v1.8.1).
+rem
+rem The exit line after the pwsh line begins at byte 390 of this file, and
+rem has to in every release from now on. cmd.exe reads a batch file one
+rem command at a time, by position, and opens the file again after each. An
+rem upgrade replaces this file while a cmd.exe is still in the middle of it:
+rem the one the upgrade was typed in, and any that has a session open. That
+rem cmd.exe reads on in the new file from the position it had reached in
+rem the old one. Every release up to v1.8.1 had reached byte 390, and this
+rem one reaches the same byte when pwsh comes back, so what is there must
+rem be the line that ends the run. Anything else there is run as a command
+rem of its own, and the lines after it start the launcher a second time.
+rem So: change nothing above that line without keeping its place, keep
+rem what varies (the version) down here, and keep the pwsh line the last
+rem thing before it.
+rem
+rem cmd.exe looks for a program in the current directory before PATH, and the
+rem current directory is the project: a pwsh.bat left there would be run in
+rem place of PowerShell. With NoDefaultCurrentDirectoryInExePath set it looks
+rem on PATH alone, for `where` too, and $PATH: has `where` itself do the same.
+rem
+rem What was typed is on a line of its own, outside every pair of parentheses:
+rem inside one, a closing parenthesis in an argument (--allowedTools Bash(git))
+rem ends the block, and what comes after it is run as a command of its own.
 '@
 $AssetConfigToml = @'
 # Codex autonomy inside the container. The container is the security
@@ -3809,7 +3866,7 @@ function Invoke-Main {
 
     if ($Check)     { Stop-Installer (Invoke-Check) }
     if ($Uninstall) { Invoke-Uninstall; Stop-Installer 0 }
-    Invoke-Install
+    Install-Sandbox
 }
 
 Invoke-Installer

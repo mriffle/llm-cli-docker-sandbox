@@ -3203,3 +3203,197 @@ EOF
     assert_status 1
     assert_output_contains '--sandbox-upgrade: -Prefix needs a value'
 }
+
+# --- the shim, and the byte cmd.exe reads on from ------------------------------
+
+# The byte at which a line begins that reads `exit /b %ERRORLEVEL%`, with the
+# line that starts pwsh directly before it. See the end of the shim itself.
+shim_ends_the_run_at() {
+    local file=$1 at=$2 got before
+    got=$(dd if="$file" bs=1 skip="$at" count=21 2>/dev/null)
+    [ "$got" = 'exit /b %ERRORLEVEL%' ] \
+        || fail_with "$file: byte $at does not begin the line that ends the run, but: $(printf '%s' "$got" | od -c | head -2)"
+    before=$(head -c "$at" "$file" | tail -n 1)
+    case "$before" in
+        'pwsh -NoProfile -ExecutionPolicy Bypass -File "%SANDBOX_PS1%" %*') ;;
+        *) fail_with "$file: the line before byte $at does not start pwsh: $before" ;;
+    esac
+    [ "$(head -c "$at" "$file" | tail -c 1 | od -An -c | tr -d ' ')" = '\n' ] \
+        || fail_with "$file: byte $at is not the beginning of a line"
+}
+
+@test "ps: the installed shim ends a run at the byte where every earlier release's cmd.exe reads on" {
+    # cmd.exe reads a batch file by position and opens it again after each
+    # command. An upgrade replaces the shim under a cmd.exe that is in the
+    # middle of the old one, which then reads on in the new file from where
+    # it had got to: byte 392 for Claude and 390 for Codex, in every release
+    # from v1.5.0 to v1.8.1. What it finds there has to end the run.
+    ps_install claude
+    assert_success
+    ps_install codex
+    assert_success
+    shim_ends_the_run_at "$HOME/bin/claude-sandbox.cmd" 392
+    shim_ends_the_run_at "$HOME/bin/codex-sandbox.cmd" 390
+    # And v1.8.1's own shim reads on from exactly there: installed from the
+    # release, its block ends at that byte.
+    local agent at
+    for agent in claude codex; do
+        at=392; [ "$agent" = claude ] || at=390
+        mkdir -p "$TESTDIR/old-$agent"
+        SANDBOX_FAKE_HOME="$TESTDIR/old-$agent" SANDBOX_STATE_DIR="$TESTDIR/old-$agent/state" \
+            run "$PWSH" -NoProfile -File "$REPO_ROOT/tests/fixtures/v1.8.1/$agent.ps1" -NoPathEdit
+        assert_success
+        [ "$(head -c "$at" "$TESTDIR/old-$agent/bin/$agent-sandbox.cmd" | tail -n 1)" = ')' ] \
+            || fail_with "v1.8.1's $agent shim does not end its block at byte $at: the test proves nothing"
+        [ "$(dd if="$TESTDIR/old-$agent/bin/$agent-sandbox.cmd" bs=1 skip="$at" 2>/dev/null)" = 'exit /b %ERRORLEVEL%' ] \
+            || fail_with "v1.8.1's $agent shim has something else after its block"
+    done
+}
+
+# --- a path inside a project that was entered through a link -------------------
+
+@test "ps launcher: --sandbox-ro on a path inside a project entered through a link pins it where the project is" {
+    # The project is mounted under the name it was entered by, and a path
+    # given to --sandbox-ro has its links followed. Mounted under its own
+    # name, ./sub from such a project pinned a directory the session never
+    # looks in, and the project's sub stayed writable, with nothing said.
+    # v1.8.1 mounted it where the project is.
+    mkdir -p "$TESTDIR/old"
+    SANDBOX_FAKE_HOME="$TESTDIR/old" SANDBOX_STATE_DIR="$TESTDIR/old/state" \
+        run "$PWSH" -NoProfile -File "$REPO_ROOT/tests/fixtures/v1.8.1/claude.ps1" -NoPathEdit
+    assert_success
+    ps_install claude
+    assert_success
+    mkdir -p "$TESTDIR/real/proj/sub" "$TESTDIR/real/proj/out"
+    ln -s "$TESTDIR/real/proj" "$TESTDIR/j"
+    local real j; real=$(cd "$TESTDIR/real/proj" && pwd -P); j="$(cd "$TESTDIR" && pwd -P)/j"
+    # v1.8.1, for what it pinned.
+    : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_FAKE_HOME="$TESTDIR/old" SANDBOX_STATE_DIR="$TESTDIR/old/state" \
+        run "$PWSH" -NoProfile -Command "Set-Location -LiteralPath '$j'; & '$TESTDIR/old/bin/claude-sandbox.ps1' --sandbox-ro ./sub; exit \$LASTEXITCODE"
+    assert_success
+    grep -qxF -- "$j:$j" "$FAKE_DOCKER_ARGV" || fail_with "v1.8.1 did not mount the project under the name it was entered by: $(grep ':/' "$FAKE_DOCKER_ARGV")"
+    grep -qE -- ":$j/sub:ro\$" "$FAKE_DOCKER_ARGV" || fail_with "v1.8.1 did not pin sub where the project is; the test proves nothing: $(grep ':/' "$FAKE_DOCKER_ARGV")"
+    # This tree: the same place, and the directory itself as the source.
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -Command "Set-Location -LiteralPath '$j'; & '$LAUNCHER' --sandbox-ro ./sub --sandbox-rw ./out; exit \$LASTEXITCODE"
+    assert_success
+    grep -qxF -- "$j:$j" "$FAKE_DOCKER_ARGV" || fail_with "the project's mount: $(grep ':/' "$FAKE_DOCKER_ARGV")"
+    grep -qxF -- "$real/sub:$j/sub:ro" "$FAKE_DOCKER_ARGV" || fail_with "the read-only mount: $(grep ':/' "$FAKE_DOCKER_ARGV")"
+    grep -qxF -- "$real/out:$j/out" "$FAKE_DOCKER_ARGV" || fail_with "the read-write mount: $(grep ':/' "$FAKE_DOCKER_ARGV")"
+    ps_argv_lacks ":$real/sub"
+    assert_output_contains "sandbox: read-only: $real/sub"
+    # Doctor says what a launch does.
+    run "$PWSH" -NoProfile -Command "Set-Location -LiteralPath '$j'; & '$LAUNCHER' --sandbox-ro ./sub --sandbox-doctor"
+    assert_output_contains "read-only mount     $real/sub -> $j/sub"
+    # A path that is not in the project is mounted under its own name, as
+    # before, and so is one in a project that was entered by its own name.
+    mkdir -p "$TESTDIR/elsewhere"
+    local other; other=$(cd "$TESTDIR/elsewhere" && pwd -P)
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -Command "Set-Location -LiteralPath '$j'; & '$LAUNCHER' --sandbox-ro '$other'; exit \$LASTEXITCODE"
+    assert_success
+    grep -qxF -- "$other:$other:ro" "$FAKE_DOCKER_ARGV" || fail_with "a path outside the project: $(grep ':/' "$FAKE_DOCKER_ARGV")"
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -Command "Set-Location -LiteralPath '$real'; & '$LAUNCHER' --sandbox-ro ./sub; exit \$LASTEXITCODE"
+    assert_success
+    grep -qxF -- "$real/sub:$real/sub:ro" "$FAKE_DOCKER_ARGV" || fail_with "in a project entered by its own name: $(grep ':/' "$FAKE_DOCKER_ARGV")"
+    # The project itself, by its other name, is still the project.
+    run "$PWSH" -NoProfile -Command "Set-Location -LiteralPath '$j'; & '$LAUNCHER' --sandbox-rw '$real'; exit \$LASTEXITCODE"
+    assert_status 1
+    assert_output_contains 'is the project, which is already mounted writable'
+}
+
+# --- an installer that arrived short -------------------------------------------
+
+@test "ps: no cut of the installer's last line runs anything" {
+    # The last line is Invoke-Installer. Cut three bytes short it was the
+    # name of the function that does the install, which then ran without the
+    # check of the PowerShell it was running under.
+    local agent size n
+    for agent in claude codex; do
+        size=$(wc -c < "$REPO_ROOT/install/$agent.ps1" | tr -d ' ')
+        [ "$(tail -n 1 "$REPO_ROOT/install/$agent.ps1")" = 'Invoke-Installer' ] \
+            || fail_with "the last line of $agent.ps1 is not what this test cuts: $(tail -n 1 "$REPO_ROOT/install/$agent.ps1")"
+        # From the line's last letter gone to the whole line gone. (One byte
+        # short is the line without its newline, which is the whole installer.)
+        for n in 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17; do
+            head -c $((size - n)) "$REPO_ROOT/install/$agent.ps1" > "$TESTDIR/cut.ps1"
+            : > "$FAKE_DOCKER_LOG"
+            run "$PWSH" -NoProfile -File "$TESTDIR/cut.ps1" -NoPathEdit
+            [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "$agent.ps1 cut $n bytes short ran docker: $(cat "$FAKE_DOCKER_LOG")"
+            [ ! -e "$HOME/bin" ] && [ ! -e "$HOME/state" ] && [ ! -e "$HOME/$agent-sandbox" ] && [ ! -e "$SANDBOX_FAKE_USERPATH_FILE" ] \
+                || fail_with "$agent.ps1 cut $n bytes short wrote something: $(ls -A "$HOME")"
+        done
+        # And as it is documented to be run, through iex, at the cut that ran.
+        head -c $((size - 3)) "$REPO_ROOT/install/$agent.ps1" > "$TESTDIR/cut.ps1"
+        run "$PWSH" -NoProfile -Command "iex (Get-Content -Raw -LiteralPath '$TESTDIR/cut.ps1')"
+        [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "$agent.ps1 cut 3 bytes short, through iex, ran docker: $(cat "$FAKE_DOCKER_LOG")"
+        [ ! -e "$HOME/bin" ] && [ ! -e "$HOME/state" ] || fail_with "$agent.ps1 cut 3 bytes short, through iex, wrote something: $(ls -A "$HOME")"
+    done
+}
+
+# --- an install that v1.8.1 recorded by a relative name, removed ---------------
+
+@test "ps: -Uninstall of an install recorded by a relative name removes nothing from the usual places either" {
+    # Nothing of that install is in them: a launcher, a shim and a Dockerfile
+    # there are somebody's own. The bash installer leaves them too.
+    ps_install codex
+    assert_success
+    local m="$HOME/state/codex.manifest"
+    sed -e 's|^bin_dir=.*|bin_dir=tools|' -e 's|^src_dir=.*|src_dir=src|' "$m" > "$m.new" && mv "$m.new" "$m"
+    printf 'mine\n' > "$HOME/bin/codex-sandbox.ps1"
+    printf 'mine\n' > "$HOME/bin/codex-sandbox.cmd"
+    printf 'FROM mine\n' > "$HOME/codex-sandbox/Dockerfile"
+    printf 'mine = true\n' > "$HOME/codex-sandbox/config.toml"
+    : > "$FAKE_DOCKER_LOG"
+    ps_install codex -Uninstall
+    assert_success
+    assert_output_contains 'warning: the last install recorded tools, a relative name'
+    [ "$(cat "$HOME/bin/codex-sandbox.ps1")" = mine ] || fail_with "a launcher that is not that install's was removed"
+    [ "$(cat "$HOME/bin/codex-sandbox.cmd")" = mine ] || fail_with "a shim that is not that install's was removed"
+    [ "$(cat "$HOME/codex-sandbox/Dockerfile")" = 'FROM mine' ] || fail_with "a Dockerfile that is not that install's was removed"
+    [ "$(cat "$HOME/codex-sandbox/config.toml")" = 'mine = true' ] || fail_with "a config.toml that is not that install's was removed"
+    # The image and the manifest go as always.
+    assert_docker_ran 'image rm codex-sandbox-testuser'
+    assert_file_missing "$m"
+    # With the directories named, they are the ones meant, relative or not.
+    ps_install codex
+    assert_success
+    sed -e 's|^bin_dir=.*|bin_dir=tools|' -e 's|^src_dir=.*|src_dir=src|' "$m" > "$m.new" && mv "$m.new" "$m"
+    ps_install codex -Uninstall -Prefix "$HOME/bin" -SrcDir "$HOME/codex-sandbox"
+    assert_success
+    refute_output_contains 'relative name'
+    assert_file_missing "$HOME/bin/codex-sandbox.ps1"
+    assert_file_missing "$HOME/codex-sandbox/Dockerfile"
+}
+
+# --- lines of the launcher that nothing held -----------------------------------
+
+@test "ps launcher: --sandbox-ro on a drive that is not there says the path does not exist" {
+    # PowerShell throws for a path on a drive it does not know, where for any
+    # other path that is not there it only says no.
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-ro 'Q:\data'
+    assert_status 1
+    assert_output_contains 'sandbox: --sandbox-ro: Q:\data does not exist'
+    refute_output_contains 'Cannot find drive'
+    refute_output_contains 'DriveNotFound'
+    refute_docker_ran 'docker run'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-ro 'Q:\data' --sandbox-doctor
+    assert_output_contains 'Q:\data REFUSED — does not exist'
+}
+
+@test "ps launcher: what the caller handed git on its own account still reaches the helper" {
+    # GIT_CONFIG_PARAMETERS is where git keeps a caller's `-c key=value`, and
+    # where the launcher hands the user's own credential settings over. The
+    # caller's go first, and stay: a helper may read one of them.
+    ps_real_git
+    git config --global credential.helper "!f(){ echo username=\$(git config --get sandbox.who); echo password=pw; }; f"
+    GIT_CONFIG_PARAMETERS="'sandbox.who=ada'" run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_USER=ada"
+    container_env_has "SANDBOX_GIT_TOKEN=pw"
+}

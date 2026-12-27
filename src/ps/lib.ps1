@@ -393,6 +393,7 @@ function Test-Installed { Test-Path -LiteralPath (Get-ManifestPath) -PathType Le
 # that is renamed or a profile that moves leaves them naming nothing. The
 # usual place is used then, as v1.8.1 used it, and said. (For -Check and
 # -Uninstall too, which look where an install would go.)
+$script:UnknownDirs = @()
 function Get-InstallDir {
     param([string]$Given, [string]$Key, [string]$Default)
     if ($Given) { return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Given) }
@@ -403,6 +404,9 @@ function Get-InstallDir {
     # directory this run is started in, a project's own src\Dockerfile.
     if (-not [System.IO.Path]::IsPathFullyQualified($recorded)) {
         Warn "the last install recorded $recorded, a relative name, which names no place from here: $Default is used. What is in the old place is left there."
+        # -Uninstall removes nothing from the usual place for it: that install
+        # put nothing there, so what is there is somebody's own.
+        $script:UnknownDirs += $Key
         return $Default
     }
     if (Test-Path -LiteralPath $recorded -PathType Container) { return $recorded }
@@ -773,7 +777,11 @@ changed and rebuilds the image only when the Dockerfile changed.
 
 # ---- modes ----------------------------------------------------------------
 
-function Invoke-Install {
+# Not Invoke-Install: the file's last line is Invoke-Installer, and a download
+# cut a few bytes short would end in the name of this function, which would
+# then run without the check of the PowerShell it is running under. No
+# function here may have a name that the last line begins with.
+function Install-Sandbox {
     Assert-Windows
     Assert-Wsl2
     Assert-Programs
@@ -856,10 +864,14 @@ function Invoke-Check {
     $other = Get-OtherLauncher
     if ($other) { Write-Host "  launcher on PATH    $other comes first, and is not the one installed: typing $script:LauncherName runs it"; $rc = 1 }
 
+    $batch = $false
     foreach ($name in @('docker', 'git', 'gh')) {
         $file = Get-BatchFile $name
-        if ($file) { Write-Host ("  {0,-19} a batch file ({1}): the launcher refuses one" -f $name, $file); $rc = 1 }
+        if ($file) { Write-Host ("  {0,-19} a batch file ({1}): the launcher refuses one" -f $name, $file); $rc = 1; $batch = $true }
     }
+    # And the report ends here: what follows would run docker, and one of
+    # these is not run, by this either.
+    if ($batch) { return 1 }
     if (-not (Test-HaveCommand 'docker')) { Write-Host "  docker              not installed"; return 1 }
     & docker info 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Host "  docker              installed but unreachable"; return 1 }
@@ -902,12 +914,19 @@ function Invoke-Uninstall {
     }
     Step "Removing the $script:AgentName sandbox"
 
-    foreach ($f in @((Join-Path $script:BinDirPath "$script:LauncherName.ps1"),
-                     (Join-Path $script:BinDirPath "$script:LauncherName.cmd"),
-                     (Join-Path $script:SrcDirPath 'Dockerfile'))) {
+    # Not from a directory that stands in for one the manifest names by a
+    # relative name (Get-InstallDir): the image and the manifest go, and the
+    # files stay where that install put them, wherever that was.
+    $files = @()
+    if ($script:UnknownDirs -notcontains 'bin_dir') {
+        $files += @((Join-Path $script:BinDirPath "$script:LauncherName.ps1"),
+                    (Join-Path $script:BinDirPath "$script:LauncherName.cmd"))
+    }
+    if ($script:UnknownDirs -notcontains 'src_dir') { $files += @(Join-Path $script:SrcDirPath 'Dockerfile') }
+    foreach ($f in $files) {
         if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force; Ok "removed $f" }
     }
-    Remove-AgentExtra
+    if ($script:UnknownDirs -notcontains 'src_dir') { Remove-AgentExtra }
 
     if ((Test-HaveCommand 'docker') -and (Test-DockerImage $script:Image)) {
         & docker image rm $script:Image 2>&1 | Out-Null
