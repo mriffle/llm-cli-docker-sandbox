@@ -35,7 +35,7 @@
 # proxy and the relay are in the image and the launcher is not, so this goes
 # up whenever how the two are started changes. Nothing older exists: this is
 # the first release with an Apptainer image.
-SIF_OLDEST=1.8.1
+SIF_OLDEST=1.9.0
 
 # APPTAINER_MIN, the oldest Apptainer a session can be run on, and
 # APPTAINER_FLAGS, the options every container gets, are the installer's as

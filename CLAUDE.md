@@ -4,12 +4,14 @@ Docker sandboxes for running Claude Code and Codex CLI in full-autonomy mode,
 delivered as four `curl | bash` / `irm | iex` installers. `README.md` is the
 user-facing guide; this file is for anyone changing the code.
 
-A second runtime, Apptainer, is being added on the branch `apptainer-runtime`
-for machines where Docker is not allowed. `APPTAINER-PLAN.md` is its design
-and its record: read the status block at its top before touching anything
-with "apptainer" in its name. As of M2 the installer sets it up
-(`--runtime apptainer`) and the launcher starts sessions under it
-(`--sandbox-runtime=apptainer`). It is not released: `main` has none of it.
+Since v1.9.0 there is a second runtime, Apptainer, for machines where Docker
+is not allowed: the installer sets it up (`--runtime apptainer`) and the
+launcher starts sessions under it (`--sandbox-runtime=apptainer`).
+`APPTAINER-PLAN.md` is its design and the record of how it was built and
+reviewed: read the "Status now" at its top before touching anything with
+"apptainer" in its name. Its section 12, "After v1.9.0", lists what is known
+to be wanted and was put off, the owner's own follow-ups first: look there
+before starting something new, and add to it what you put off.
 
 Neither ever picks Apptainer by itself, and neither falls back from one
 runtime to the other. No runtime named means Docker, on every machine, and
@@ -203,9 +205,9 @@ SANDBOX_FAKE_UNAME_S=Darwin bats tests/unit tests/integration
 `e2e` (real Docker), `apptainer` (real Apptainer), `windows-smoke` (real
 PowerShell). The `apptainer` job is pinned to `ubuntu-24.04` with the
 Apptainer project's PPA: on `ubuntu-latest` (26.04) Ubuntu's own package
-comes without the AppArmor profile it needs and can run nothing. The workflow
-does not start by itself on the work branch; run it by hand there with
-`gh workflow run test.yml --ref apptainer-runtime`. Every job is
+comes without the AppArmor profile it needs and can run nothing. On a branch
+that has no pull request the workflow does not start by itself; run it by
+hand with `gh workflow run test.yml --ref BRANCH`. Every job is
 time-boxed, and `tools/test.sh` time-boxes each bats run, because a wedged
 test process otherwise hangs a job until the six-hour limit
 (`SANDBOX_TEST_TIMEOUT` overrides the default).
