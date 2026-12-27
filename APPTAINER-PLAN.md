@@ -235,11 +235,20 @@
 > given a default session the user namespace it is denied. Closed, with a
 > rule in the filter. For the rest: a purge that said "removed" of a login
 > kept through a link and left it, and a README that said to customise a
-> file the installer puts back. Fixed, with what else the round found. Four
-> rounds have each found something significant, each narrower than the
-> last; a fifth is the last the brief allows before stopping to say what
-> keeps turning up. Nine matters are with the owner (§8.9). Nothing is
-> released.
+> file the installer puts back. Fixed, with what else the round found.
+> **Round 5 was the last the brief allows**, and it came out split. For the
+> Apptainer runtime:
+> "Yes, I would release what I reviewed", no way found for a session to reach
+> what it should not, and one thing to do before a tag: the filter used with
+> `--sandbox-apptainer` was not checked to be in force, where round 4 had
+> made that check for the ordinary one and three documents said it was made.
+> For the rest: "not quite", for two small things, both left by earlier
+> rounds' fixes: a directory that v1.8.1 recorded by a relative name was read
+> back against whatever directory the next run started in, and round 4's
+> change for cmd.exe split a word with a comma typed in a PowerShell window.
+> All fixed. No sixth round was started: the brief says to stop here and tell
+> the owner what keeps turning up, and §8.9 ends with that. Nine matters are
+> with the owner (§8.9). Nothing is released.
 
 ---
 
@@ -996,6 +1005,28 @@ implementer's:
     killed by the launcher's own cleanup (it would find nothing left to do);
     the proxy's `umask` before it listens (the socket is in a directory only
     its owner can enter, and is `chmod`ed as soon as it exists).
+- **In the fifth review's fifth round (§8.9).** On the same footing:
+  - **A relative path in a manifest is "not known"**, not "relative to
+    here": the default is used, with a warning, and what the old install
+    left where it was typed is not looked for. Making it absolute is not
+    possible: nothing recorded which directory it was typed in.
+  - **A login whose link cannot be read is left**, by a purge and by
+    `--sandbox-delete-profile`, and said to be. Opening the far end
+    (`chmod`) and deleting it was the other way, and would be the installer
+    changing the mode of a directory it cannot name.
+  - **The list before a purge's question is shown under `--quiet`.**
+  - **The nesting probe asks about the filter in the same container**, and
+    a nested filter that is not in force refuses the launch and fails
+    doctor, as the ordinary one does since round 4.
+  - **A session directory on a filesystem without locks is refused, with
+    the reason and `SANDBOX_SESSION_DIR`.** Going on without the lock, as
+    where there is no `flock` program, was the other way: the sweep of
+    another launch could then not tell a live session's directory from a
+    dead one.
+  - **The uninstall's closing note about the PATH line is left as v1.8.1
+    has it**, which is never printed (it asks the manifest it has just
+    removed). Printing it changes what a v1.8.1 user sees at every
+    uninstall, and a parity test holds that output whole.
 
 ## 3. What was measured (evidence)
 
@@ -2568,6 +2599,21 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
     `--sandbox-upgrade -Name:Value` is read as typed.
   - The README says that under `--sandbox-tmux` the `GH_TOKEN` a session
     gets is the tmux server's. Nothing in the code changed.
+- **From the fifth review's fifth round (§8.9):**
+  - **An install made by v1.8.1 with a relative `--prefix` or `--src-dir`**
+    (they were recorded as typed): an install, `--check` and `--uninstall`
+    print a warning that the name says nothing from here, and use the
+    default directories. A plain upgrade lands where v1.8.1's did.
+    `--uninstall` no longer removes a launcher or a Dockerfile by such a
+    name; v1.8.1 removed whatever had that name under the directory it was
+    started in. Codex's launcher no longer rebuilds from a relative source
+    directory, which was the project's own: it looks in the default one,
+    and says to run the installer when nothing is there. Both installers
+    and both Codex launchers.
+  - `--uninstall --purge --quiet` shows the list of what it is about to
+    delete. v1.8.1 asked the question without it.
+  - `SANDBOX_RUNTIME` set to a name that is no runtime stops a launch, and
+    says which names there are. v1.8.1 did not read the variable.
 - **From M2, and each held by a test that names it**
   (`tests/integration/docker-differences.bats`):
   - `--sandbox-help` has every line it had, in order, and more: two
@@ -2661,7 +2707,7 @@ Rules 1 and 2 are the installer's, and M1's to test.
 | Control | Docker | Apptainer mode |
 |---|---|---|
 | Host home and secrets not mounted | not mounted | `--containall` (default exposure is unsafe), and `--no-mount bind-paths,hostfs`: a site can have every filesystem of the host mounted into a container (`mount hostfs = yes`), which the second of those switches off (§8.9) |
-| The system-call filter is in force | always: the daemon's | A container started with the session's filter is asked at every launch whether it is under one (`Seccomp: 2`), with the namespaces below: Apptainer takes a file that says nothing for no filter, and the file is in the user's own directory (§8.9) |
+| The system-call filter is in force | always: the daemon's | A container started with the session's filter is asked at every launch whether it is under one (`Seccomp: 2`), with the namespaces below: Apptainer takes a file that says nothing for no filter, and the file is in the user's own directory. With `--sandbox-apptainer` the container that is asked for a namespace is asked the same under the nested filter, which is the one that session gets (§8.9) |
 | A process and an IPC namespace of its own | always | `--containall` asks for both, and a site's `apptainer.conf` can refuse either (`allow pid ns = no`). A container is asked at install, at every launch and by doctor, and a machine that does not give them is refused (§8.9) |
 | Host environment isolation | only `-e` | every variable but six un-exported (never `env -i`, which would put values on a command line; §10), exported functions too, plus `--containall` and `--no-eval` |
 | Capabilities, `no_new_privs` | `--cap-drop=ALL`, `no-new-privileges` | default 0 and 1, plus `--no-privs` |
@@ -4188,6 +4234,137 @@ descriptors counted one that bash 3.2 keeps for itself, on macOS. The second
 (52100860496) was cut at the `lint-and-test` job's thirty minutes during the
 second PowerShell run, with nothing failing; the job has forty-five now.
 
+#### Round 5, of the branch at `6b0fd02`
+
+Two more reviewers that had seen none of it, briefed as before. This is the
+fifth round, and the brief's limit.
+
+**The verdicts.** For the Apptainer runtime: "Yes, I would release what I
+reviewed. I found no way for a session to be given or to reach anything on
+the host that it should not", with the first row below to do before a tag;
+ten ways of ending a launch tried on a real Apptainer, the filters evaluated
+again with an evaluator of the reviewer's own, 31 lines taken out one at a
+time. For the rest: "Not quite as it stands: two small things should be
+fixed first", the first two rows of the second table; no way found for a
+project or a login to reach the host, and on bash no difference for a Docker
+user that §5.10 does not list, over 67 launcher and 32 installer scenarios
+side by side with v1.8.1.
+
+*The Apptainer runtime:*
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| **The filter used with `--sandbox-apptainer` was never checked to be in force.** Round 4's check is made under the ordinary filter, and the nested one is swapped in after it; the nesting probe asks only for a namespace, which no filter at all allows too. With `{}` for the nested file, a session started unfiltered and doctor said "ok". The plan's §6, the README and the manual each said the check is made. The file is the user's own: nothing a session can write. | Run, on Apptainer 1.4.5: `Seccomp: 0` in the session. | The nesting probe asks the same container whether it is under the filter; a launch is refused and doctor fails when it is not. |
+| A session directory on a filesystem that gives no file locks refused every launch with "cannot create a session directory" and no reason, and left five files each time. | Run with a `flock` that fails; that a cluster filesystem answers so was read, not met. | Refused once, with the reason and `SANDBOX_SESSION_DIR`; nothing left. |
+| The launcher's reading of a login's mode through a link (`stat -L`), which CLAUDE.md claims for the launcher and the installer, was held for the installer only. | Taken out in a copy. | A test. |
+| The docs: Appendix B said "bit 8" for a flag of value 8; the README's list of what is touched outside the install left out the directory sessions keep their files in. | Read. | Corrected. |
+
+*Docker, the installers, PowerShell and the docs:*
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| **A directory that v1.8.1 recorded by a relative name was read back against the directory the next run started in.** v1.8.1 wrote `--prefix tools --src-dir src` into the manifest as typed and never read it; round 2 made the installer go back to what the manifest remembers. A plain upgrade started in a project overwrote the project's own `src/Dockerfile` (keeping a `.bak`) and wrote a launcher into its `tools/`; PowerShell's `-Uninstall` deleted them. That Codex's launcher builds from such a `src` after a release, and that `--uninstall` removes by such a name, are v1.8.1's too. | Run, v1.8.1 and this tree side by side. | A path from the manifest is used only when it begins at the root; otherwise the default is, and said. Nothing is removed, and nothing built, by a relative name. Both installers, both Codex launchers. |
+| **Typed in a PowerShell window, a word with a comma in it was split**: `--allowedTools Read,Write` reached the agent as two words, and `--sandbox-ro d1,d2 -p x` mounted `d1` and handed the agent `d2`. New in round 4, with the change for words from cmd.exe. | Run, old and new side by side. | A word that is a list stays one word, as v1.8.1 passed it. |
+| `--uninstall --purge --quiet` asked "Delete them?" without the list, and then deleted what a login's link led to, unnamed. A purge still said "removed" of a login whose link leads to a directory that cannot be entered, which a session can make of its own login. Both in round 4's fix. | The first run; the second run in its parts, since the reviewer's whole scenario was stopped by the harness. | The list is shown under `--quiet`; such a link is left, and said to be. |
+| `--sandbox-upgrade -Switch:$false` had no test that fails without it. | Changed in a copy. | One. |
+| The docs: `--sandbox-apptainer` under Apptainer "works as under Docker", where with no Apptainer in the image it is a refusal there and a warning under Docker; "everything the installer prints goes to stderr", where `--check` and `--version` answer on stdout; the PATH line goes into a login file "when that file exists", where `~/.profile` is made when none does; "HTTPS remotes only", where an `http://` origin is read for its host. The last three in v1.8.1 too. | Run, but the last, which was read. | Each sentence corrected. |
+
+**Set aside, with the reason:**
+
+- **A launcher whose process group is killed in its first second can leave
+  an orphaned `squashfuse_ll`**, which keeps the image file open until the
+  machine restarts. The containers that are only asked something (the
+  namespace check, the GPU and nesting probes) run in the launcher's own
+  process group, and Apptainer's FUSE helper has one of its own. Run: one
+  kill in six, at half a second. Starting those under `setsid` is the cure;
+  it changes how every probe is started and was not done unreviewed. A
+  killed Docker client leaves its whole container.
+- **After a killed launcher, another launch's sweep can remove the session
+  directory while the watcher is still ending the session** (about nine
+  seconds): the watcher gives up the session lock. Read, not run.
+- **Two source directories for the two runtimes** (`--src-dir A`, then
+  `--runtime apptainer --src-dir B`) leave `--check` saying the Dockerfile
+  is missing, and the next plain run writes a second one. Run. Fix
+  afterwards, said the reviewer; it wants Docker's directory taken from
+  `dockerfile=`.
+- **With `--sandbox-apptainer`, Codex's install container runs under the
+  nested filter too.** Wider than it needs; the proxy keeps the ordinary one.
+- **`SANDBOX_FAKE_KEEP_ENV` and `SANDBOX_FAKE_MOUNTINFO` weaken a session
+  when they are in the launcher's environment.** Test seams; a session
+  cannot set them, the user can.
+- **Four lines of the launcher with no test**: the input copier ended by a
+  killed launcher's cleanup; `< /dev/null` for a container that asks about a
+  login; the watcher's own output redirected; `chmod 644` of a new image.
+- **PowerShell `-Uninstall` removes any `Dockerfile` in the source
+  directory**, header or not, and `--sandbox-rw` does not refuse
+  `Documents\PowerShell`, whose profile runs at every start. Both v1.8.1's;
+  the second would be a new refusal, and is the owner's.
+- **The uninstall's closing note about the PATH line is never printed**
+  (v1.8.1's; §2.3).
+- Smaller: a C1 control character (U+009B) is not among those doctor takes
+  out of a name; following the new warning's advice (`--prefix` to the old
+  launcher's directory) says "modified locally" once and keeps a `.bak`;
+  doctor prints "nested containers ok" below "apptainer in image no"; every
+  lock file's name has a stray `_` after the host's name.
+
+**What was run after round 5's fixes** (the same machine):
+
+- `tools/test.sh build lint unit intg`, in a copy of the tree: the build
+  check and lint pass; 182 unit and 812 integration tests, 173 of them
+  the PowerShell file. One failed, here and in the Darwin sweep, and it was
+  right to: this round's own change to `--uninstall` took an empty
+  `dockerfile=` in the manifest for no value at all, and removed a
+  Dockerfile somebody keeps in the source directory. A test from round 4
+  holds that. Corrected, and the three installer files run again whole,
+  both ways (116 and 101, and 217 in the sweep); the rest was not rerun.
+- The Darwin sweep of the unit and integration tiers: 994 of 994, with that correction.
+- `tools/test.sh e2e-apptainer`: 57 of 57 on Apptainer 1.4.5, the nested
+  filter that says nothing among them. `tools/test.sh e2e`: 76 of 76 against
+  real Docker.
+- The PowerShell file whole under pwsh 7.3.12, 7.4.6 and 7.6.11, and
+  `tests/windows/launcher.ps1` on real Windows under Windows PowerShell 5.1,
+  pwsh 7.3.12 and pwsh 7.6.11.
+- **Each new test against the code without its line:** 9 runs for the bash
+  installer and launcher, 4 for PowerShell, 4 for the Apptainer launcher in
+  the integration tier, and one in a real session. All failed.
+- **Not run:** a filesystem that gives no locks; a real v1.8.1 install with
+  a relative directory on Windows (the manifest was edited to be one); a
+  real cluster; a logged-in session. **And no reviewer has seen round 5's
+  fixes.**
+
+#### Where the loop stands after five rounds
+
+Every round found something that counts as significant by the brief's own
+list, so by the brief there is no sixth, and this is what keeps turning up:
+
+1. **The round before.** In each of rounds 2 to 5, about half of what
+   counted was in an earlier round's fix: done for one case and not for its
+   neighbour, or with a side effect. Files passed to a session, then pipes.
+   Links on Linux, then the kind of link WSL makes on Windows. `--prefix`
+   remembered, then a home that moved, then a relative name. A purge
+   through a link, then a link that cannot be read. Words from cmd.exe, then
+   a comma typed in a window. The filter checked, then the nested filter.
+   Each fix was reviewed only by the round after it, and round 5's by none:
+   one of them broke a test of round 4's on the way in (above), which is the
+   same thing happening again, caught this time by the suite.
+2. **Old state read in a new way.** The branch reads things v1.8.1 only
+   wrote, or that a session or a site controls: the manifest, links, git's
+   configuration, a site's `apptainer.conf`. Each new reader has needed a
+   rule for every value the old writer could have left.
+3. **What only a kind of machine shows.** A tunnel module, a filesystem
+   without locks, a site that withholds a namespace, a kernel request with
+   an old number. Found by reading, on one WSL2 machine; the owner's cluster
+   was last run on 2026-12-23, before any of this review's changes.
+4. **Lines no test holds.** Ten to twenty a round, different ones each
+   time, since each reviewer chooses its own to take out. On about 56,000
+   added lines that will not run dry.
+5. **A sentence a little stronger than the code.** A handful each round.
+
+What has not turned up again: a way for a session to reach the host. Round 1
+ran one, round 2 ran another, round 3 found a session that outlived its
+launcher, round 4 read one that it did not run, and round 5 found none; the
+last two reviewers of the Apptainer runtime both said so in those words.
+
 ## 9. Testing
 
 - **Fake `apptainer`** (`tests/fixtures/fakebin/apptainer`), modelled on the fake
@@ -4668,8 +4845,8 @@ installer; it is not generated at install time, which has no python.
    one the first measurements used and does not have it.
 
 7. **Since the fifth review's fourth round (§8.9):** take `seccomp` out of
-   its allow list too, and allow it only while bit 8 of its second argument
-   (`SECCOMP_FILTER_FLAG_NEW_LISTENER`) is clear. Every filter on a process
+   its allow list too, and allow it only while the bit of value 8 in its
+   second argument (`SECCOMP_FILTER_FLAG_NEW_LISTENER`, bit 3) is clear. Every filter on a process
    is run and the lowest answer wins, and "ask a listener"
    (`SECCOMP_RET_USER_NOTIF`) is lower than step 3's TRACE. A session could
    install a filter of its own that sends `clone3` to a listener, and answer
