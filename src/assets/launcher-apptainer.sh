@@ -1557,7 +1557,7 @@ apptainer_list_one() {
         'Not logged in'*) status='not logged in' ;;
     esac
     printf '%s\n' "$status" | while IFS= read -r line; do
-        [ -z "$line" ] || printf '                 %s\n' "$line"
+        [ -z "$line" ] || printf '                 %s\n' "$(shown "$line")"
     done
 }
 

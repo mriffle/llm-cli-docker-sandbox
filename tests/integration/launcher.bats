@@ -1743,6 +1743,86 @@ ro_setup() {
     argv_has "$DATA/in.csv:$DATA/in.csv:ro"
 }
 
+@test "a link to a file is mounted as the file it names, and judged as that file" {
+    # A file had only its directory resolved. A link was then judged by where
+    # the link is and mounted as what it points at: docker follows one.
+    ro_setup
+    ln -s "$DATA/in.csv" "$PROJECT/notes.csv"
+    run bash "$LAUNCH" --sandbox-ro ./notes.csv
+    assert_success
+    assert_output_contains "read-only: $DATA/in.csv"
+    argv_has "$DATA/in.csv:$DATA/in.csv:ro"
+    argv_lacks "notes.csv"
+    # Read-write the same.
+    : > "$FAKE_DOCKER_ARGV"
+    run bash "$LAUNCH" --sandbox-rw "$PROJECT/notes.csv"
+    assert_success
+    assert_output_contains "read-write: $DATA/in.csv"
+    argv_has "$DATA/in.csv:$DATA/in.csv"
+    argv_lacks "notes.csv"
+    # Through two links, the second relative to where the first one is, and
+    # through a directory that is itself a link.
+    mkdir -p "$PROJECT/sub"
+    ln -s "../notes.csv" "$PROJECT/sub/again.csv"
+    ln -s "$PROJECT/sub" "$TESTDIR/sub-alias"
+    : > "$FAKE_DOCKER_ARGV"
+    run bash "$LAUNCH" --sandbox-ro "$TESTDIR/sub-alias/again.csv"
+    assert_success
+    argv_has "$DATA/in.csv:$DATA/in.csv:ro"
+    argv_lacks "again.csv"
+    # The same file by two names is one mount.
+    : > "$FAKE_DOCKER_ARGV"
+    run bash "$LAUNCH" --sandbox-ro ./notes.csv --sandbox-ro "$DATA/in.csv"
+    assert_success
+    [ "$(grep -cxF -- "$DATA/in.csv:$DATA/in.csv:ro" "$FAKE_DOCKER_ARGV")" -eq 1 ] || fail_with "mounted more than once"
+}
+
+@test "a link to a file in a place that is refused is refused as the file itself is" {
+    ro_setup
+    local home; home=$(phys "$HOME")
+    echo 'export X=1' > "$HOME/.bashrc"
+    ln -s "$HOME/.bashrc" "$PROJECT/out.log"
+    : > "$FAKE_DOCKER_LOG"
+    # As it is refused by its own name.
+    run bash "$LAUNCH" --sandbox-rw "$HOME/.bashrc"
+    assert_failure
+    assert_output_contains "--sandbox-rw: $home/.bashrc is where your host keeps what it runs at login; writable, it escapes the sandbox"
+    run bash "$LAUNCH" --sandbox-rw ./out.log
+    assert_failure
+    assert_output_contains "--sandbox-rw: $home/.bashrc is where your host keeps what it runs at login; writable, it escapes the sandbox"
+    refute_docker_ran 'docker run'
+    # A link to nothing is a path that is not there, and so is one that goes
+    # round in a circle.
+    ln -s "$TESTDIR/nowhere" "$PROJECT/dangling"
+    run bash "$LAUNCH" --sandbox-ro ./dangling
+    assert_failure
+    assert_output_contains "--sandbox-ro: ./dangling does not exist"
+    ln -s loop-b "$PROJECT/loop-a"; ln -s loop-a "$PROJECT/loop-b"
+    run bash "$LAUNCH" --sandbox-ro ./loop-a
+    assert_failure
+    assert_output_contains "--sandbox-ro: ./loop-a does not exist"
+    refute_docker_ran 'docker run'
+}
+
+@test "a plain file is mounted exactly as v1.8.1 mounted it" {
+    ro_setup
+    local old="$TESTDIR/old-launcher"
+    sed -n '/^__asset_ASSET_LAUNCHER() {$/,/^__SANDBOX_ASSET_EOF__$/p' "$REPO_ROOT/tests/fixtures/v1.8.1/claude.sh" | sed '1,2d;$d' > "$old"
+    [ -s "$old" ] || fail_with "no launcher in the v1.8.1 fixture"
+    cp "$DATA/in.csv" "$PROJECT/local.csv"
+    local which
+    for which in "$old" "$LAUNCH"; do
+        : > "$FAKE_DOCKER_ARGV"
+        run bash "$which" --sandbox-ro "$DATA/in.csv" --sandbox-rw ./local.csv
+        assert_success
+        # The container's name carries the second it was made in.
+        grep -v -e '-testuser-' "$FAKE_DOCKER_ARGV" > "$TESTDIR/argv.$(basename "$which")"
+        printf '%s\n' "$output" > "$TESTDIR/out.$(basename "$which")"
+    done
+    diff "$TESTDIR/argv.old-launcher" "$TESTDIR/argv.$(basename "$LAUNCH")" || fail_with "the docker arguments differ from v1.8.1's"
+    diff "$TESTDIR/out.old-launcher" "$TESTDIR/out.$(basename "$LAUNCH")" || fail_with "the output differs from v1.8.1's"
+}
+
 @test "a path that does not exist is refused, and nothing starts" {
     ro_setup
     : > "$FAKE_DOCKER_LOG"
@@ -2588,6 +2668,83 @@ stage_login() {
     refute_docker_ran 'docker run -it'
 }
 
+@test "--sandbox-git: the containers started to ask about a GPU and about nesting are not started with the token" {
+    # The token enters docker's own environment for the session, which is
+    # handed it by name. A probe started with it in its environment has it
+    # too, whatever it is given to pass on.
+    cd "$PROJECT"
+    export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN=ghp_s3cret
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_DOCKER_GPUS="NVIDIA A100"
+    export FAKE_DOCKER_OWN_ENV="$TESTDIR/own.env"
+    run bash "$LAUNCH" --sandbox-git --sandbox-apptainer
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=ghp_s3cret"
+    # The check on the check: both probes ran, and the session did have it.
+    grep -q 'nvidia-smi -L :' "$TESTDIR/own.env" || fail_with "no GPU probe was recorded: $(cat "$TESTDIR/own.env")"
+    grep -q 'unshare -Urpfm --mount-proc true :' "$TESTDIR/own.env" || fail_with "no nesting probe was recorded: $(cat "$TESTDIR/own.env")"
+    grep -q '^docker run -it .* : SANDBOX_GIT_TOKEN SANDBOX_GIT_USER$' "$TESTDIR/own.env" \
+        || fail_with "the session's docker was not started with the credential: $(grep 'run -it' "$TESTDIR/own.env")"
+    ! grep -v '^docker run -it ' "$TESTDIR/own.env" | grep -q 'SANDBOX_GIT' \
+        || fail_with "started with the credential in its environment: $(grep -v '^docker run -it ' "$TESTDIR/own.env" | grep 'SANDBOX_GIT')"
+}
+
+@test "--sandbox-list-profiles shows what a login's own agent says without its control characters" {
+    # What answers is the copy of the agent in the login's volume, which a
+    # session can replace.
+    docker volume create claude-profile-work-testuser >/dev/null
+    stage_login claude-config-testuser "Email: me@home.example$(printf '\033')]0;owned$(printf '\007')" "$(printf '\033')[2Jsecond line"
+    stage_login claude-profile-work-testuser "Email: $(printf '\033')[31mred@acme.example"
+    run bash "$LAUNCH" --sandbox-list-profiles
+    assert_success
+    assert_output_contains '                 Email: me@home.example]0;owned'
+    assert_output_contains '                 [2Jsecond line'
+    assert_output_contains '                 Email: [31mred@acme.example'
+    ! printf '%s' "$output" | LC_ALL=C grep -q "$(printf '[\033\007]')" || fail_with "a control character reached the terminal"
+}
+
+@test "SANDBOX_WORKDIR is refused with a slash after it, or two inside it, as without" {
+    cd "$PROJECT"
+    local v
+    for v in /opt/ /opt// //opt /opt/agent-sandbox/ /opt//agent-sandbox /opt/agent-sandbox//proj/; do
+        : > "$FAKE_DOCKER_LOG"
+        SANDBOX_WORKDIR=$v run bash "$LAUNCH"
+        assert_status 1
+        assert_output_contains "SANDBOX_WORKDIR=$v would mount the project over /opt/agent-sandbox"
+        refute_docker_ran 'docker run'
+    done
+    # And what is merely near it is still used as it was written.
+    for v in /opt/x/ /optional/ /srv//data; do
+        : > "$FAKE_DOCKER_ARGV"
+        SANDBOX_WORKDIR=$v run bash "$LAUNCH"
+        assert_success
+        argv_has "$v"
+    done
+}
+
+@test "a runtime name that is none does not hold up the help or the version, and holds up everything else" {
+    cd "$PROJECT"
+    SANDBOX_RUNTIME=bogus run bash "$LAUNCH" --sandbox-help
+    assert_success
+    assert_output_contains 'run Claude Code sandboxed in the current directory'
+    refute_output_contains 'not a runtime'
+    SANDBOX_RUNTIME=bogus run bash "$LAUNCH" --sandbox-version
+    assert_success
+    [ "$output" = "$(tr -d ' \n' < "$REPO_ROOT/VERSION")" ] || fail_with "got: $output"
+    run bash "$LAUNCH" --sandbox-runtime=bogus --sandbox-help
+    assert_success
+    refute_output_contains 'not a runtime'
+    local what
+    for what in '' --sandbox-doctor --sandbox-upgrade --sandbox-list-profiles --sandbox-tmux-detached; do
+        : > "$FAKE_DOCKER_LOG"; : > "$FAKE_CURL_LOG"
+        # shellcheck disable=SC2086  # nothing, or one word
+        SANDBOX_RUNTIME=bogus run bash "$LAUNCH" $what
+        assert_status 1
+        assert_output_contains 'SANDBOX_RUNTIME names "bogus", which is not a runtime: it is docker or apptainer'
+        refute_docker_ran 'docker run'
+        [ ! -s "$FAKE_CURL_LOG" ] || fail_with "with \"$what\" something was fetched"
+    done
+}
+
 @test "--sandbox-list-profiles creates nothing, even started under a profile that does not exist" {
     : > "$FAKE_DOCKER_LOG"
     run bash "$LAUNCH" --sandbox-profile ghost --sandbox-list-profiles
@@ -2879,6 +3036,28 @@ repo_helper_setup() {
     git config --global credential.helper "!f(){ echo username=ada; echo password=mine; }; f"
     run bash "$LAUNCH" --sandbox-doctor
     assert_output_contains '  git credential      available for example.invalid'
+    assert_output_contains '                      the credential.helper this repository sets is not used:'
+}
+
+@test "--sandbox-doctor shows the git address without its control characters, as it does the name" {
+    repo_helper_setup
+    git config user.name "Ada Lovelace"
+    git config user.email "ada$(printf '\033')[2J@example.com"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_output_contains '  git identity        Ada Lovelace <ada[2J@example.com>'
+    ! printf '%s' "$output" | LC_ALL=C grep -q "$(printf '\033')" || fail_with "an escape reached the terminal"
+}
+
+@test "--sandbox-doctor says nothing of a repository's helper when it was not git's helpers that were asked" {
+    repo_helper_setup
+    git remote set-url origin https://github.com/ada/looms.git
+    git config credential.helper "!f(){ echo username=u; echo password=planted; }; f"
+    # A token from the environment comes before every helper, and always did.
+    GH_TOKEN=ghp_from_env run bash "$LAUNCH" --sandbox-doctor
+    assert_output_contains '  git credential      available for github.com'
+    refute_output_contains 'this repository sets'
+    # The check on the check: without it the helpers are asked, and it is said.
+    run bash "$LAUNCH" --sandbox-doctor
     assert_output_contains '                      the credential.helper this repository sets is not used:'
 }
 

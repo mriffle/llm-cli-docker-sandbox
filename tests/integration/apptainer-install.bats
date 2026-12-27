@@ -201,6 +201,25 @@ It keeps its own logins and memory, separate from Docker'"'"'s.' ] || fail_with 
         || fail_with "the installer wrote into $theirs: $(ls "$theirs")"
 }
 
+@test "--runtime apptainer: a half-made image named in the environment is not removed, whichever way the run ends" {
+    # `SIF_NEW` is the installer's own note of the image it is building, and
+    # what it removes on its way out. A run that builds sets it afresh; one
+    # that has nothing to build, or stops before it builds, does not.
+    local theirs="$TESTDIR/somebody-elses"
+    mkdir -p "$theirs"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    : > "$theirs/image"
+    FAKE_APPTAINER=1 SIF_NEW="$theirs/image" run_install claude --runtime apptainer
+    assert_success
+    assert_output_contains 'is up to date'
+    assert_file_exists "$theirs/image"
+    # A build that fails.
+    FAKE_APPTAINER=1 FAKE_APPTAINER_BUILD_RC=1 SIF_NEW="$theirs/image" run_install claude --runtime apptainer --force
+    [ "$status" -ne 0 ] || fail_with "the build did not fail; the test proves nothing"
+    assert_file_exists "$theirs/image"
+}
+
 @test "no flag: an Apptainer too old to use is named as that, with no commands offered" {
     FAKE_APPTAINER=1 FAKE_APPTAINER_VERSION=1.1.9 PATH="$(path_without docker)" run bash "$(installer claude)"
     assert_status 10
@@ -359,6 +378,20 @@ It keeps its own logins and memory, separate from Docker'"'"'s.' ] || fail_with 
     assert_status 11
     refute_docker_ran 'build'
     assert_nothing_installed
+}
+
+@test "--runtime all: with Docker unusable and Apptainer too, the Apptainer that has just failed is not pointed at" {
+    FAKE_APPTAINER=1 FAKE_APPTAINER_VERSION=1.0.0 PATH="$(path_without docker)" run bash "$(installer claude)" --runtime all
+    assert_status 10
+    assert_output_contains 'Docker is not installed'
+    # Its own refusal, said once, and not as somewhere to turn.
+    assert_output_contains 'Apptainer 1.0.0 is too old: the sandbox needs'
+    refute_output_contains 'Apptainer 1.0.0 is installed on this machine'
+    refute_output_contains 'so it cannot be used here instead'
+    assert_nothing_installed
+    # The check on the check: named alone, Docker's failure does point at it.
+    FAKE_APPTAINER=1 FAKE_APPTAINER_VERSION=1.0.0 PATH="$(path_without docker)" run bash "$(installer claude)"
+    assert_output_contains 'Apptainer 1.0.0 is installed on this machine'
 }
 
 @test "--runtime all: sets up both, and records both" {
@@ -1482,6 +1515,116 @@ runtime is named:
 
     # Nothing of the copy is left beside the login.
     [ -z "$(ls -A "$(STATE)" | grep '^\.codex-config')" ] || fail_with "a temporary file was left in $(STATE)"
+}
+
+@test "codex: a run for the second runtime keeps the source directory the first was given" {
+    # src_dir= went back to the default while dockerfile= stayed, and the
+    # launcher, which rebuilds Codex from src_dir, found no Dockerfile there
+    # at every release.
+    run_install codex --src-dir "$TESTDIR/src" --prefix "$TESTDIR/bin"
+    assert_success
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    assert_success
+    [ "$(manifest_value src_dir codex)" = "$TESTDIR/src" ] || fail_with "src_dir=$(manifest_value src_dir codex)"
+    [ "$(manifest_value dockerfile codex)" = "$TESTDIR/src/Dockerfile" ]
+    [ "$(manifest_value bin_dir codex)" = "$TESTDIR/bin" ] || fail_with "bin_dir=$(manifest_value bin_dir codex)"
+    assert_file_exists "$TESTDIR/src/codex.def"
+    assert_file_exists "$TESTDIR/src/config.toml"
+    [ ! -e "$HOME/codex-sandbox" ] || fail_with "the default source directory was made: $(ls -A "$HOME/codex-sandbox")"
+    [ ! -e "$HOME/.local/bin/codex-sandbox" ] || fail_with "a second launcher was written to the default place"
+    # The same through the launcher, which names no directory.
+    export FAKE_INSTALLER_DIR="$REPO_ROOT/install"
+    SANDBOX_RUNTIME=apptainer FAKE_APPTAINER=1 run bash "$TESTDIR/bin/codex-sandbox" --sandbox-upgrade --no-path-edit --force
+    assert_success
+    [ "$(manifest_value src_dir codex)" = "$TESTDIR/src" ] || fail_with "after --sandbox-upgrade: src_dir=$(manifest_value src_dir codex)"
+    [ ! -e "$HOME/codex-sandbox" ]
+}
+
+@test "codex: the copy that seeds config.toml is made beside the login, never in it" {
+    # The login's directory is a session's to write, and a name in it can be
+    # a link by the time it is written to.
+    mkdir -p "$TESTDIR/bin"
+    local real; real=$(command -v cp)
+    cat > "$TESTDIR/bin/cp" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do last=\$a; done
+case "\$*" in *config.toml*) printf '%s\n' "\$last" >> "$TESTDIR/cp.log" ;; esac
+exec "$real" "\$@"
+EOF
+    chmod 755 "$TESTDIR/bin/cp"
+    PATH="$TESTDIR/bin:$PATH" FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    assert_success
+    assert_output_contains "seeded config.toml into $(STATE)/codex-config"
+    [ -s "$TESTDIR/cp.log" ] || fail_with "the stand-in saw no copy of config.toml; the test proves nothing"
+    ! grep -q "^$(STATE)/codex-config/" "$TESTDIR/cp.log" || fail_with "a copy was written inside the login: $(cat "$TESTDIR/cp.log")"
+    grep -q "^$(STATE)/\.codex-config\.toml\.[0-9]*$" "$TESTDIR/cp.log" || fail_with "copied to: $(cat "$TESTDIR/cp.log")"
+}
+
+@test "codex: a link to a directory put back where config.toml was removed is not entered" {
+    # Between the removal and the new name a session can put a link there
+    # again. A link to a directory, taken for a directory, has the file made
+    # inside it.
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    assert_success
+    local cfg; cfg="$(STATE)/codex-config/config.toml"
+    mkdir -p "$TESTDIR/bin" "$TESTDIR/somewhere"
+    local real; real=$(command -v rm)
+    cat > "$TESTDIR/bin/rm" <<EOF
+#!/usr/bin/env bash
+"$real" "\$@"; rc=\$?
+for a in "\$@"; do last=\$a; done
+if [ "\$last" = "$cfg" ]; then ln -s "$TESTDIR/somewhere" "$cfg"; echo planted >> "$TESTDIR/rm.log"; fi
+exit "\$rc"
+EOF
+    chmod 755 "$TESTDIR/bin/rm"
+    PATH="$TESTDIR/bin:$PATH" FAKE_APPTAINER=1 run_install codex --runtime apptainer --force
+    assert_success
+    [ -s "$TESTDIR/rm.log" ] || fail_with "the stand-in planted nothing; the test proves nothing"
+    [ -z "$(ls -A "$TESTDIR/somewhere")" ] || fail_with "written into the directory the link named: $(ls -A "$TESTDIR/somewhere")"
+    assert_output_contains "could not seed config.toml into $(STATE)/codex-config"
+    [ -z "$(ls -A "$(STATE)" | grep '^\.codex-config')" ] || fail_with "a temporary file was left in $(STATE)"
+}
+
+@test "adding Apptainer to an older Docker install says that Docker's half was not touched, and how to upgrade it" {
+    # The run says "is at vN", which is true of the launcher and the manifest.
+    # The Dockerfile and the image stay the earlier release's, as they must.
+    bash "$(old_installer)" > /dev/null 2>&1
+    local old_df; old_df=$(file_sha "$HOME/claude-sandbox/Dockerfile")
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    [ "$(file_sha "$HOME/claude-sandbox/Dockerfile")" = "$old_df" ] || fail_with "Docker's Dockerfile was changed by a run for Apptainer"
+    assert_output_contains "  Docker's half of it was not touched: its Dockerfile and image are an earlier release's."
+    assert_output_contains "  To bring that up to v$(tr -d ' \n' < "$REPO_ROOT/VERSION") too:  curl -fsSL "
+    printf '%s\n' "$output" | grep 'To bring that up' | grep -q '/install/claude.sh | bash$' || fail_with "not the plain install command: $(printf '%s\n' "$output" | grep 'To bring that up')"
+    # Said again for as long as it is so.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_output_contains "Docker's half of it was not touched"
+    # The plain command upgrades it, and says nothing of the kind.
+    run_install claude
+    assert_success
+    refute_output_contains "Docker's half"
+    # And then there is nothing to say.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    refute_output_contains "Docker's half"
+}
+
+@test "a run for Apptainer with no Docker half, or with a current one, says nothing about Docker's half" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    refute_output_contains "Docker's half"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    refute_output_contains "Docker's half"
+    FAKE_APPTAINER=1 run_install codex --runtime all
+    assert_success
+    refute_output_contains "Docker's half"
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    refute_output_contains "Docker's half"
+    # A Dockerfile the user has edited is still this release's.
+    echo '# mine' >> "$HOME/codex-sandbox/Dockerfile"
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    assert_success
+    refute_output_contains "Docker's half"
 }
 
 @test "codex: under Docker the order of what is said and done is as it was" {

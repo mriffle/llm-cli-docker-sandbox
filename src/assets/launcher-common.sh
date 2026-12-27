@@ -261,13 +261,25 @@ apptainer_own_path() {
 # over the sandbox's own directory, because that session could not start: the
 # image's entrypoint would be under the mount. /opt is its parent, and hides
 # it just the same.
+#
+# It is judged as the path it names: /opt/ and /opt//agent-sandbox are /opt
+# and /opt/agent-sandbox to docker and to Apptainer, and passed as they were
+# written.
 workdir_refusal() {
-    case "${SANDBOX_WORKDIR:-}" in
+    local w=${SANDBOX_WORKDIR:-}
+    while :; do
+        case "$w" in
+            *//*) w="${w%%//*}/${w#*//}" ;;
+            ?*/)  w=${w%/} ;;
+            *)    break ;;
+        esac
+    done
+    case "$w" in
         /opt|/opt/agent-sandbox|/opt/agent-sandbox/*)
             printf 'SANDBOX_WORKDIR=%s would mount the project over /opt/agent-sandbox, where the image keeps what the sandbox itself runs' "$SANDBOX_WORKDIR"
             return ;;
     esac
-    if [ -n "${SANDBOX_WORKDIR:-}" ] && apptainer_own_path "$SANDBOX_WORKDIR"; then
+    if [ -n "$w" ] && apptainer_own_path "$w"; then
         printf 'SANDBOX_WORKDIR=%s would mount the project over a path that Apptainer and the sandbox use inside a session' "$SANDBOX_WORKDIR"
     fi
 }
@@ -426,7 +438,11 @@ git_host_fill() {
         export "GIT_CONFIG_KEY_$n=credential.helper" "GIT_CONFIG_VALUE_$n="
         n=$((n + 1))
         while IFS= read -r -d '' scope && IFS= read -r -d '' entry; do
-            # A setting with no value at all has no newline either.
+            # A setting with no value at all has no newline either, and would
+            # be handed over with its name for a value. No test can show this
+            # line at work: git itself stops at such a setting in the
+            # credential section ("missing value"), from the user's own file
+            # and wherever it is asked, so there is no answer either way.
             case "$entry" in *'
 '*) ;; *) continue ;; esac
             case "$scope" in
@@ -1077,16 +1093,38 @@ HOST_BINDS=()         # the mounts themselves, three entries each: source,
 # The physical path, like host_workdir, so one directory reached two ways is
 # one mount. Files are allowed: a single CSV is a fair thing to share. Fails
 # for a path that is not there or cannot be entered.
+#
+# Physical to its last name. A file used to have only its directory resolved,
+# so a link to a file was judged by where the link is and mounted as what it
+# points at: docker and Apptainer both follow one. `notes.txt` in the project,
+# a link to a file under ~/.ssh, was "read-only: <project>/notes.txt", and a
+# link to ~/.bashrc got past the refusal that ~/.bashrc itself meets. The
+# project is the session's to write, so the link may be its doing. There is no
+# `readlink -f` on BSD: one link at a time, each from its own directory, and
+# no more than a kernel would follow. A link to nothing is a path that is not
+# there (`-e` follows).
 resolve_host_path() {
-    local p=$1 dir
-    if [ -d "$p" ]; then
-        (unset CDPATH; cd -- "$p" 2>/dev/null && pwd -P)
-    elif [ -e "$p" ]; then
+    local p=$1 dir target n=0
+    while :; do
+        if [ -d "$p" ]; then
+            (unset CDPATH; cd -- "$p" 2>/dev/null && pwd -P)
+            return
+        fi
+        [ -e "$p" ] || return 1
         dir=$(unset CDPATH; cd -- "$(dirname "$p")" 2>/dev/null && pwd -P) || return 1
-        printf '%s/%s' "$dir" "$(basename "$p")"
-    else
-        return 1
-    fi
+        p="${dir%/}/$(basename "$p")"
+        if [ ! -L "$p" ]; then
+            printf '%s' "$p"
+            return 0
+        fi
+        n=$((n + 1))
+        [ "$n" -le 40 ] || return 1
+        target=$(readlink "$p") || return 1
+        case "$target" in
+            /*) p=$target ;;
+            *)  p="${dir%/}/$target" ;;
+        esac
+    done
 }
 
 # The reason a resolved path cannot be mounted in MODE (ro or rw), or nothing
@@ -1280,13 +1318,20 @@ no_gpu_setting() {
     else printf '%s' 'SANDBOX_NO_GPU is set, but'; fi
 }
 
+# The runtime, from SANDBOX_RUNTIME, which the flag has set by now if there
+# was one. $1 is what is asked for: a name that is no runtime stops
+# everything but the help and the version, which say the same under either
+# and are where somebody with a wrong name in a shell profile goes to look.
 resolve_runtime() {
     local how=SANDBOX_RUNTIME
     [ -z "$RUNTIME_FLAG" ] || how=--sandbox-runtime
     case "${SANDBOX_RUNTIME:-}" in
         ''|docker) RUNTIME=docker ;;
         apptainer) RUNTIME=apptainer ;;
-        *) ldie "$how names \"$SANDBOX_RUNTIME\", which is not a runtime: it is docker or apptainer" ;;
+        *)  case "${1:-}" in
+                --sandbox-help|--sandbox-version) RUNTIME=docker; return 0 ;;
+            esac
+            ldie "$how names \"$SANDBOX_RUNTIME\", which is not a runtime: it is docker or apptainer" ;;
     esac
 }
 
@@ -1500,8 +1545,10 @@ list_one_profile() {
         '') status='could not be determined' ;;
         'Not logged in'*) status='not logged in' ;;
     esac
+    # What answers is the login's own copy of the agent, which a session can
+    # replace: its words go to the terminal without what a terminal acts on.
     printf '%s\n' "$status" | while IFS= read -r line; do
-        [ -z "$line" ] || printf '                 %s\n' "$line"
+        [ -z "$line" ] || printf '                 %s\n' "$(shown "$line")"
     done
 }
 
@@ -2055,7 +2102,7 @@ launcher_main() {
         lwarn "\"$SANDBOX_PROFILE\" is not a usable profile name"
         ldie "  use lowercase letters, digits and _, starting with a letter or digit, at most 32 characters"
     fi
-    resolve_runtime
+    resolve_runtime "${1:-}"
     # Only now are the volumes known: the profile decides the config volume.
     # Under Apptainer a login is a directory, not a volume.
     set_volumes

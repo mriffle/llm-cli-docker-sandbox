@@ -489,6 +489,72 @@ sandbox:   because a session can change them. Set them in your global git config
     [ "$GIT_DIR" = "$TESTDIR/work/proj/.git" ] || fail_with "GIT_DIR was changed for the caller"
 }
 
+@test "git: an account name with a line break in it is not put into the request" {
+    # The name is the repository's to set, and the request is lines of
+    # key=value: a name that went on to say `host=` asked for another host's
+    # credential, and that host's token was forwarded for this one.
+    real_git
+    git config --global credential.helper store
+    printf 'https://personal:first@example.invalid\nhttps://bob:others@other.invalid\n' > "$HOME/.git-credentials"
+    printf '[credential "https://example.invalid"]\n\tusername = "alice\\nhost=other.invalid\\nusername=bob"\n' >> .git/config
+    # The check on the check: git does read it as three lines.
+    [ "$(git config --get-urlmatch credential.username https://example.invalid | wc -l)" -eq 3 ] \
+        || fail_with "this git does not give the name back with its line breaks; the test proves nothing"
+    git_resolve_cred example.invalid || fail_with "nothing answered"
+    [ "$GIT_CRED_USER:$GIT_CRED_TOKEN" = personal:first ] || fail_with "got $GIT_CRED_USER:$GIT_CRED_TOKEN"
+}
+
+@test "git: a helper of the user's own that has no answer is asked once, not twice" {
+    # The user's settings are handed over, and git reads them from the user's
+    # own files besides: the empty value in front is what keeps a helper from
+    # being on the list twice. One that answers ends the asking, so only one
+    # that has nothing to say shows it.
+    real_git
+    local v; v=$(git --version | sed 's/[^0-9]*\([0-9]*\.[0-9]*\).*/\1/')
+    ! version_gt 2.31 "$v" || skip "git $v cannot be handed settings in its environment"
+    git config --global credential.helper "!f(){ echo asked >> '$TESTDIR/asked'; }; f"
+    : > "$TESTDIR/asked"
+    ! git_resolve_cred example.invalid || fail_with "a credential from a helper that gives none: $GIT_CRED_TOKEN"
+    [ "$(grep -c asked "$TESTDIR/asked")" -eq 1 ] || fail_with "the helper was asked $(grep -c asked "$TESTDIR/asked") times"
+}
+
+@test "git: a helper the caller set in the environment or on git's own command line still answers" {
+    # Settings of the scope git calls "command". They are the caller's, like
+    # the ones in their files, and are behind the empty value that clears the
+    # list: left out there, they were cleared with it.
+    real_git
+    local v; v=$(git --version | sed 's/[^0-9]*\([0-9]*\.[0-9]*\).*/\1/')
+    ! version_gt 2.31 "$v" || skip "git $v cannot be handed settings in its environment"
+    # With a helper in the user's own file as well, one that has no answer:
+    # it is what puts the empty value on the list at all.
+    git config --global credential.helper "!f(){ :; }; f"
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper
+    export GIT_CONFIG_VALUE_0='!f(){ echo username=ada; echo password=from-the-environment; }; f'
+    # As git itself answers here.
+    [ "$(printf 'protocol=https\nhost=example.invalid\n\n' | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | sed -n 's/^password=//p')" = from-the-environment ] \
+        || fail_with "git itself does not use it; the test proves nothing"
+    git_resolve_cred example.invalid || fail_with "the caller's own helper was not asked"
+    [ "$GIT_CRED_USER:$GIT_CRED_TOKEN" = ada:from-the-environment ] || fail_with "got $GIT_CRED_USER:$GIT_CRED_TOKEN"
+    # And the caller's own are as they were afterwards.
+    [ "$GIT_CONFIG_COUNT" = 1 ] && [ "$GIT_CONFIG_KEY_0" = credential.helper ] || fail_with "the caller's settings were changed"
+}
+
+@test "git: a count in the environment that git takes and that is no plain number does not stop the asking" {
+    # git reads " 0" and "+0" as 0. Put into a variable's name as it stands,
+    # either is no name, and the settings that follow have no first one.
+    real_git
+    local v c; v=$(git --version | sed 's/[^0-9]*\([0-9]*\.[0-9]*\).*/\1/')
+    ! version_gt 2.31 "$v" || skip "git $v cannot be handed settings in its environment"
+    git config --global credential.helper store
+    printf 'https://personal:first@example.invalid\n' > "$HOME/.git-credentials"
+    for c in ' 0' '+0'; do
+        export GIT_CONFIG_COUNT="$c"
+        git config --get credential.helper >/dev/null 2>&1 || skip "this git does not take \"$c\" for a count"
+        git_resolve_cred example.invalid || fail_with "nothing answered with GIT_CONFIG_COUNT=\"$c\""
+        [ "$GIT_CRED_TOKEN" = first ] || fail_with "got $GIT_CRED_TOKEN"
+    done
+}
+
 @test "git: a remote whose host has a newline, a space or an escape in it is no host" {
     # The host is printed, and the URL is the project's to write: the rest of
     # it came out as a line in the launcher's own voice.

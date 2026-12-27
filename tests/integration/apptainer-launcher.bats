@@ -228,6 +228,18 @@ proxy_is_gone() {
     refute_docker_ran "run -it"
 }
 
+@test "runtime: a runtime flag with nothing after its equals sign is refused, and is not taken for none" {
+    stage_docker
+    launch --sandbox-runtime=
+    assert_status 1
+    assert_output_contains '--sandbox-runtime needs a name: docker or apptainer'
+    launch --sandbox-runtime ''
+    assert_status 1
+    assert_output_contains '--sandbox-runtime needs a name: docker or apptainer'
+    refute_container
+    ! grep -q '^docker run' "$FAKE_DOCKER_LOG" || fail_with "a Docker session was started for a runtime that was not named"
+}
+
 @test "runtime: a name that is not a runtime is refused, and says where it came from" {
     launch --sandbox-runtime=podman
     assert_failure
@@ -1050,6 +1062,16 @@ EOF
     session_has "$(mount_arg "$PROJECT_P" /srv)"
 }
 
+@test "session: SANDBOX_WORKDIR with a slash after it is refused as without, for Apptainer's own paths too" {
+    local v
+    for v in /egress/ /egress// /.singularity.d/ /opt/ /opt/agent-sandbox/; do
+        SANDBOX_WORKDIR=$v launch --sandbox-runtime=apptainer
+        assert_status 1
+        assert_output_contains "SANDBOX_WORKDIR=$v would mount the project over "
+        refute_container
+    done
+}
+
 @test "session: a mount that takes in the sandbox's own files is refused, read-only too" {
     mkdir -p "$HOME/proj"
     cd "$HOME"
@@ -1118,6 +1140,44 @@ $TESTDIR/elsewhere" launch --sandbox-runtime=apptainer
     cd "$PROJECT"
     FAKE_APPTAINER_PROXY_SWAP="$TESTDIR/top/data
 $TESTDIR/elsewhere" launch --sandbox-runtime=apptainer --sandbox-ro "$TESTDIR/top/data"
+    assert_status 1
+    assert_output_contains '--sandbox-ro: '
+    assert_output_contains 'was replaced while the session was starting'
+    refute_session
+    no_session_left
+}
+
+@test "session: a link in the project to a file of a login's is refused as that file is" {
+    # A file had only its directory resolved, so the link's own name was what
+    # was judged, and Apptainer follows a link at a bind's source: a
+    # profile's session was given the default login's credentials.
+    echo secret > "$STATE/claude-config/.credentials.json"
+    ln -s "$STATE/claude-config/.credentials.json" "$PROJECT/notes.txt"
+    launch --sandbox-runtime=apptainer --sandbox-profile work --sandbox-ro "$STATE/claude-config/.credentials.json"
+    assert_status 1
+    assert_output_contains "--sandbox-ro: $STATE_P/claude-config/.credentials.json is inside "
+    launch --sandbox-runtime=apptainer --sandbox-profile work --sandbox-ro ./notes.txt
+    assert_status 1
+    assert_output_contains "--sandbox-ro: $STATE_P/claude-config/.credentials.json is inside "
+    refute_container
+    # And one to a file that may be shared is mounted as that file.
+    mkdir -p "$TESTDIR/data"; echo shared > "$TESTDIR/data/in.csv"
+    ln -s "$TESTDIR/data/in.csv" "$PROJECT/in.csv"
+    local d; d=$(cd "$TESTDIR/data" && pwd -P)
+    launch --sandbox-runtime=apptainer --sandbox-ro ./in.csv
+    assert_success
+    session_has "$(mount_arg "$d/in.csv" "$d/in.csv" ro)"
+    ! grep -q "source=$PROJECT_P/in.csv" "$TESTDIR/argv.$(session_n)" || fail_with "the link itself was bound"
+}
+
+@test "session: a file that is replaced by a link while the session starts is not mounted" {
+    # The path is looked at again directly before the start. For a file that
+    # look resolved the directory alone, and a link put at the file's own name
+    # was the same path to it.
+    mkdir -p "$TESTDIR/top" "$TESTDIR/elsewhere"
+    echo shared > "$TESTDIR/top/in.csv"; echo other > "$TESTDIR/elsewhere/secret"
+    FAKE_APPTAINER_PROXY_SWAP="$TESTDIR/top/in.csv
+$TESTDIR/elsewhere/secret" launch --sandbox-runtime=apptainer --sandbox-ro "$TESTDIR/top/in.csv"
     assert_status 1
     assert_output_contains '--sandbox-ro: '
     assert_output_contains 'was replaced while the session was starting'
@@ -1736,6 +1796,16 @@ $TESTDIR/elsewhere" launch --sandbox-runtime=apptainer
     done
 }
 
+@test "profile: the listing shows what a login's own agent says without its control characters" {
+    printf 'Logged in as ada@example.com%s]0;owned%s\n%s[2Jsecond line\n' "$(printf '\033')" "$(printf '\007')" "$(printf '\033')" \
+        > "$STATE/claude-config/.fake-login"
+    launch --sandbox-runtime=apptainer --sandbox-list-profiles
+    assert_success
+    assert_output_contains '                 Logged in as ada@example.com]0;owned'
+    assert_output_contains '                 [2Jsecond line'
+    ! printf '%s' "$output" | LC_ALL=C grep -q "$(printf '[\033\007]')" || fail_with "a control character reached the terminal"
+}
+
 @test "profile: deleting one asks, wants --yes without a terminal, and refuses the default" {
     mkdir -p "$STATE/claude-profile-work/sub"
     : > "$STATE/claude-profile-work/.credentials.json"
@@ -2067,6 +2137,22 @@ EOF
     no_session_left
 }
 
+@test "codex: a version from the registry that is no version is neither a directory's name nor an argument to npm" {
+    stage codex
+    FAKE_CODEX_VERSION=1.0.0 launch_codex --sandbox-runtime=apptainer
+    assert_success
+    local bad
+    for bad in '1.0.1/../../../evil' '1.0.1;evil' '1.0.1$(evil)'; do
+        forget
+        FAKE_CODEX_VERSION=$bad launch_codex --sandbox-runtime=apptainer
+        assert_success
+        assert_output_contains 'sandbox: npm version check failed; running the installed Codex 1.0.0'
+        refute_apptainer_ran 'npm install'
+        [ "$(readlink "$STATE/codex-bin/current")" = 1.0.0 ]
+        [ ! -e "$STATE/evil" ] && [ ! -e "$STATE/../evil" ] || fail_with "something was made outside codex-bin"
+    done
+}
+
 @test "codex: with the registry out of reach the installed version runs, and with none the latest is asked for" {
     stage codex
     FAKE_CODEX_VERSION=1.0.0 launch_codex --sandbox-runtime=apptainer
@@ -2133,6 +2219,15 @@ EOF
     refute_output_contains '--uninstall takes no --runtime'
     assert_output_contains 'Removing the Claude Code sandbox'
     [ ! -e "$XDG_DATA_HOME/agent-sandbox/claude.manifest" ] || fail_with "the manifest is still there"
+}
+
+@test "upgrade: a --runtime typed after --sandbox-upgrade wins over the one the launcher hands on" {
+    launch --sandbox-runtime=apptainer --sandbox-upgrade --runtime all --no-path-edit
+    assert_success
+    assert_docker_ran 'build'
+    assert_apptainer_ran 'apptainer build --fakeroot --ignore-fakeroot-command'
+    grep -q '^runtimes=docker apptainer$' "$XDG_DATA_HOME/agent-sandbox/claude.manifest" \
+        || fail_with "the manifest says: $(grep '^runtimes=' "$XDG_DATA_HOME/agent-sandbox/claude.manifest")"
 }
 
 @test "upgrade: the update notice names the command for the runtime in use" {

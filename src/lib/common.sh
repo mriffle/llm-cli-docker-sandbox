@@ -664,6 +664,8 @@ ${C_BOLD}Options${C_RESET}
 
 Re-running the install command is the upgrade path: it rewrites only what
 changed and rebuilds the image only when the Dockerfile changed.
+It goes where the install went: --prefix and --src-dir are remembered, and
+are given again only to change them.
 
 With --runtime apptainer or all, read the above for Apptainer's files as well:
 --src-dir also holds the definition file the image is built from, and an
@@ -1742,6 +1744,21 @@ apptainer_setup() {
     agent_apptainer_post_build
 }
 
+# A run for Apptainer alone leaves Docker's half as it found it (D15, D17),
+# and still says "upgrading from v1.8.1" and "is at v1.9.0", which is true of
+# the launcher and the manifest and not of Docker's Dockerfile and image. So
+# where there is a Docker half, and what was last installed of it is not this
+# release's, that is said, with the command that upgrades it. By the manifest's
+# own record of the Dockerfile it wrote: one the user has edited since is still
+# this release's.
+docker_half_note() {
+    wants_docker && return 0
+    manifest_has_runtime docker || return 0
+    [ "$(manifest_get_or dockerfile_sha '')" != "$(asset_sha "$ASSET_DOCKERFILE")" ] || return 0
+    say "  Docker's half of it was not touched: its Dockerfile and image are an earlier release's."
+    say "  To bring that up to v$INSTALLER_VERSION too:  curl -fsSL $RAW_BASE/install/$AGENT.sh | bash"
+}
+
 # The launcher as the next steps print it. A launch that names no runtime
 # uses Docker, so where this run set up Apptainer alone the commands carry the
 # runtime: printed bare they were Docker's, and failed on the machine they
@@ -1829,6 +1846,7 @@ do_install() {
         else
             say "  $(launch_cmd) --sandbox-doctor    to confirm the image, the logins and versions"
         fi
+        docker_half_note
         blank
         print_path_step
     else
@@ -2269,10 +2287,25 @@ do_uninstall() {
     fi
 }
 
+# Where an install that is already here put KEY (bin_dir, src_dir), or DEFAULT.
+# --prefix and --src-dir are given once, at the first install, and the upgrade
+# is the plain install command, the one --sandbox-upgrade runs too. Taken from
+# the defaults, an upgrade wrote the new launcher beside an old one that PATH
+# might find first, and, where a run set up the second runtime, moved src_dir=
+# away from the Dockerfile the launcher rebuilds Codex from.
+remembered_dir() {
+    local v
+    v=$(manifest_get_or "$1" '')
+    [ -n "$v" ] || v=$2
+    printf '%s' "$v"
+}
+
 main() {
     setup_colors
-    : "${BIN_DIR:=$HOME/.local/bin}"
-    : "${SRC_DIR:=$SRC_DIR_DEFAULT}"
+    # A flag wins, below; then the caller's own variable, as it always did;
+    # then what the manifest remembers; then the default.
+    : "${BIN_DIR:=$(remembered_dir bin_dir "$HOME/.local/bin")}"
+    : "${SRC_DIR:=$(remembered_dir src_dir "$SRC_DIR_DEFAULT")}"
     parse_args "$@"
     IMAGE="$IMAGE_BASENAME-$(sandbox_user)"
     resolve_nested

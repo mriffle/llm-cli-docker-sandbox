@@ -526,6 +526,56 @@ make_v2_installer() {
     assert_docker_ran "$TESTDIR/src"
 }
 
+@test "an upgrade goes where the install went: --prefix and --src-dir are remembered" {
+    # The upgrade is the plain install command, which --sandbox-upgrade runs
+    # too. It wrote the new launcher to the default place and left the old
+    # one where PATH might find it first.
+    local old="$REPO_ROOT/tests/fixtures/v1.8.1/claude.sh"
+    run bash "$old" --prefix "$TESTDIR/bin" --src-dir "$TESTDIR/src"
+    assert_success
+    ! grep -q 'git_host_fill' "$TESTDIR/bin/claude-sandbox" || fail_with "the fixture's launcher is not v1.8.1's; the test proves nothing"
+    run_install claude
+    assert_success
+    grep -q 'git_host_fill' "$TESTDIR/bin/claude-sandbox" || fail_with "the launcher at the prefix it was installed with is still the old one"
+    assert_file_missing "$(LAUNCHER)"
+    assert_file_missing "$(DF)"
+    [ ! -e "$HOME/claude-sandbox" ] || fail_with "the default source directory was made"
+    cmp -s "$TESTDIR/src/Dockerfile" <(sed -n '/^__asset_ASSET_DOCKERFILE() {$/,/^__SANDBOX_ASSET_EOF__$/p' "$(installer claude)" | sed '1,2d;$d') \
+        || fail_with "the Dockerfile in the remembered source directory is not this release's"
+    grep -qx "bin_dir=$TESTDIR/bin" "$(MANIFEST)" && grep -qx "src_dir=$TESTDIR/src" "$(MANIFEST)" \
+        && grep -qx "launcher=$TESTDIR/bin/claude-sandbox" "$(MANIFEST)" || fail_with "the manifest: $(grep -e _dir= -e launcher= "$(MANIFEST)")"
+    assert_docker_ran "$TESTDIR/src"
+    # --check looks there, and --uninstall removes from there.
+    run bash "$(installer claude)" --check
+    assert_output_contains "launcher            current ($TESTDIR/bin/claude-sandbox)"
+    assert_output_contains "Dockerfile          current ($TESTDIR/src/Dockerfile)"
+    run bash "$(installer claude)" --uninstall
+    assert_success
+    assert_file_missing "$TESTDIR/bin/claude-sandbox"
+    assert_file_missing "$TESTDIR/src/Dockerfile"
+    [ ! -e "$TESTDIR/src" ] || fail_with "the source directory is still there: $(ls -A "$TESTDIR/src")"
+}
+
+@test "a directory named again wins over the one remembered, and is what is remembered next" {
+    run_install claude --prefix "$TESTDIR/bin" --src-dir "$TESTDIR/src"
+    assert_success
+    run_install claude --prefix "$TESTDIR/bin2" --src-dir="$TESTDIR/src2"
+    assert_success
+    assert_executable "$TESTDIR/bin2/claude-sandbox"
+    assert_file_exists "$TESTDIR/src2/Dockerfile"
+    grep -qx "bin_dir=$TESTDIR/bin2" "$(MANIFEST)" && grep -qx "src_dir=$TESTDIR/src2" "$(MANIFEST)"
+    run_install claude
+    assert_success
+    grep -qx "bin_dir=$TESTDIR/bin2" "$(MANIFEST)"
+    assert_file_missing "$(LAUNCHER)"
+    # With nothing installed and nothing named, the defaults, as ever.
+    run bash "$(installer claude)" --uninstall
+    run_install claude
+    assert_success
+    assert_executable "$(LAUNCHER)"
+    assert_file_exists "$(DF)"
+}
+
 @test "--no-build installs the files but skips docker build" {
     run_install claude --no-build
     assert_success
