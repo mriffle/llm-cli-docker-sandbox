@@ -798,9 +798,14 @@ host=other.invalid'
 
 @test "PowerShell: the version the Windows side needs is one number, in the code, the shims and the docs" {
     local v f
-    v=$(sed -n "s/^\$script:MinPowerShell = '\(.*\)'\$/\1/p" "$REPO_ROOT/src/ps/lib.ps1")
-    [ -n "$v" ] || fail_with "the installer names no version"
-    grep -qxF "\$MinPowerShell = '$v'" "$REPO_ROOT/src/ps/assets/launcher-common.ps1" || fail_with "the launcher needs another version than the installer's $v"
+    # Set once, in what the installer and the launcher share, and by neither
+    # of them again.
+    v=$(sed -n "s/^\$script:MinPowerShell = '\(.*\)'\$/\1/p" "$REPO_ROOT/src/ps/shared.ps1")
+    [ -n "$v" ] || fail_with "the shared rules name no version"
+    for f in src/ps/lib.ps1 src/ps/assets/launcher-common.ps1; do
+        grep -qxF '# @include ps/shared.ps1' "$REPO_ROOT/$f" || fail_with "$f does not take in the shared rules, and with them the version"
+        ! grep -qE 'MinPowerShell[[:space:]]*=' "$REPO_ROOT/$f" || fail_with "$f sets a version of its own beside the shared $v"
+    done
     for f in src/ps/assets/claude-sandbox.cmd src/ps/assets/codex-sandbox.cmd README.md WINDOWS.md; do
         grep -qF "PowerShell $v or later" "$REPO_ROOT/$f" || fail_with "$f does not say PowerShell $v or later"
     done

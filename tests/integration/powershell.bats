@@ -2509,7 +2509,8 @@ ps_real_git() {
 # --- account names docker does not take, where else they are used -------------
 
 @test "ps launcher: the image is the one the installer built, for every account name" {
-    # The launcher works the name out again, by a copy of the installer's rule.
+    # The launcher works the name out again, by the rule the installer used:
+    # one text, which the build puts into both.
     local u
     for u in testuser -a --a bob. _bob a..b Bob 'John Smith'; do
         export SANDBOX_FAKE_USER=$u

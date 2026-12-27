@@ -51,20 +51,6 @@ sh_body() {
     ' "$1" | code_only
 }
 
-# The same for a PowerShell function: from `function NAME {` to the closing
-# brace in the first column. The two files call two helpers by different
-# names (Get-SandboxUser and Get-User, Compare-Version and
-# Compare-SandboxVersion, each pair held below): the names are made one
-# before comparing, so that a function which only calls them is still a copy.
-ps_body() {
-    awk -v name="$2" '
-        $0 ~ ("^function " name "[ ({]") || $0 == ("function " name) {
-            sub("^function " name, "function"); print; inside = 1; next
-        }
-        inside { print; if ($0 == "}") exit }
-    ' "$1" | code_only | sed -e 's/Get-SandboxUser/Get-User/g' -e 's/Compare-SandboxVersion/Compare-Version/g'
-}
-
 # same WHAT TEXT_A TEXT_B: fails, showing how they differ, unless the two are
 # the same and there is something in them. An empty body is a function that
 # was renamed or moved, and comparing nothing with nothing proves nothing.
@@ -79,12 +65,6 @@ $(diff <(printf '%s\n' "$2") <(printf '%s\n' "$3"))"
 same_sh() {
     local a=$1 b=${2:-$1} file=${3:-$LAUNCHER_APT}
     same "$a (${file##*/}) and $b (${INSTALLER##*/})" "$(sh_body "$file" "$a")" "$(sh_body "$INSTALLER" "$b")"
-}
-
-# same_ps NAME_IN_INSTALLER [NAME_IN_LAUNCHER]
-same_ps() {
-    local a=$1 b=${2:-$1}
-    same "$a (${PS_INSTALLER##*/}) and $b (${PS_LAUNCHER##*/})" "$(ps_body "$PS_INSTALLER" "$a")" "$(ps_body "$PS_LAUNCHER" "$b")"
 }
 
 # The one line that sets NAME at the start of a line in FILE.
@@ -169,31 +149,87 @@ setting() { grep "^$2=" "$1"; }
 }
 
 # ---------------------------------------------------------------------------
-# PowerShell: the installer's library and the launcher
+# PowerShell: what the installer's library and the launcher share
 # ---------------------------------------------------------------------------
+# These were copies, in src/ps/lib.ps1 and in src/ps/assets/launcher-common.ps1.
+# They are written once now, in src/ps/shared.ps1, which the build splices into
+# both. So there is nothing left to compare. What is held instead is that it
+# stays that way: each of them is defined in that file and in no other under
+# src/ps, where a second one written beside it would be a copy again, and
+# both files take the shared one in.
 
-@test "copies (PowerShell): who the user is, for a volume and for an image, is worked out alike" {
-    # One body under two names, and the two that call it.
-    same_ps Get-SandboxUser Get-User
-    same_ps Get-VolumeUser
-    same_ps Get-ImageUser
+PS_SHARED="$REPO_ROOT/src/ps/shared.ps1"
+
+# ps_once NAME...: each is a function of shared.ps1, once, and of no other
+# file under src/ps.
+ps_once() {
+    local name where
+    for name in "$@"; do
+        [ "$(grep -cE "^function $name([ ({]|\$)" "$PS_SHARED")" -eq 1 ] \
+            || fail_with "$name is not defined, once, in ${PS_SHARED##*/}"
+        where=$(grep -rlE "^[[:space:]]*function $name([ ({]|\$)" "$REPO_ROOT/src/ps" | sort | tr '\n' ' ')
+        [ "$where" = "$PS_SHARED " ] \
+            || fail_with "$name is written again outside ${PS_SHARED##*/}: $where"
+    done
 }
 
-@test "copies (PowerShell): two versions are compared alike, and a test can only make PowerShell older in both" {
-    # One body under two names, and the seam that calls it: it must not be a
-    # way past the refusal in either file.
-    same_ps Compare-Version Compare-SandboxVersion
-    same_ps Get-PowerShellVersion
+# Nothing under src/ps names WORD, a name one side used to have for a shared
+# function. Get-User is not Get-UserPath.
+ps_gone() {
+    local found
+    found=$(grep -rnE "(^|[^A-Za-z-])$1([^A-Za-z]|\$)" "$REPO_ROOT/src/ps" || true)
+    [ -z "$found" ] || fail_with "$1 is back, which was one side's name for a shared function: $found"
 }
 
-@test "copies (PowerShell): a program that is a batch file is found alike" {
-    same_ps Get-BatchFile
+@test "copies (PowerShell): the installer and the launcher both take in the shared rules" {
+    local f agent
+    for f in "$PS_INSTALLER" "$PS_LAUNCHER"; do
+        [ "$(grep -cxF '# @include ps/shared.ps1' "$f")" -eq 1 ] \
+            || fail_with "${f##*/} does not include ps/shared.ps1, once"
+    done
+    # And so does what is built from them: once in the installer's own text,
+    # once in the launcher it carries.
+    for agent in claude codex; do
+        [ "$(grep -cF '(src/ps/shared.ps1)' "$REPO_ROOT/install/$agent.ps1")" -eq 2 ] \
+            || fail_with "install/$agent.ps1 does not carry the shared rules twice"
+    done
+    # Only definitions and the one value: a file that is spliced in above
+    # Assert-PowerShell must not run anything.
+    local runs
+    runs=$(awk '
+        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+        /^function / { inside = 1; next }
+        inside { if ($0 == "}") inside = 0; next }
+        { print }' "$PS_SHARED")
+    [ "$(printf '%s\n' "$runs" | grep -c .)" -eq 1 ] \
+        || fail_with "shared.ps1 has more at its top level than one value: $runs"
+    printf '%s\n' "$runs" | grep -qE "^.script:MinPowerShell = '[0-9.]+'\$" \
+        || fail_with "what shared.ps1 has at its top level is not the one value: $runs"
 }
 
-@test "copies (PowerShell): a profile's name is judged by one pattern in the installer and the launcher" {
+@test "copies (PowerShell): who the user is, for a volume and for an image, is written once" {
+    ps_once Get-SandboxUser Get-NameHash Get-VolumeUser Get-ImageUser
+    ps_gone Get-User
+}
+
+@test "copies (PowerShell): comparing two versions, and the PowerShell that is needed, are written once" {
+    # The seam in Get-PowerShellVersion can only make PowerShell older: with
+    # one copy there is no second file for it to be a way past the refusal in.
+    ps_once Compare-SandboxVersion Get-PowerShellVersion Get-PwshVersion
+    ps_gone Compare-Version
+    [ "$(grep -rhE 'MinPowerShell[[:space:]]*=' "$REPO_ROOT/src/ps" | grep -c .)" -eq 1 ] \
+        || fail_with "the oldest PowerShell is set in more than one place: $(grep -rnE 'MinPowerShell[[:space:]]*=' "$REPO_ROOT/src/ps")"
+}
+
+@test "copies (PowerShell): finding a program that is a batch file is written once" {
+    ps_once Get-BatchFile
+}
+
+@test "copies (PowerShell): a profile's name is judged by one function, and its pattern is nowhere else" {
+    ps_once Test-ProfileName
     local pattern
-    pattern=$(ps_body "$PS_LAUNCHER" Test-ProfileName | sed -n "s/.*-cmatch '\\([^']*\\)'.*/\\1/p")
-    [ -n "$pattern" ] || fail_with "Test-ProfileName has no pattern to compare"
-    grep -qF -- "-cmatch '$pattern'" "$PS_INSTALLER" \
-        || fail_with "the installer lists profiles by another pattern than the launcher's $pattern: $(grep -n 'cmatch' "$PS_INSTALLER")"
+    pattern=$(sed -n "s/.*-cmatch '\\(\\^\\[a-z0-9\\][^']*\\)'.*/\\1/p" "$PS_SHARED")
+    [ -n "$pattern" ] || fail_with "Test-ProfileName has no pattern"
+    [ "$(grep -rhF -- "$pattern" "$REPO_ROOT/src/ps" | grep -c .)" -eq 1 ] \
+        || fail_with "the pattern for a profile's name is written again: $(grep -rnF -- "$pattern" "$REPO_ROOT/src/ps")"
 }

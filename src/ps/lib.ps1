@@ -93,44 +93,26 @@ function Invoke-Installer {
     try { Assert-PowerShell; Invoke-Main } catch { if (-not $script:Stopped) { throw } }
 }
 
+# @include ps/shared.ps1
+
 # ---- the PowerShell this needs ----------------------------------------------
-# 7.3 is the first PowerShell that hands a program an argument with a quote in
-# it whole. Before that the quote ended the argument, and what followed it
-# became arguments of its own: a git user.name, which a project's .git/config
-# sets, could add options to `docker run`. Windows PowerShell 5.1, which every
-# Windows has, is one of those, so all of this file has to stay something 5.1
-# can read: it is how the refusal gets said.
-$script:MinPowerShell = '7.3'
-
-# SANDBOX_FAKE_PSVERSION is a test seam, and can only make this PowerShell
-# older than it is: a variable must not be a way past the refusal.
-function Get-PowerShellVersion {
-    $real = "$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)"
-    if ($env:SANDBOX_FAKE_PSVERSION -and (Compare-Version $env:SANDBOX_FAKE_PSVERSION $real) -lt 0) { return $env:SANDBOX_FAKE_PSVERSION }
-    return $real
-}
-
-# The version of the pwsh on PATH, or '' when there is none.
-function Get-PwshVersion {
-    if ($env:SANDBOX_FAKE_PWSH -eq 'none') { return '' }
-    if ($env:SANDBOX_FAKE_PWSH) { return $env:SANDBOX_FAKE_PWSH }
-    if (-not (Test-HaveCommand 'pwsh')) { return '' }
-    try { return "$(& pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()')".Trim() } catch { return '' }
-}
+# Which one, and why, is with $script:MinPowerShell above. Windows PowerShell
+# 5.1, which every Windows has, is older, so all of this file has to stay
+# something 5.1 can read: it is how the refusal gets said.
 
 # Said through the host, which shows it in every kind of window; the console's
 # own stream, which the rest of this file writes to, is not shown by all.
 function Assert-PowerShell {
     $have = Get-PowerShellVersion
-    if ((Compare-Version $have $script:MinPowerShell) -ge 0) { return }
-    $name = if ((Compare-Version $have '6') -lt 0) { "Windows PowerShell $have" } else { "PowerShell $have" }
+    if ((Compare-SandboxVersion $have $script:MinPowerShell) -ge 0) { return }
+    $name = if ((Compare-SandboxVersion $have '6') -lt 0) { "Windows PowerShell $have" } else { "PowerShell $have" }
     $other = Get-PwshVersion
     $lines = @(
         "error: This installer needs PowerShell $script:MinPowerShell or later, and this is $name.",
         '       Older ones do not pass arguments to docker safely.',
         '',
         'How to fix:')
-    if ($other -and (Compare-Version $other $script:MinPowerShell) -ge 0) {
+    if ($other -and (Compare-SandboxVersion $other $script:MinPowerShell) -ge 0) {
         $lines += @(
             "  1. PowerShell $other is installed on this machine. Start it:  pwsh",
             '  2. Run the install command again there')
@@ -156,41 +138,8 @@ function Get-SandboxHome {
     return $HOME
 }
 
-function Get-SandboxUser {
-    if ($env:SANDBOX_FAKE_USER) { return $env:SANDBOX_FAKE_USER }
-    if ($env:USERNAME) { return $env:USERNAME }
-    return 'user'
-}
-
-# The account's name as docker takes it. A volume's name may hold letters of
-# either case, digits and _ . - and an image's no capitals, and its separators
-# only singly and between other characters. A Windows account may be called
-# "John Smith". A name docker takes is used as it is, which is every name that
-# has worked so far, and the volumes hold logins. A capital is made small for
-# the image. Anything else becomes a dash, and the name then ends in a few
-# digits of the hash of the real one, so that "a b" and "a-b" stay two
-# accounts. The launcher has the same two functions: change them together.
-function Get-NameHash {
-    param([string]$Text)
-    return (Get-StringSha256 $Text).Substring(0, 8)
-}
-
-function Get-VolumeUser {
-    $u = Get-SandboxUser
-    if ($u -cmatch '^[a-zA-Z0-9_.-]+$') { return $u }
-    return (($u -replace '[^a-zA-Z0-9_.-]+', '-').Trim('-') + '-' + (Get-NameHash $u)).TrimStart('-')
-}
-
-# Judged as the end of the image's whole name, which goes on from a dash:
-# "-a" has always given claude-sandbox--a, and docker takes that.
-function Get-ImageUser {
-    $u = Get-SandboxUser
-    $valid = '^[a-z0-9]+((\.|__?|-+)[a-z0-9]+)*$'
-    if ("x-$u" -cmatch $valid) { return $u }
-    $l = $u.ToLowerInvariant()
-    if ("x-$l" -cmatch $valid) { return $l }
-    return (($l -replace '[^a-z0-9]+', '-').Trim('-') + '-' + (Get-NameHash $u)).TrimStart('-')
-}
+# The account's name, and the forms of it that docker takes (Get-SandboxUser,
+# Get-VolumeUser, Get-ImageUser), are among the shared rules above.
 
 function Get-StateDir {
     if ($env:SANDBOX_STATE_DIR) { return $env:SANDBOX_STATE_DIR }
@@ -296,20 +245,9 @@ function Assert-Wsl2 {
     }
 }
 
-# docker, git and gh must be programs. The launcher hands them values that come
-# out of a project, and PowerShell hands a program each argument whole; a batch
-# file is run by cmd.exe, which takes the line apart again by rules of its own.
-# The launcher refuses one, so an install beside one would not start: said
-# here, before anything is written. The launcher carries the full note. An
-# alias is followed to what it names.
-function Get-BatchFile {
-    param([string]$Name)
-    $c = Get-Command $Name -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($c -and $c.CommandType -eq 'Alias') { $c = $c.ResolvedCommand }
-    if ($c -and $c.CommandType -eq 'Application' -and $c.Extension -in @('.cmd', '.bat')) { return $c.Source }
-    return ''
-}
-
+# docker, git and gh must be programs (Get-BatchFile, among the shared rules,
+# says why). The launcher refuses a batch file, so an install beside one would
+# not start: said here, before anything is written.
 function Assert-Programs {
     foreach ($name in @('docker', 'git', 'gh')) {
         $file = Get-BatchFile $name
@@ -397,7 +335,7 @@ function Get-ProfileVolumes {
         if (-not $v.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
         if (-not $v.EndsWith($suffix, [StringComparison]::Ordinal)) { continue }
         $name = $v.Substring($prefix.Length, $v.Length - $prefix.Length - $suffix.Length)
-        if ($name -cmatch '^[a-z0-9][a-z0-9_]{0,31}$') { $v }
+        if (Test-ProfileName $name) { $v }
     }
 }
 
@@ -755,19 +693,6 @@ function Get-LatestVersion {
     } catch { return '' }
 }
 
-function Compare-Version {
-    param([string]$A, [string]$B)   # 1 when A is newer than B
-    $pa = ($A -replace '^v', '') -split '\.'
-    $pb = ($B -replace '^v', '') -split '\.'
-    for ($i = 0; $i -lt 4; $i++) {
-        $x = 0; $y = 0
-        if ($i -lt $pa.Count) { [int]::TryParse($pa[$i], [ref]$x) | Out-Null }
-        if ($i -lt $pb.Count) { [int]::TryParse($pb[$i], [ref]$y) | Out-Null }
-        if ($x -gt $y) { return 1 }
-        if ($x -lt $y) { return -1 }
-    }
-    return 0
-}
 
 # ---- agent hooks (no-ops; the agent section below replaces what it needs) --
 
@@ -958,7 +883,7 @@ function Invoke-Check {
 
     $latest = Get-LatestVersion
     if ($latest) {
-        if ((Compare-Version $latest $script:InstallerVersion) -gt 0) { Write-Host "  upstream            v$latest available"; $rc = 1 }
+        if ((Compare-SandboxVersion $latest $script:InstallerVersion) -gt 0) { Write-Host "  upstream            v$latest available"; $rc = 1 }
         else { Write-Host "  upstream            latest" }
     }
 

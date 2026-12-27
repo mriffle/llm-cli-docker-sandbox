@@ -1,64 +1,15 @@
 # --- shared launcher machinery (generated; see @@REPO_URL@@) ----------------
 
-function Get-User {
-    if ($env:SANDBOX_FAKE_USER) { return $env:SANDBOX_FAKE_USER }
-    if ($env:USERNAME) { return $env:USERNAME }
-    return 'user'
-}
-
-# The account's name as docker takes it: in a volume's or a container's name,
-# and in an image's, which may hold no capitals. A name docker takes is used
-# as it is. The installer has the same two functions and carries the note:
-# change them together.
-function Get-NameHash {
-    param([string]$Text)
-    $hash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Text))
-    return [Convert]::ToHexString($hash).ToLowerInvariant().Substring(0, 8)
-}
-
-function Get-VolumeUser {
-    $u = Get-User
-    if ($u -cmatch '^[a-zA-Z0-9_.-]+$') { return $u }
-    return (($u -replace '[^a-zA-Z0-9_.-]+', '-').Trim('-') + '-' + (Get-NameHash $u)).TrimStart('-')
-}
-
-function Get-ImageUser {
-    $u = Get-User
-    $valid = '^[a-z0-9]+((\.|__?|-+)[a-z0-9]+)*$'
-    if ("x-$u" -cmatch $valid) { return $u }
-    $l = $u.ToLowerInvariant()
-    if ("x-$l" -cmatch $valid) { return $l }
-    return (($l -replace '[^a-z0-9]+', '-').Trim('-') + '-' + (Get-NameHash $u)).TrimStart('-')
-}
+# @include ps/shared.ps1
 
 # --- the PowerShell this needs ---------------------------------------------
-# 7.3 is the first PowerShell that hands a program an argument with a quote in
-# it whole. Before that the quote ended the argument, and what followed it
-# became arguments of its own: a git user.name, which the project's
-# .git/config sets and a session can write, could add options to `docker run`.
-# Windows PowerShell 5.1, which every Windows has, is one of those, and it is
-# what runs this file when the launcher's name is typed in a window of its
-# own. So all of this file has to stay something 5.1 can read, and it is
-# installed with a byte order mark for that: it is how the refusal gets said.
-# Nothing runs before Assert-PowerShell has: Invoke-LauncherMain begins with
-# it, and above that call a launcher only defines things.
-$MinPowerShell = '7.3'
-
-# SANDBOX_FAKE_PSVERSION is a test seam, and can only make this PowerShell
-# older than it is: a variable must not be a way past the refusal.
-function Get-PowerShellVersion {
-    $real = "$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)"
-    if ($env:SANDBOX_FAKE_PSVERSION -and (Compare-SandboxVersion $env:SANDBOX_FAKE_PSVERSION $real) -lt 0) { return $env:SANDBOX_FAKE_PSVERSION }
-    return $real
-}
-
-# The version of the pwsh on PATH, or '' when there is none.
-function Get-PwshVersion {
-    if ($env:SANDBOX_FAKE_PWSH -eq 'none') { return '' }
-    if ($env:SANDBOX_FAKE_PWSH) { return $env:SANDBOX_FAKE_PWSH }
-    if (-not (Get-Command pwsh -ErrorAction SilentlyContinue)) { return '' }
-    try { return "$(& pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()')".Trim() } catch { return '' }
-}
+# Which one, and why, is with $script:MinPowerShell above. Windows PowerShell
+# 5.1, which every Windows has, is older, and it is what runs this file when
+# the launcher's name is typed in a window of its own. So all of this file has
+# to stay something 5.1 can read, and it is installed with a byte order mark
+# for that: it is how the refusal gets said. Nothing runs before
+# Assert-PowerShell has: Invoke-LauncherMain begins with it, and above that
+# call a launcher only defines things.
 
 # Said through the host, which shows it in every kind of window.
 function Assert-PowerShell {
@@ -81,22 +32,8 @@ function Assert-PowerShell {
 }
 
 # --- a program that is a batch file -------------------------------------------
-# docker, git and gh are handed values that come out of the project: a git
-# name, a remote's host, the name of a directory below. PowerShell hands a
-# program each argument whole. A batch file is not a program: cmd.exe runs it,
-# and takes the line apart again at its own & | < > and quotes, which nothing
-# done here reaches: through a docker.cmd, a name planted in a project runs
-# a command on the host. So a batch file under one of the three names is
-# refused. An alias is followed to what it names; a function is PowerShell's
-# own to run, and passes.
-function Get-BatchFile {
-    param([string]$Name)
-    $c = Get-Command $Name -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($c -and $c.CommandType -eq 'Alias') { $c = $c.ResolvedCommand }
-    if ($c -and $c.CommandType -eq 'Application' -and $c.Extension -in @('.cmd', '.bat')) { return $c.Source }
-    return ''
-}
-
+# A batch file under the name of docker, git or gh is refused (Get-BatchFile,
+# among the shared rules, says why).
 function Assert-Programs {
     foreach ($name in @('docker', 'git', 'gh')) {
         $file = Get-BatchFile $name
@@ -116,13 +53,6 @@ function Assert-Programs {
 # carries the full note; the names must stay identical to its own, so that a
 # profile made from WSL and one made from PowerShell are the same volume.
 $script:SandboxProfile = ''
-
-# -cmatch, not -match: PowerShell matches case-insensitively by default, and
-# "Work" and "work" must not be two spellings of one login.
-function Test-ProfileName {
-    param([string]$Name)
-    return ($Name -cmatch '^[a-z0-9][a-z0-9_]{0,31}$')
-}
 
 # The default login keeps the name it has always had. A profile gets a prefix
 # of its own, not a suffix on that name: user names go in unchanged and may
@@ -207,20 +137,6 @@ function Get-StateDirPath {
 
 function Write-Note { param([string]$Text) [Console]::Error.WriteLine("sandbox: $Text") }
 function Stop-Launcher { param([string]$Text) Write-Note $Text; exit 1 }
-
-function Compare-SandboxVersion {
-    param([string]$A, [string]$B)
-    $pa = ($A -replace '^v', '') -split '\.'
-    $pb = ($B -replace '^v', '') -split '\.'
-    for ($i = 0; $i -lt 4; $i++) {
-        $x = 0; $y = 0
-        if ($i -lt $pa.Count) { [int]::TryParse($pa[$i], [ref]$x) | Out-Null }
-        if ($i -lt $pb.Count) { [int]::TryParse($pb[$i], [ref]$y) | Out-Null }
-        if ($x -gt $y) { return 1 }
-        if ($x -lt $y) { return -1 }
-    }
-    return 0
-}
 
 # Docker demands [a-zA-Z0-9][a-zA-Z0-9_.-]* — project directories do not.
 function Get-ProjectSlug {
@@ -1307,7 +1223,7 @@ function Show-OneProfile {
 
 function Show-Profiles {
     Assert-Image
-    Write-Host "$AgentName logins for $(Get-User)"
+    Write-Host "$AgentName logins for $(Get-SandboxUser)"
     Show-OneProfile 'default' "$Agent-config-$(Get-VolumeUser)"
     foreach ($name in (Get-ProfileNames)) {
         Show-OneProfile $name "$Agent-profile-$name-$(Get-VolumeUser)"
@@ -1356,7 +1272,7 @@ function Remove-Profile {
 function Show-Doctor {
     Write-Host "$AgentName sandbox — doctor"
     Write-Host "  launcher version    $SandboxVersion"
-    Write-Host "  user                $(Get-User)"
+    Write-Host "  user                $(Get-SandboxUser)"
     Write-Host "  login profile       $(if ($script:SandboxProfile) { $script:SandboxProfile } else { 'default' })"
     $refusal = Get-WorkdirRefusal
     if ($refusal) {
