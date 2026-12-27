@@ -12,7 +12,7 @@ where $PATH:pwsh >nul 2>nul
 if errorlevel 1 goto nopwsh
 rem What was typed is on a line of its own, outside every pair of parentheses:
 rem inside one, a closing parenthesis in an argument (--allowedTools Bash(git))
-rem ended the block, and what came after it was run as a command of its own.
+rem ends the block, and what comes after it is run as a command of its own.
 pwsh -NoProfile -ExecutionPolicy Bypass -File "%SANDBOX_PS1%" %*
 exit /b %ERRORLEVEL%
 :nopwsh

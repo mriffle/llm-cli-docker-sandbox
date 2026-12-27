@@ -7,7 +7,8 @@
 # engine Docker Desktop runs Linux containers on.
 #
 # Test seams: SANDBOX_FAKE_HOME, SANDBOX_FAKE_PLATFORM, SANDBOX_FAKE_USER,
-# SANDBOX_FAKE_PSVERSION, SANDBOX_FAKE_PWSH.
+# SANDBOX_FAKE_PSVERSION, SANDBOX_FAKE_PWSH, SANDBOX_FAKE_UPSTREAM,
+# SANDBOX_FAKE_USERPATH_FILE.
 # ---------------------------------------------------------------------------
 
 $script:ExitMissingDocker = 10
@@ -442,21 +443,17 @@ function Test-Installed { Test-Path -LiteralPath (Get-ManifestPath) -PathType Le
 # Where the launcher, or the Dockerfile, goes: where the option says, else
 # where the last install put it, else the usual place. An upgrade is the
 # install command with no options, from the README or from --sandbox-upgrade,
-# and it used to go to the usual place whatever had been chosen before: the
-# new launcher was written where PATH did not look first, the old one went on
-# being the one that ran, and -Uninstall then removed neither it nor the
-# Dockerfile.
+# and has to land where the install did: written elsewhere, the new launcher
+# is not the one PATH finds first, and -Uninstall removes neither.
 #
 # One that is given is made whole against the directory it was typed in.
-# Recorded as typed, `-Prefix bin` meant another directory to every later run
-# that was started somewhere else.
+# Recorded as typed, `-Prefix bin` would mean another directory to every
+# later run that is started somewhere else.
 #
 # One that is remembered is used only while it is still there. Every manifest
-# has both lines, a default install's too, as whole paths: after an account
-# was renamed or a profile moved, the plain upgrade wrote the launcher under
-# the path that used to be, where nothing looks, or failed where that path
-# could no longer be made. v1.8.1 did not read the lines back and went to the
-# usual place, which is what is used then, and said. (For -Check and
+# has both lines, a default install's too, as whole paths, and an account
+# that is renamed or a profile that moves leaves them naming nothing. The
+# usual place is used then, as v1.8.1 used it, and said. (For -Check and
 # -Uninstall too, which look where an install would go.)
 function Get-InstallDir {
     param([string]$Given, [string]$Key, [string]$Default)
@@ -464,9 +461,8 @@ function Get-InstallDir {
     $recorded = Get-ManifestValue $Key ''
     if (-not $recorded) { return $Default }
     # Only a whole path. Up to v1.8.1 -Prefix and -SrcDir were recorded as
-    # they were typed and never read back: a relative one read back now is
-    # whatever has that name under the directory this run was started in,
-    # and -Uninstall from a project deleted the project's own src\Dockerfile.
+    # they were typed: a relative one is whatever has that name under the
+    # directory this run is started in, a project's own src\Dockerfile.
     if (-not [System.IO.Path]::IsPathFullyQualified($recorded)) {
         Warn "the last install recorded $recorded, a relative name, which names no place from here: $Default is used. What is in the old place is left there."
         return $Default
@@ -497,10 +493,9 @@ function Get-RealDir {
 # found first, or none is on PATH at all.
 #
 # Somebody who installed with -Prefix, and upgraded once with the plain
-# command before that directory was remembered, has the old launcher where
-# PATH finds it first and a manifest that names the usual directory. Every
-# upgrade since wrote a new launcher there, said "Done", and -Check called it
-# current, while the name typed went on running the old one.
+# command of a release that did not remember that directory, has the old
+# launcher where PATH finds it first and a manifest that names the usual
+# directory: the name typed runs the old one, whatever is installed here.
 function Get-OtherLauncher {
     $mine = Get-RealDir $script:BinDirPath
     foreach ($dir in @("$([Environment]::GetEnvironmentVariable('PATH'))" -split [System.IO.Path]::PathSeparator)) {
@@ -565,8 +560,8 @@ function Add-ToUserPath {
     # Whether the launcher is runnable by name in THIS session is a separate
     # question from whether the persisted user PATH already lists it — and it is
     # the one that decides if the caller needs telling. Installing the second
-    # agent finds the persisted PATH already correct, writes nothing, and used
-    # to say nothing, leaving the launcher un-runnable with no explanation.
+    # agent finds the persisted PATH already correct and writes nothing, and
+    # the launcher is still not runnable here.
     if ((($env:Path -split ';') -notcontains $Dir)) {
         $script:PathNeedsReload = $true
         $script:PathExportLine  = '$env:Path = "$env:Path;' + $Dir + '"'
@@ -639,8 +634,8 @@ function Install-AssetIfAbsent {
 # reads like a broken installer.
 function Assert-Runtime {
     param([string]$Name, [bool]$Given)
-    # -Runtime '' is a runtime that was named, and names none: taken for "none
-    # was named", it installed, where the other installer refuses --runtime=.
+    # -Runtime '' is a runtime that was named, and names none: refused, as the
+    # other installer refuses --runtime=, and not taken for "none was named".
     if ($Given -and -not $Name) {
         Oops '-Runtime needs a name: docker'
         Say '-Runtime takes docker, which is the only runtime on native Windows.'
@@ -1002,8 +997,8 @@ function Invoke-Uninstall {
         $purgeVols = @($script:VolumeBasenames | ForEach-Object { "$_-$(Get-VolumeUser)" })
         if (Test-HaveCommand 'docker') { $purgeVols += @(Get-ProfileVolumes) }
         Warn "-Purge will delete these volumes, including your $script:AgentName login:"
-        # Not through Say, which -Quiet shuts: the question was then asked of
-        # nothing, and with -Yes the volumes went without being named.
+        # Not through Say, which -Quiet shuts: the question must not be asked
+        # of nothing, nor the volumes go unnamed with -Yes.
         foreach ($vol in $purgeVols) { [Console]::Error.WriteLine("    $vol") }
         if (Confirm-Action 'Delete them?') {
             foreach ($vol in $purgeVols) {

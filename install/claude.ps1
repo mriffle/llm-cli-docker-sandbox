@@ -49,7 +49,8 @@ $script:VolumeBasenames  = @('claude-config', 'claude-local')
 # engine Docker Desktop runs Linux containers on.
 #
 # Test seams: SANDBOX_FAKE_HOME, SANDBOX_FAKE_PLATFORM, SANDBOX_FAKE_USER,
-# SANDBOX_FAKE_PSVERSION, SANDBOX_FAKE_PWSH.
+# SANDBOX_FAKE_PSVERSION, SANDBOX_FAKE_PWSH, SANDBOX_FAKE_UPSTREAM,
+# SANDBOX_FAKE_USERPATH_FILE.
 # ---------------------------------------------------------------------------
 
 $script:ExitMissingDocker = 10
@@ -484,21 +485,17 @@ function Test-Installed { Test-Path -LiteralPath (Get-ManifestPath) -PathType Le
 # Where the launcher, or the Dockerfile, goes: where the option says, else
 # where the last install put it, else the usual place. An upgrade is the
 # install command with no options, from the README or from --sandbox-upgrade,
-# and it used to go to the usual place whatever had been chosen before: the
-# new launcher was written where PATH did not look first, the old one went on
-# being the one that ran, and -Uninstall then removed neither it nor the
-# Dockerfile.
+# and has to land where the install did: written elsewhere, the new launcher
+# is not the one PATH finds first, and -Uninstall removes neither.
 #
 # One that is given is made whole against the directory it was typed in.
-# Recorded as typed, `-Prefix bin` meant another directory to every later run
-# that was started somewhere else.
+# Recorded as typed, `-Prefix bin` would mean another directory to every
+# later run that is started somewhere else.
 #
 # One that is remembered is used only while it is still there. Every manifest
-# has both lines, a default install's too, as whole paths: after an account
-# was renamed or a profile moved, the plain upgrade wrote the launcher under
-# the path that used to be, where nothing looks, or failed where that path
-# could no longer be made. v1.8.1 did not read the lines back and went to the
-# usual place, which is what is used then, and said. (For -Check and
+# has both lines, a default install's too, as whole paths, and an account
+# that is renamed or a profile that moves leaves them naming nothing. The
+# usual place is used then, as v1.8.1 used it, and said. (For -Check and
 # -Uninstall too, which look where an install would go.)
 function Get-InstallDir {
     param([string]$Given, [string]$Key, [string]$Default)
@@ -506,9 +503,8 @@ function Get-InstallDir {
     $recorded = Get-ManifestValue $Key ''
     if (-not $recorded) { return $Default }
     # Only a whole path. Up to v1.8.1 -Prefix and -SrcDir were recorded as
-    # they were typed and never read back: a relative one read back now is
-    # whatever has that name under the directory this run was started in,
-    # and -Uninstall from a project deleted the project's own src\Dockerfile.
+    # they were typed: a relative one is whatever has that name under the
+    # directory this run is started in, a project's own src\Dockerfile.
     if (-not [System.IO.Path]::IsPathFullyQualified($recorded)) {
         Warn "the last install recorded $recorded, a relative name, which names no place from here: $Default is used. What is in the old place is left there."
         return $Default
@@ -539,10 +535,9 @@ function Get-RealDir {
 # found first, or none is on PATH at all.
 #
 # Somebody who installed with -Prefix, and upgraded once with the plain
-# command before that directory was remembered, has the old launcher where
-# PATH finds it first and a manifest that names the usual directory. Every
-# upgrade since wrote a new launcher there, said "Done", and -Check called it
-# current, while the name typed went on running the old one.
+# command of a release that did not remember that directory, has the old
+# launcher where PATH finds it first and a manifest that names the usual
+# directory: the name typed runs the old one, whatever is installed here.
 function Get-OtherLauncher {
     $mine = Get-RealDir $script:BinDirPath
     foreach ($dir in @("$([Environment]::GetEnvironmentVariable('PATH'))" -split [System.IO.Path]::PathSeparator)) {
@@ -607,8 +602,8 @@ function Add-ToUserPath {
     # Whether the launcher is runnable by name in THIS session is a separate
     # question from whether the persisted user PATH already lists it — and it is
     # the one that decides if the caller needs telling. Installing the second
-    # agent finds the persisted PATH already correct, writes nothing, and used
-    # to say nothing, leaving the launcher un-runnable with no explanation.
+    # agent finds the persisted PATH already correct and writes nothing, and
+    # the launcher is still not runnable here.
     if ((($env:Path -split ';') -notcontains $Dir)) {
         $script:PathNeedsReload = $true
         $script:PathExportLine  = '$env:Path = "$env:Path;' + $Dir + '"'
@@ -681,8 +676,8 @@ function Install-AssetIfAbsent {
 # reads like a broken installer.
 function Assert-Runtime {
     param([string]$Name, [bool]$Given)
-    # -Runtime '' is a runtime that was named, and names none: taken for "none
-    # was named", it installed, where the other installer refuses --runtime=.
+    # -Runtime '' is a runtime that was named, and names none: refused, as the
+    # other installer refuses --runtime=, and not taken for "none was named".
     if ($Given -and -not $Name) {
         Oops '-Runtime needs a name: docker'
         Say '-Runtime takes docker, which is the only runtime on native Windows.'
@@ -1044,8 +1039,8 @@ function Invoke-Uninstall {
         $purgeVols = @($script:VolumeBasenames | ForEach-Object { "$_-$(Get-VolumeUser)" })
         if (Test-HaveCommand 'docker') { $purgeVols += @(Get-ProfileVolumes) }
         Warn "-Purge will delete these volumes, including your $script:AgentName login:"
-        # Not through Say, which -Quiet shuts: the question was then asked of
-        # nothing, and with -Yes the volumes went without being named.
+        # Not through Say, which -Quiet shuts: the question must not be asked
+        # of nothing, nor the volumes go unnamed with -Yes.
         foreach ($vol in $purgeVols) { [Console]::Error.WriteLine("    $vol") }
         if (Confirm-Action 'Delete them?') {
             foreach ($vol in $purgeVols) {
@@ -1345,8 +1340,8 @@ function Assert-PowerShell {
 # name, a remote's host, the name of a directory below. PowerShell hands a
 # program each argument whole. A batch file is not a program: cmd.exe runs it,
 # and takes the line apart again at its own & | < > and quotes, which nothing
-# done here reaches. Through a docker.cmd, a name planted in a project ran a
-# command on the host. So a batch file under one of the three names is
+# done here reaches: through a docker.cmd, a name planted in a project runs
+# a command on the host. So a batch file under one of the three names is
 # refused. An alias is followed to what it names; a function is PowerShell's
 # own to run, and passes.
 function Get-BatchFile {
@@ -1501,10 +1496,9 @@ function Get-ProjectSlug {
 # The directory as the file system names it, which is what docker is handed.
 # PowerShell's own name for it is another thing on a network share
 # (Microsoft.PowerShell.Core\FileSystem::\\server\share\p) and on a drive made
-# with New-PSDrive (Proj:\): docker can use neither, and the project was
-# mounted from a path that is not one. At the top of such a drive the file
-# system's name ends in a separator, which is no part of the directory's name:
-# the path is what the agent knows the project by.
+# with New-PSDrive (Proj:\): docker can use neither. At the top of such a
+# drive the file system's name ends in a separator, which is no part of the
+# directory's name: the path is what the agent knows the project by.
 function Get-HostWorkdir {
     if ($env:SANDBOX_FAKE_PWD) { return $env:SANDBOX_FAKE_PWD }
     $p = (Get-Location).ProviderPath.TrimEnd('\', '/')
@@ -1531,14 +1525,12 @@ function ConvertTo-ContainerPath {
     return $Path                        # already POSIX (pwsh on Linux/macOS)
 }
 
-# The mirrored path, unless it would land the mount on the container's own
-# filesystem rather than in a fresh directory. Mirrors the shell launcher's
-# guard list, including /home/agent — the agent's own home, which a host user
-# actually named `agent` would otherwise expose in full.
 # True for a container path that must not be mounted over: not absolute, one
 # of the reserved directories, the agent's own home, or /opt/agent-sandbox,
 # where the image keeps what the sandbox itself runs. Shared by the project
-# mount and by --sandbox-ro and --sandbox-rw.
+# mount and by --sandbox-ro and --sandbox-rw. The list is the shell
+# launcher's, /home/agent included: a host user actually named `agent` would
+# otherwise expose the agent's own home in full.
 function Test-ReservedContainerPath {
     param([string]$Path)
     $reserved = @('/', '/bin', '/boot', '/dev', '/etc', '/home', '/lib', '/lib32',
@@ -1557,7 +1549,7 @@ function Test-ReservedContainerPath {
 #
 # Judged without the slashes at its end, and with one slash where there are
 # several, which is how docker reads it: `/opt/`, `//opt` and
-# `/opt//agent-sandbox` are /opt and /opt/agent-sandbox, and were let through.
+# `/opt//agent-sandbox` are /opt and /opt/agent-sandbox.
 function Get-WorkdirRefusal {
     $w = $env:SANDBOX_WORKDIR
     if (-not $w) { return '' }
@@ -1569,6 +1561,8 @@ function Get-WorkdirRefusal {
     return ''
 }
 
+# The mirrored path, unless it would land the mount on the container's own
+# filesystem rather than in a fresh directory.
 function Get-ContainerWorkdir {
     if ($env:SANDBOX_WORKDIR) { return $env:SANDBOX_WORKDIR }
     $p = ConvertTo-ContainerPath (Get-HostWorkdir)
@@ -1674,7 +1668,7 @@ function Get-GitUrlHost {
     $h = ($hostPart -replace '^.*@', '')
     # No host has white space or a control character in it. The URL is the
     # project's to set, and the host is printed: one with a line break in it
-    # put a line of its own on the terminal, in this launcher's voice.
+    # would put a line of its own on the terminal, in this launcher's voice.
     if ($h -match '[\s\p{Cc}]') { return '' }
     return $h
 }
@@ -1887,8 +1881,8 @@ function Get-GitCredential {
         # The empty value first, so that no helper is asked twice. Then the
         # user's own, and of the repository's only a helper set to nothing:
         # that runs nothing, and is how a repository says that the helpers
-        # before it are not to be asked here. Left out, a repository that had
-        # said so was answered by the user's helper all the same.
+        # before it are not to be asked here. Left out, a repository that
+        # says so would be answered by the user's helper all the same.
         $params = @("'credential.helper='")
         $settings = @(Get-GitCredentialSettings)
         # A git that cannot say whose a setting is (before 2.26) hands over
@@ -1939,7 +1933,7 @@ function Get-GitCredential {
 
 # A credential is put into this process's environment for docker to copy, and
 # this process is the window the launcher's name was typed in: left there, the
-# token was in the environment of everything started from that window
+# token would be in the environment of everything started from that window
 # afterwards. So what each variable held before is kept, and Clear-GitSecrets
 # puts it back when docker has returned.
 $script:GitSecrets = @{}
@@ -2036,9 +2030,8 @@ $script:HostMountArgs = @()       # -v src:dst[:ro] pairs, built by Get-HostMoun
 #
 # What comes back is the path with every link in it followed: docker mounts
 # what a link names, so that is what has to be judged, and what is said to be
-# mounted. Given `notes.txt`, a link a session had left in the project to a
-# file under the home directory, the refusals looked at the link's own name,
-# found nothing wrong with it, and docker mounted the file it pointed at.
+# mounted. Judged by its own name, a link that a session leaves in the project
+# to a file under the home directory would pass every refusal.
 #
 # $script:HostPathWhy is why, when the answer is '' for a path that is there:
 # it goes through a link that cannot be followed from here.
@@ -2071,9 +2064,8 @@ function Resolve-HostPath {
 # A link made inside a Linux container. `ln -s` there, on a drive of Windows,
 # leaves a file that only Linux follows: .NET gives it no target, and docker,
 # whose own side is Linux, mounts what it names. It is the link a session can
-# make, and it passed for a file of its own name. It cannot be followed from
-# here, so a path that has one in it is refused, and $script:HostPathWhy says
-# so (Test-DeadLink).
+# make. It cannot be followed from here, so a path that has one in it is
+# refused, and $script:HostPathWhy says so (Test-DeadLink).
 #
 # A volume mounted in a folder. Its target is the volume, `Volume{...}\`,
 # which is no path: there is nowhere to go to, the folder is where the volume
@@ -2190,8 +2182,8 @@ function Get-ContainerForms {
 
 # Whether Path is below Dir, both as a container names them. As text, whatever
 # the letters' case, and not with -like: a directory may have [ or ] in its
-# name, and -like reads those as a choice of letters. A home directory below
-# `a[b]` was then not "below" it, and that directory could be mounted.
+# name, and -like reads those as a choice of letters: a home directory below
+# `a[b]` would not be "below" it, and that directory could be mounted.
 function Test-PathBelow {
     param([string]$Path, [string]$Dir)
     return $Path.StartsWith("$Dir/", [StringComparison]::OrdinalIgnoreCase)
@@ -2887,7 +2879,7 @@ function Invoke-Container {
     $name = "$Agent-$(Get-VolumeUser)-$(Get-ProjectSlug)$profilePart-$([DateTimeOffset]::Now.ToUnixTimeSeconds())"
     $workdir = Get-ContainerWorkdir
     # --init puts docker-init (tini) at PID 1, so processes orphaned inside the
-    # container are reaped. With the agent at PID 1 they stayed zombies, since
+    # container are reaped. With the agent at PID 1 they stay zombies, since
     # neither Claude Code nor node reaps children it did not spawn.
     # The finally is for the credential, on every way out of here: a refusal
     # after it was found (the GPU, nesting) as well as docker's own return.
@@ -3128,7 +3120,7 @@ function Show-Doctor {
 
     # Availability only — the credential itself is never printed.
     # With SANDBOX_NO_GIT set a launch passes neither identity nor credential,
-    # and doctor went on listing both as though it would.
+    # and doctor says so in place of listing them.
     if ($env:SANDBOX_NO_GIT) {
         Write-Host "  git                 switched off for this launch (SANDBOX_NO_GIT): no identity and no credential is passed"
     } elseif (-not (Get-Command git -ErrorAction SilentlyContinue)) {
@@ -3187,8 +3179,8 @@ function Show-Doctor {
 }
 
 # The installer's options arrive as words, and words handed to a script block
-# one after another are taken by position: -Check became the value of the
-# first parameter that takes one. So they are sorted into names and values
+# one after another are taken by position: -Check would become the value of
+# the first parameter that takes one. So they are sorted into names and values
 # first, and which names take a value is read off the installer itself: a
 # switch stands alone, and any other option takes the next word, whatever it
 # begins with, or what follows a colon. A name the installer has not got is
@@ -3396,13 +3388,13 @@ function Get-RuntimeRefusal {
 #
 # PowerShell reads what follows the file as it would read parameters, and a
 # word that begins with a dash and has a colon in it is a name and a value to
-# it: `--sandbox-ro=C:\data`, which is the form the help gives, arrived as
+# it: `--sandbox-ro=C:\data`, which is the form the help gives, arrives as
 # `--sandbox-ro=C` and `\data`, and an agent's `--mcp-config=https://...`
-# reached docker as two words. The process's own argument list has them
-# whole, so that is read instead: everything after this file's name.
+# as two words. The process's own argument list has them whole, so that is
+# read instead: everything after this file's name.
 #
 # Only there. A launcher typed in a PowerShell window, or started from a
-# script with `&`, was given its words by PowerShell's own reading of that
+# script with `&`, is given its words by PowerShell's own reading of that
 # line, and the process's argument list is somebody else's. The two are told
 # apart by what is at the bottom of the call stack: this file itself, when
 # PowerShell was started to run it.
@@ -3424,9 +3416,9 @@ function Get-TypedWords {
         }
     }
     # Each word as it was given, one that is a list too: typed in a window,
-    # `Read,Write` is one word holding two, and written out bare it became
-    # two words, so that `--sandbox-ro d1,d2 -p x` mounted d1 and handed the
-    # agent d2.
+    # `Read,Write` is one word holding two, and written out bare it becomes
+    # two words: `--sandbox-ro d1,d2 -p x` would mount d1 and hand the agent
+    # d2.
     foreach ($word in $Given) { , $word }
 }
 
@@ -3658,7 +3650,7 @@ where $PATH:pwsh >nul 2>nul
 if errorlevel 1 goto nopwsh
 rem What was typed is on a line of its own, outside every pair of parentheses:
 rem inside one, a closing parenthesis in an argument (--allowedTools Bash(git))
-rem ended the block, and what came after it was run as a command of its own.
+rem ends the block, and what comes after it is run as a command of its own.
 pwsh -NoProfile -ExecutionPolicy Bypass -File "%SANDBOX_PS1%" %*
 exit /b %ERRORLEVEL%
 :nopwsh
