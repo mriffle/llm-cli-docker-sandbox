@@ -398,6 +398,7 @@ real_git() {
     [ -z "$(git_url_user 'https://@h.example/x')" ]
     [ -z "$(git_url_user 'https://100%@h.example/x')" ]
     [ -z "$(git_url_user 'https://a%zzb@h.example/x')" ]
+    [ -z "$(git_url_user 'https://a%00b@h.example/x' 2>&1)" ]
     [ "$(git_url_user 'https://a%2Fb@h.example/x')" = a/b ]
 }
 

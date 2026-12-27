@@ -249,7 +249,7 @@ they arrive above a launcher's last line and inside an installer. In bash:
 `APPTAINER_MIN`, `APPTAINER_FLAGS`, `apptainer_version`,
 `singularity_version`, `sidecar_get`, `probe_field`, `sif_path`,
 `mode_private`, `path_mode`, `host_arch`, `apptainer_probe_script`,
-`profile_valid`. In PowerShell: `Get-SandboxUser`, `Get-NameHash`,
+`profile_valid`, `path_within`. In PowerShell: `Get-SandboxUser`, `Get-NameHash`,
 `Get-VolumeUser`, `Get-ImageUser`, `Compare-SandboxVersion`,
 `Get-PowerShellVersion`, `Get-PwshVersion`, `MinPowerShell`,
 `Get-BatchFile`, `Test-ProfileName`. **A rule that both sides need goes
@@ -282,12 +282,12 @@ beside the one in the bash file:
 |---|---|
 | `workdir_refusal`, `host_workdir`, `container_workdir`, `reserved_container_path` | `Get-WorkdirRefusal`, `Get-HostWorkdir`, `Get-ContainerWorkdir`, `Test-ReservedContainerPath` |
 | `resolve_host_path`, `host_mount_check`, `host_mount_note`, `host_mount_args` | `Resolve-HostPath` and `Resolve-LinkPath`, `Get-HostMountReason`, `Get-HostMountNote`, `Get-HostMountArgs` |
-| `git_url_host`, `git_find_hosts`, `git_cred_settings`, `git_host_fill` (with `git_knows`, `git_asks_alike`), `git_repo_passed`, `git_repo_note`, `git_session_env` | `Get-GitUrlHost`, `Get-GitOriginHosts`, `Get-GitCredentialSettings`, `Get-GitCredential` (with `Get-GitCredentialView`, `Get-GitAskDir`), `Get-GitRepoPassedOver`, `Write-GitRepoHelperNote`, `Get-GitEnvArgs` |
+| `git_url_host`, `git_url_user`, `git_find_hosts`, `git_cred_settings`, `git_host_fill` (with `git_knows`, `git_asks_alike`), `git_repo_passed`, `git_repo_note`, `git_session_env` | `Get-GitUrlHost`, `Get-GitUrlUser`, `Get-GitOriginHosts`, `Get-GitCredentialSettings`, `Get-GitCredential` (with `Get-GitCredentialView`, `Get-GitAskDir`), `Get-GitRepoPassedOver`, `Write-GitRepoHelperNote`, `Get-GitEnvArgs` |
 | `profile_valid`, `config_volume_name`, `profile_names`, `ensure_profile_volume`, `agent_profile_prepare`, `list_profiles`, `delete_profile` | `Test-ProfileName`, `Get-ConfigVolumeName`, `Get-ProfileNames`, `Assert-ProfileVolume`, `Initialize-AgentProfile`, `Show-Profiles`, `Remove-Profile` |
 | `gpu_probe`, `gpu_args`, `nest_probe`, `nest_resolve`, `nest_args` | `Invoke-GpuProbe`, `Get-GpuArgs`, `Invoke-NestProbe`, `Resolve-NestArgs`, `Get-NestArgs` |
 | `runtime_refusal`, `doctor`, `do_upgrade`, `update_check`, `launcher_main` | `Get-RuntimeRefusal`, `Show-Doctor`, `Invoke-Upgrade`, `Test-SandboxUpdate`, `Invoke-LauncherMain` |
 | `codex_src_dir` (`codex-sandbox`) | `Get-CodexSrcDir` (`codex-sandbox.ps1`) |
-| installer: `remembered_dir`, `shadowing_launcher`, `manifest_write`, `install_asset`, `build_image`, `do_install`, `do_check`, `do_uninstall` | `Get-InstallDir`, `Get-OtherLauncher`, `Write-Manifest`, `Install-Asset`, `Invoke-Build`, `Invoke-Install`, `Invoke-Check`, `Invoke-Uninstall` |
+| installer: `remembered_dir`, `shadowing_launcher`, `manifest_write`, `install_asset`, `build_image`, `do_install`, `do_check`, `do_uninstall` | `Get-InstallDir`, `Get-OtherLauncher`, `Write-Manifest`, `Install-Asset`, `Invoke-Build`, `Install-Sandbox`, `Invoke-Check`, `Invoke-Uninstall` |
 
 ## Bugs worth not reintroducing
 
@@ -360,6 +360,15 @@ beside the one in the bash file:
   fills from its own environment (`/proc/PID/environ` is owner-only). The fake
   `docker` resolves bare names into `$FAKE_DOCKER_ENV`, so tests assert "in
   the container" and "not in argv" separately.
+- **A remote's URL can name the account, and git reads it before any
+  setting.** `https://work@host/org/repo` asks the helpers for `work`.
+  Up to v1.8.1 the launchers dropped the name and asked for the host alone:
+  a store with two accounts answered with the first, and a session was
+  handed the other account's token. `git_url_user` / `Get-GitUrlUser` take
+  it from the origin of the directory the launch is made in, decoded as git
+  decodes it, without a password, and never one with a control character
+  in it: the URL is the project's to write, and the name goes into the
+  request on a line of its own.
 - **The launch directory is not always a repository.** `--sandbox-git` read
   `remote.origin.url` where it was started and nowhere else, so from a
   directory holding several clones it found no host and forwarded nothing: the
@@ -761,6 +770,29 @@ beside the one in the bash file:
   or `gh` that resolves to a `.cmd` or `.bat` (`Assert-Programs`). pwsh on
   Linux has no such resolution, so only `tests/windows/launcher.ps1` shows
   this, on CI's Windows runner.
+- **cmd.exe reads a batch file by position, and opens it again after every
+  command.** An upgrade replaces the `.cmd` shim while a cmd.exe is in the
+  middle of the old one: the one the upgrade was typed in, and any that has a
+  session open. That cmd.exe reads on in the new file from the byte it had
+  reached in the old. Every release up to v1.8.1 had reached byte 392
+  (Codex: 390), where the first new shim had the last letter of a comment:
+  `'m' is not recognized`, and then the launcher started a second time with
+  the same words, a `-p` job run twice. And an `m.bat` in the project would
+  have been run. So the line `exit /b %ERRORLEVEL%` begins at that byte, the
+  `pwsh` line is the line before it (this release's cmd.exe resumes at the
+  same byte), and **nothing above that line may change its length, in any
+  release**: what varies, the version, is below the last `exit`.
+  `tests/unit/shim.bats` holds the byte; `tests/windows/launcher.ps1` swaps
+  the file under a running cmd.exe, from v1.8.1's own installer
+  (`tests/fixtures/v1.8.1/*.ps1`). A batch file started from a batch file
+  without `call` never comes back, which is how a planted file can hide
+  what happens after it: count what ran, not the exit code.
+- **No function may have a name that the script's last line begins with.**
+  A PowerShell installer ended in `Invoke-Installer` and had a function
+  `Invoke-Install`: cut three bytes short, the download installed without
+  the version check. The bash installers end in `{ main "$@"; }` for the
+  same reason. It is `Install-Sandbox` now, and every cut of the last line
+  is tried.
 - **cmd.exe looks in the current directory before `PATH`, and the current
   directory is the project.** The `.cmd` shim ran `where pwsh` and `pwsh`
   by bare name, so a `pwsh.bat` that a session had left in the project ran
@@ -961,6 +993,27 @@ beside the one in the bash file:
   relies on an action's rank, list what ranks below it and does not end the
   call. The fake applies no filter: the real tier's probe asks for a
   listener and expects EPERM.
+- **A test cannot see its own descriptors 1 and 2 from inside `$( )`.**
+  There, 1 is the substitution's pipe and 2 wherever errors were sent. The
+  stand-in recorded a session's three descriptors that way, and so did the
+  test that compared them with the caller's: only 0 was ever compared, and a
+  session handed the caller's own output pipe passed. Look at a descriptor
+  under another number (`7<&1`, then `/dev/fd/7`). The same review found the
+  terminal path's whole environment scrub untested, because every test goes
+  through bats' `run`, which is no terminal: `at_terminal` exists for that.
+- **`"${1%/}"/*` does not match when `$1` is `/`.** The expansion is empty,
+  and bash from 4.2 on does not match a quoted empty string followed by
+  `/*` against a path (3.2 does, so macOS hid it). The purge's guard
+  against deleting through a link that leads above the home directory did
+  not know the root. It asks `path_within` now, which is one function for
+  the launcher and the installer. Put a path into a variable before
+  matching on it.
+- **A session's home is only as usable as the filesystem it is kept on.**
+  Its home and `/tmp` are directories under `$TMPDIR` or `/tmp` on the
+  host, and where that is mounted `noexec` nothing in them can be run:
+  what `npm install -g` and `cargo install` put there fails with
+  "permission denied" and nothing said why. `path_noexec` reads the mount
+  table; the launch and doctor say so and name `SANDBOX_SESSION_DIR`.
 - **A check made under one filter says nothing of another.** The launch
   asked a container whether it was under the filter, under the ordinary
   one; `--sandbox-apptainer` swaps the nested one in afterwards, and the

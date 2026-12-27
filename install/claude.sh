@@ -5471,8 +5471,9 @@ git_url_user() {
     u=${url%%@*}
     u=${u%%:*}
     # A % that does not begin two hexadecimal digits is no escape, and what
-    # it would decode to is nobody's name.
-    case "$u" in *%|*%?|*%[!0-9A-Fa-f]*|*%?[!0-9A-Fa-f]*) return 0 ;; esac
+    # it would decode to is nobody's name. Nor is one with a zero byte in it,
+    # which the shell would drop in silence, leaving another name.
+    case "$u" in *%|*%?|*%[!0-9A-Fa-f]*|*%?[!0-9A-Fa-f]*|*%00*) return 0 ;; esac
     u=${u//\\/\\\\}
     u=$(printf '%b' "${u//%/\\x}" 2>/dev/null) || return 0
     case "$u" in ''|*[[:cntrl:]]*) return 0 ;; esac
