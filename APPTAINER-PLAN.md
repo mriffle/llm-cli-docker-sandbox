@@ -4365,6 +4365,9 @@ ran one, round 2 ran another, round 3 found a session that outlived its
 launcher, round 4 read one that it did not run, and round 5 found none; the
 last two reviewers of the Apptainer runtime both said so in those words.
 
+CI for round 5's fixes: run 52120139675 on `e4dee8d`, all six jobs green at
+the first try.
+
 ## 9. Testing
 
 - **Fake `apptainer`** (`tests/fixtures/fakebin/apptainer`), modelled on the fake
