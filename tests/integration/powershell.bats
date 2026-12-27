@@ -2555,7 +2555,10 @@ ps_real_git() {
     refute_docker_ran 'John Smith'
 }
 
-# --- the fifth review, second round ------------------------------------------
+# --- a path or a name in another form ----------------------------------------
+# A link in place of the directory, a directory remembered from the last
+# install, a setting spelled with one slash more, a launcher of the same name
+# earlier on PATH, a git that cannot answer as a current one does.
 
 @test "ps launcher: a link given to --sandbox-ro or --sandbox-rw is judged, and mounted, as what it names" {
     # Resolve-Path follows no link, and docker mounts what a link names: a
@@ -2963,7 +2966,10 @@ EOF
     [ ! -e "$TESTDIR/ran" ] || fail_with "the repository's helper was run"
 }
 
-# --- the fifth review, round 4 ---------------------------------------------
+# --- words as they were typed, and what comes back --------------------------
+# The launcher's arguments as cmd.exe or a window hands them over, the
+# directories a manifest remembers when they are gone or were never whole
+# paths, and what docker or the agent says when it is passed on.
 
 @test "ps launcher: started as a file, it takes its words as they were typed, a dash and a colon in one word too" {
     # What follows -File is read by PowerShell as it would read parameters,

@@ -48,7 +48,6 @@ setup() {
 fail_with() { printf '%s\n' "$1" >&2; printf -- '--- output ---\n%s\n' "${output:-<none>}" >&2; return 1; }
 assert_success() { [ "$status" -eq 0 ] || fail_with "expected success, got $status"; }
 assert_output_contains() { case "$output" in *"$1"*) return 0 ;; *) fail_with "expected output to contain: $1" ;; esac; }
-refute_output_contains() { case "$output" in *"$1"*) fail_with "expected output NOT to contain: $1" ;; *) return 0 ;; esac; }
 
 # A Dockerfile as the second image format will read it: without the blocks
 # marked `# @docker-only:` (the marker, and the instructions up to the next

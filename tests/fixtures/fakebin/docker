@@ -348,7 +348,7 @@ SECOPTS
             # FAKE_DOCKER_SOCK_GID= makes the probe come back empty.
             printf '%s\n' "${FAKE_DOCKER_SOCK_GID-999}"; exit 0 ;;
         *entrypoint*)
-            printf '%s\n' "${FAKE_DOCKER_IMAGE_UID:-1001}"; exit 0 ;;
+            printf '1001\n'; exit 0 ;;
         *"claude auth status"*|*"codex login status"*)
             # Listing the logins: the agent says who the config volume, the
             # first one mounted, is logged in as. Logged out is a failure
