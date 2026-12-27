@@ -1454,6 +1454,46 @@ runtime is named:
     [ -d "$TESTDIR/scratch" ] || fail_with "the directory the login was in went with it"
 }
 
+@test "--purge with --quiet still lists what it is about to delete, a link's far end included" {
+    # The list went through the same door as progress messages, which
+    # --quiet shuts: the question was asked alone, and the directory a link
+    # led to was deleted without having been named.
+    run_install claude
+    assert_success
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    mkdir -p "$TESTDIR/scratch"
+    mv "$(STATE)/claude-config" "$TESTDIR/scratch/login"
+    ln -s "$TESTDIR/scratch/login" "$(STATE)/claude-config"
+    local far; far=$(cd "$TESTDIR/scratch/login" && pwd -P)
+    # Asked, and answered no: nothing goes, and everything was named.
+    run bash -c 'printf "n\n" | FAKE_APPTAINER=1 bash "$1" --uninstall --purge --quiet' _ "$(installer claude)"
+    assert_output_contains '    claude-config-testuser'
+    assert_output_contains "    $(STATE)/claude-config, a link to $far, which is deleted with it"
+    [ -d "$TESTDIR/scratch/login" ] || fail_with "deleted after the answer no"
+}
+
+@test "--purge leaves a login whose link leads where nobody can read, and does not say removed" {
+    [ "$(id -u)" -ne 0 ] || skip "root reads everything"
+    # A session can close its own login directory. `cd` into it failed, the
+    # link was taken for a plain directory, `rm -rf` took the link, and the
+    # login was "removed" and still there.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    mkdir -p "$TESTDIR/scratch"
+    mv "$(STATE)/claude-config" "$TESTDIR/scratch/login"
+    ln -s "$TESTDIR/scratch/login" "$(STATE)/claude-config"
+    echo token > "$TESTDIR/scratch/login/.credentials.json"
+    chmod 000 "$TESTDIR/scratch/login"
+    FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes
+    chmod 700 "$TESTDIR/scratch/login"
+    assert_output_contains "    $(STATE)/claude-config, a link to a directory that cannot be read, which is left as it is"
+    assert_output_contains "left $(STATE)/claude-config as it is: it is a link, and where it leads cannot be read"
+    refute_output_contains "removed $(STATE)/claude-config"
+    [ -L "$(STATE)/claude-config" ] || fail_with "the link went, and with it the only name the login had"
+    [ -f "$TESTDIR/scratch/login/.credentials.json" ] || fail_with "the login went"
+}
+
 @test "--purge does not say a login is removed when what its link leads to could not be" {
     FAKE_APPTAINER=1 run_install claude --runtime apptainer
     assert_success
@@ -1802,6 +1842,24 @@ runtime is named:
     refute_output_contains 'no Dockerfile at'
     assert_output_contains 'Codex 9.9.9 available'
     assert_docker_ran "$TESTDIR/src"
+}
+
+@test "codex: a source directory v1.8.1 recorded by a relative name is not looked for under the project" {
+    # After a Codex release the launcher rebuilds from the Dockerfile the
+    # manifest names. `src` from v1.8.1's --src-dir src was the project's own
+    # src/, and its Dockerfile was built as the user's sandbox image.
+    run_install codex
+    assert_success
+    local m; m=$(MANIFEST codex)
+    sed -e 's|^src_dir=.*|src_dir=src|' -e 's|^dockerfile=.*|dockerfile=src/Dockerfile|' "$m" > "$m.new" && mv "$m.new" "$m"
+    mkdir -p "$TESTDIR/proj/src"
+    printf 'FROM scratch\n' > "$TESTDIR/proj/src/Dockerfile"
+    cd "$TESTDIR/proj"
+    export FAKE_CODEX_VERSION=9.9.9
+    : > "$FAKE_DOCKER_LOG"
+    run bash "$HOME/.local/bin/codex-sandbox"
+    ! grep -E 'docker build .* src$' "$FAKE_DOCKER_LOG" || fail_with "the image was built from the project's own src/: $(grep 'build' "$FAKE_DOCKER_LOG")"
+    assert_docker_ran "$HOME/codex-sandbox"
 }
 
 @test "codex: the copy that seeds config.toml is made beside the login, never in it" {

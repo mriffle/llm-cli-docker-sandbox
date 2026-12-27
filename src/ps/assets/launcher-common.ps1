@@ -1797,7 +1797,11 @@ function Get-TypedWords {
             }
         }
     }
-    foreach ($word in $Given) { $word }
+    # Each word as it was given, one that is a list too: typed in a window,
+    # `Read,Write` is one word holding two, and written out bare it became
+    # two words, so that `--sandbox-ro d1,d2 -p x` mounted d1 and handed the
+    # agent d2.
+    foreach ($word in $Given) { , $word }
 }
 
 function Invoke-LauncherMain {

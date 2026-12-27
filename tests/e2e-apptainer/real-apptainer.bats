@@ -969,6 +969,32 @@ EOF
     nothing_left
 }
 
+@test "nested: a filter for nested containers that says nothing starts no session, and doctor does not pass it" {
+    [ -e /dev/fuse ] || skip "this machine has no /dev/fuse"
+    local f="$STATE/seccomp-nested-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/').json"
+    [ -f "$f" ] || fail_with "no nested filter at $f"
+    cp "$f" "$E2E_TMP/nested.keep"
+    printf '{}\n' > "$f"
+    stand_in 'echo "ran=yes"; grep "^Seccomp:" /proc/self/status'
+    run "$LAUNCH" --sandbox-apptainer
+    local launch_status=$status launch_output=$output
+    run "$LAUNCH" --sandbox-doctor
+    cp "$E2E_TMP/nested.keep" "$f"
+    assert_status 1
+    assert_output_contains '  nested containers   UNAVAILABLE (a container started with the filter for nested containers is not under it (Seccomp: 0);'
+    status=$launch_status output=$launch_output
+    assert_status 1
+    refute_output_contains 'ran=yes'
+    assert_output_contains 'a container started with the filter for nested containers is not under it (Seccomp: 0)'
+    nothing_left
+    # And with the file back, a nested session, under a filter.
+    run "$LAUNCH" --sandbox-apptainer
+    assert_success
+    assert_output_contains 'ran=yes'
+    printf '%s\n' "$output" | grep -q '^Seccomp:[[:space:]]*2' || fail_with "a nested session is not under a filter"
+    nothing_left
+}
+
 @test "nested: without the flag the same session cannot" {
     stand_in 'unshare -Urpfm --mount-proc true 2>&1 | head -1; echo "rc=$?"'
     run "$LAUNCH"

@@ -505,6 +505,14 @@ function Get-InstallDir {
     if ($Given) { return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Given) }
     $recorded = Get-ManifestValue $Key ''
     if (-not $recorded) { return $Default }
+    # Only a whole path. Up to v1.8.1 -Prefix and -SrcDir were recorded as
+    # they were typed and never read back: a relative one read back now is
+    # whatever has that name under the directory this run was started in,
+    # and -Uninstall from a project deleted the project's own src\Dockerfile.
+    if (-not [System.IO.Path]::IsPathFullyQualified($recorded)) {
+        Warn "the last install recorded $recorded, a relative name, which names no place from here: $Default is used. What is in the old place is left there."
+        return $Default
+    }
     if (Test-Path -LiteralPath $recorded -PathType Container) { return $recorded }
     if ($recorded -ne $Default) {
         Warn "the last install went to $recorded, which is no longer there: $Default is used"
@@ -3413,7 +3421,11 @@ function Get-TypedWords {
             }
         }
     }
-    foreach ($word in $Given) { $word }
+    # Each word as it was given, one that is a list too: typed in a window,
+    # `Read,Write` is one word holding two, and written out bare it became
+    # two words, so that `--sandbox-ro d1,d2 -p x` mounted d1 and handed the
+    # agent d2.
+    foreach ($word in $Given) { , $word }
 }
 
 function Invoke-LauncherMain {

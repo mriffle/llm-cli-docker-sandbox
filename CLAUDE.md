@@ -766,6 +766,12 @@ seam must never be a way past a refusal.
   ended the block: a false "no pwsh" message and a lost exit code. pwsh is
   on a line of its own now, reached with labels and `goto`. Only
   `tests/windows/launcher.ps1` shows it.
+- **In PowerShell, writing out the items of a list unrolls an item that is
+  itself a list.** Typed in a window, `Read,Write` is one word holding two.
+  `foreach ($w in $Given) { $w }` made two words of it, so
+  `--sandbox-ro d1,d2 -p x` mounted `d1` and handed the agent `d2`: round
+  4's own fix for words from cmd.exe did that to words typed in a window.
+  `, $w` keeps the item whole.
 - **A window hands `-Name:Value` to a script without parameters as two
   words**, `-Name:` and `Value`. `Invoke-Upgrade` reads both forms.
 - **`return ,$list` and `@(...)` do not go together.** The comma makes the
@@ -897,6 +903,19 @@ seam must never be a way past a refusal.
   relies on an action's rank, list what ranks below it and does not end the
   call. The fake applies no filter: the real tier's probe asks for a
   listener and expects EPERM.
+- **A check made under one filter says nothing of another.** The launch
+  asked a container whether it was under the filter, under the ordinary
+  one; `--sandbox-apptainer` swaps the nested one in afterwards, and the
+  probe for nesting only asked whether a namespace can be made, which it
+  can all the more with no filter. A nested file that said `{}` started an
+  unfiltered session, and doctor said "ok". The nesting probe asks for
+  `Seccomp:` in the same container (`apptainer_nest_probe`, `NEST_FILTER`).
+  When a protection has two forms, each form is checked where it is used.
+- **`flock` fails for more than one reason.** 1 is "somebody else has it";
+  anything else is a filesystem that gives no locks. The session lock took
+  every failure for the first: five tries, "cannot create a session
+  directory", no reason, and five files left. The login lock already told
+  the two apart.
 - **A file that is there is not a filter that is in force.** Apptainer takes
   a seccomp file that says `{}` for "no filter" and starts the container
   without a word. The file is in the user's own directory, and a launch
@@ -1003,6 +1022,26 @@ seam must never be a way past a refusal.
   a login's directory is still not followed, which is `rm -rf`'s own rule and
   the right one, since a session can make those. Tests of a deletion need a
   marker at the far end, or the lie passes.
+- **A path read back from a manifest is a path only when it begins at the
+  root.** v1.8.1 recorded `--prefix tools --src-dir src` as typed, and never
+  read them. Once the installer went back to what the manifest remembers, a
+  plain upgrade started in some project overwrote that project's own
+  `src/Dockerfile` and wrote a launcher into its `tools/`; `-Uninstall` under
+  PowerShell deleted them; and Codex's launcher built the project's
+  Dockerfile as the user's image. A relative value is taken for "not known"
+  (`remembered_dir`, `manifest_abs_or`, `codex_src_dir`, `Get-InstallDir`,
+  `Get-CodexSrcDir`): the default is used and said, and nothing is removed
+  by such a name. When a release starts reading something an earlier one
+  only wrote, look at everything the earlier one could have written there.
+- **What comes before a question is not progress.** The list a purge shows
+  went through `say`, which `--quiet` shuts, so `--purge --quiet` asked
+  "Delete them?" of nothing, and then deleted what a login's link led to
+  without its ever having been named. Such lines go through `warn_more`.
+- **A link whose far end cannot be entered is not a plain directory.**
+  `led_to` answers nothing for it, and `rm -rf` of the name then takes the
+  link and leaves the login, "removed". A session can close its own login
+  directory (`chmod 000`). `link_unread` tells the case apart, and the purge
+  and `--sandbox-delete-profile` leave such a login and say so.
 - **A manifest that remembers where the launcher is does not know what a
   typed name runs.** Somebody who installed with `--prefix` under a release
   that forgot it has since upgraded into the default directory, and has two

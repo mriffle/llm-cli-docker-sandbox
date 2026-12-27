@@ -1875,6 +1875,42 @@ EOF
     [ "$mode" = 700 ] || fail_with "a session's home was kept in a directory of mode $mode"
 }
 
+@test "session: a directory for sessions' files on a filesystem without locks is refused with its reason, and nothing is left there" {
+    command -v flock >/dev/null 2>&1 || skip "no flock here"
+    # Any failure of flock was taken for "a sweep has it": five tries, then
+    # "cannot create a session directory", with no word of why and five lock
+    # files left that no sweep could take either.
+    mkdir -p "$TESTDIR/bin"
+    cat > "$TESTDIR/bin/flock" <<'EOF'
+#!/usr/bin/env bash
+echo "flock: 8: Function not implemented" >&2
+exit 65
+EOF
+    chmod 755 "$TESTDIR/bin/flock"
+    PATH="$TESTDIR/bin:$PATH" launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains "is on a filesystem that gives no file locks (flock ended 65)"
+    assert_output_contains 'SANDBOX_SESSION_DIR names another directory, on a local disk.'
+    refute_session
+    [ -z "$(ls -A "$BASE" 2>/dev/null)" ] || fail_with "left in $BASE: $(ls -A "$BASE")"
+}
+
+@test "session: a login reached through a link is judged by the directory, not by the link" {
+    # A link has every bit set in its own mode: read without following it, a
+    # private login kept elsewhere was "open to other users (mode 777)" at
+    # every launch, and doctor ended non-zero for it.
+    mkdir -p "$TESTDIR/elsewhere"
+    mv "$STATE/claude-config" "$TESTDIR/elsewhere/login"
+    chmod 700 "$TESTDIR/elsewhere/login"
+    ln -s "$TESTDIR/elsewhere/login" "$STATE/claude-config"
+    launch --sandbox-runtime=apptainer
+    assert_success
+    refute_output_contains 'open to other users'
+    launch --sandbox-runtime=apptainer --sandbox-doctor
+    refute_output_contains 'OPEN TO OTHER USERS'
+    refute_output_contains 'mode 777'
+}
+
 @test "proxy: a session that is running is not swept by another launch" {
     command -v flock >/dev/null 2>&1 || skip "no flock here"
     export FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
@@ -2086,6 +2122,21 @@ EOF
     assert_status 1
     assert_output_contains 'the default login is not a profile'
     refute_container
+}
+
+@test "profile: one whose link leads where nobody can read is not said to be deleted" {
+    [ "$(id -u)" -ne 0 ] || skip "root reads everything"
+    mkdir -p "$TESTDIR/scratch/work-login"
+    echo token > "$TESTDIR/scratch/work-login/.credentials.json"
+    ln -s "$TESTDIR/scratch/work-login" "$STATE/claude-profile-work"
+    chmod 000 "$TESTDIR/scratch/work-login"
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile work --yes
+    chmod 700 "$TESTDIR/scratch/work-login"
+    assert_status 1
+    assert_output_contains "could not delete $STATE/claude-profile-work: it is a link, and where it leads cannot be read. The login is still there."
+    refute_output_contains 'deleted profile work'
+    [ -L "$STATE/claude-profile-work" ] || fail_with "the link went, and with it the only name the login had"
+    [ -f "$TESTDIR/scratch/work-login/.credentials.json" ] || fail_with "the login went"
 }
 
 @test "profile: deleting one that is a link deletes the login it leads to, and says so first" {
@@ -2357,9 +2408,12 @@ EOF
     local n probe; n=$(session_n)
     grep -q '^seccomp:/.*/seccomp-nested\.json$' "$TESTDIR/argv.$n" || fail_with "the session is not under the nested filter"
     session_has "$(mount_arg /dev/fuse /dev/fuse)"
-    probe=$(grep -lx 'unshare' "$TESTDIR"/argv.* | sed 's/.*\.//')
-    [ "$probe" -lt "$n" ] || fail_with "the session was started before the probe"
-    grep -qx -- '-Urpfm' "$TESTDIR/argv.$probe" && grep -qx -- '--mount-proc' "$TESTDIR/argv.$probe"
+    # One container is asked two things: whether it is under the filter it
+    # was started with, and then for the namespace.
+    probe=$(grep -l 'exec unshare -Urpfm --mount-proc true$' "$TESTDIR"/argv.* | sed 's/.*\.//')
+    [ -n "$probe" ] && [ "$probe" -lt "$n" ] || fail_with "the session was started before the probe"
+    grep -q '^sed -n "s/^Seccomp:' "$TESTDIR/argv.$probe" || fail_with "the probe does not ask about the filter: $(cat "$TESTDIR/argv.$probe")"
+    grep -q '^seccomp:/.*/seccomp-nested\.json$' "$TESTDIR/argv.$probe" || fail_with "the probe is not under the nested filter"
     # The proxy keeps the session's own filter.
     grep -q '^seccomp:/.*/seccomp\.json$' "$TESTDIR/argv.$(proxy_n)"
     # Without the flag, the session's own filter and no fuse.
@@ -2385,6 +2439,30 @@ EOF
     assert_output_contains 'unshare: unshare failed: Operation not permitted'
     refute_session
     no_session_left
+}
+
+@test "nested: the filter for nested containers is checked to be in force too, by the launch and by doctor" {
+    # The launch's check of the filter is made under the ordinary one, and
+    # the nested one is swapped in after it. A nested file that says nothing
+    # is no filter to Apptainer; the namespace probe passes all the more, and
+    # the session was started with no filter at all, doctor saying "ok".
+    stage claude '' 1
+    local f
+    for f in "$STATE"/seccomp-nested-a*.json; do printf '{}\n' > "$f"; done
+    launch --sandbox-runtime=apptainer --sandbox-apptainer
+    assert_status 1
+    assert_output_contains '--sandbox-apptainer: a container started with the filter for nested containers is not under it (Seccomp: 0); the file may be damaged:'
+    assert_output_contains 'A session is not started without it.'
+    refute_output_contains 'User namespaces may be switched off'
+    refute_session
+    no_session_left
+    launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  nested containers   UNAVAILABLE (a container started with the filter for nested containers is not under it (Seccomp: 0);'
+    refute_output_contains 'are user namespaces switched off'
+    # Without the flag, a session under the ordinary filter is as it was.
+    launch --sandbox-runtime=apptainer
+    assert_success
 }
 
 # ---------------------------------------------------------------------------

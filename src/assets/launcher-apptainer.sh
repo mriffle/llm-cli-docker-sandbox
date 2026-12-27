@@ -838,7 +838,7 @@ apptainer_sweep() {
 }
 
 apptainer_session_begin() {
-    local parent base lock tries=0 arch
+    local parent base lock tries=0 arch flock_rc
     apptainer_session_dir_check
     parent=$(session_parent)
     base=$(session_base)
@@ -865,7 +865,23 @@ apptainer_session_begin() {
     while :; do
         lock=$(mktemp "$base/s.$(session_host).XXXXXXXX") || ldie "cannot create a session directory in $base"
         exec 8<> "$lock"
-        if have flock; then flock -n 8 || lock=''; fi
+        if have flock; then
+            flock_rc=0
+            flock -n 8 2>/dev/null || flock_rc=$?
+            # 1 is "somebody else has it": a sweep, in the moment between the
+            # file's creation and its locking. Anything else is a filesystem
+            # that has no locks to give, as some cluster filesystems are
+            # mounted. Taken for the first, every launch tried
+            # five times and ended "cannot create a session directory",
+            # leaving five files that no sweep could take either.
+            if [ "$flock_rc" -gt 1 ]; then
+                exec 8>&-
+                rm -f "$lock"
+                lwarn "$base is on a filesystem that gives no file locks (flock ended $flock_rc), and a session's"
+                ldie "  files cannot be kept there. SANDBOX_SESSION_DIR names another directory, on a local disk."
+            fi
+            [ "$flock_rc" -eq 0 ] || lock=''
+        fi
         # A sweep can take a lock file in the moment between its creation and
         # its locking, and remove it. Then this is a lock on nothing.
         if [ -n "$lock" ] && [ -e "$lock" ]; then break; fi
@@ -1404,19 +1420,37 @@ apptainer_nest_precheck() {
     fi
 }
 
+# NEST_FILTER is set when what failed is the filter and not the namespace.
 apptainer_nest_probe() {
-    local out
-    NEST_ERR=''
+    local out rc=0 under
+    NEST_ERR=''; NEST_FILTER=''
     session_env_reset
     APT_BINDS=()
     apptainer_bind /dev/fuse /dev/fuse rw
     apptainer_mount_args
     apptainer_session_flags
-    if out=$(apptainer_container exec "${APT_SESSION_FLAGS[@]}" "${APT_MOUNT_ARGS[@]}" "$APT_SIF" \
-            unshare -Urpfm --mount-proc true 2>&1); then
+    # Whether the container is under the nested filter is asked first, in the
+    # same container. The launch's own check of the filter is made under the
+    # session's ordinary one, before this one is swapped in, and a nested
+    # file that says nothing (`{}`) is no filter to Apptainer: the namespace
+    # then works too, and a session was started with no filter at all.
+    out=$(apptainer_container exec "${APT_SESSION_FLAGS[@]}" "${APT_MOUNT_ARGS[@]}" "$APT_SIF" \
+            sh -c 'sed -n "s/^Seccomp:[[:space:]]*/seccomp=/p" /proc/self/status; exec unshare -Urpfm --mount-proc true' 2>&1) || rc=$?
+    under=$(probe_field "$out" seccomp)
+    case "$out" in
+        *seccomp=*)
+            if [ "$under" != 2 ]; then
+                NEST_FILTER=1
+                NEST_ERR="a container started with the filter for nested containers is not under it (Seccomp: $under); the file may be damaged: $(apptainer_state_dir)/seccomp-nested-$(host_arch).json"
+                return 1
+            fi ;;
+    esac
+    if [ "$rc" -eq 0 ]; then
+        # No answer about the filter is not a pass.
+        [ "$under" = 2 ] || { NEST_FILTER=1; NEST_ERR="a container could not be asked whether it is under the filter for nested containers"; return 1; }
         return 0
     fi
-    NEST_ERR=$(printf '%s\n' "$out" | grep -v -e '^[[:space:]]*$' -e '^INFO:' | tail -1)
+    NEST_ERR=$(printf '%s\n' "$out" | grep -v -e '^[[:space:]]*$' -e '^INFO:' -e '^seccomp=' | tail -1)
     return 1
 }
 
@@ -1425,7 +1459,7 @@ apptainer_nest_probe() {
 apptainer_nest_resolve() {
     local nested normal="$APT_SESS/seccomp.json"
     nested="$(apptainer_state_dir)/seccomp-nested-$(host_arch).json"
-    NEST_ERR=''
+    NEST_ERR=''; NEST_FILTER=''
     if ! cp "$nested" "$APT_SESS/seccomp-nested.json" 2>/dev/null; then
         NEST_ERR="cannot read $nested"
         return 1
@@ -1442,6 +1476,10 @@ apptainer_nest_args() {
     [ -z "${SANDBOX_APPARMOR_PROFILE:-}" ] \
         || lwarn "SANDBOX_APPARMOR_PROFILE is not used under the Apptainer runtime: there is no profile to choose"
     if ! apptainer_nest_resolve; then
+        if [ -n "$NEST_FILTER" ]; then
+            lwarn "--sandbox-apptainer: $NEST_ERR"
+            ldie "  A session is not started without it. Reinstall with: $(launcher_cmd) --sandbox-upgrade --force"
+        fi
         lwarn "--sandbox-apptainer: apptainer could not start a session that can run Apptainer:"
         lwarn "  ${NEST_ERR:-the probe container failed without saying why}"
         lwarn "  User namespaces may be switched off or restricted on this machine:"
@@ -1684,7 +1722,13 @@ apptainer_delete_profile() {
     # is what the link leads to. Removed by its name alone, the link went, the
     # profile was "deleted", and its account stayed where nothing names it.
     led=''
-    if [ -L "$dir" ]; then led=$(unset CDPATH; cd -- "$dir" 2>/dev/null && pwd -P) || led=''; fi
+    if [ -L "$dir" ]; then
+        led=$(unset CDPATH; cd -- "$dir" 2>/dev/null && pwd -P) || led=''
+        # A link whose far end cannot be entered (a session can close its
+        # own login directory): nobody can say where it leads. Taken for a
+        # plain directory, the link went and the login stayed, "deleted".
+        [ -n "$led" ] || ldie "could not delete $dir: it is a link, and where it leads cannot be read. The login is still there."
+    fi
     if [ "$yes" != --yes ]; then
         lwarn "this deletes the $AGENT_NAME login \"$name\": its account, and the settings and"
         if [ -n "$led" ]; then
@@ -2013,7 +2057,8 @@ $out"
         printf '  nested containers   ok — run Apptainer with --sandbox-apptainer\n'
     else
         printf '  nested containers   UNAVAILABLE (%s)\n' "${NEST_ERR:-the probe failed without saying why}"
-        printf '                      are user namespaces switched off or restricted on this machine?\n'
+        if [ -n "$NEST_FILTER" ]; then rc=1
+        else printf '                      are user namespaces switched off or restricted on this machine?\n'; fi
     fi
     apptainer_cleanup
     return "$rc"

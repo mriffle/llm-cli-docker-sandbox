@@ -41,7 +41,10 @@ function Get-CodexSrcDir {
     $manifest = Join-Path (Get-StateDirPath) 'codex.manifest'
     if (Test-Path -LiteralPath $manifest) {
         foreach ($line in Get-Content -LiteralPath $manifest) {
-            if ($line -like 'src_dir=*') { return $line.Substring(8) }
+            # Only a whole path: v1.8.1's installer recorded -SrcDir as it
+            # was typed, and a relative one is the project's own directory
+            # of that name, whose Dockerfile would be built as the image.
+            if ($line -like 'src_dir=*' -and [System.IO.Path]::IsPathFullyQualified($line.Substring(8))) { return $line.Substring(8) }
         }
     }
     return (Join-Path (Get-SandboxHomeDir) 'codex-sandbox')

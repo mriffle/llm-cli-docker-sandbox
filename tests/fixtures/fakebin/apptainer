@@ -391,9 +391,11 @@ exec|run)
             [ -z "$nv" ] || printf 'INFO:    Could not find any nv files on this host!\n' >&2
             printf 'FATAL:   "nvidia-smi": executable file not found in %sPATH\n' "$" >&2
             exit 255 ;;
-        'unshare -Urpfm --mount-proc true')
-            # What Apptainer needs of a session that is to run it: allowed by
+        'sh -c sed -n "s/^Seccomp:[[:space:]]*/seccomp=/p" /proc/self/status; exec unshare -Urpfm --mount-proc true')
+            # Whether it is under the filter it was started with, and then
+            # what Apptainer needs of a session that is to run it: allowed by
             # the nested filter, refused by the session's own.
+            fake_seccomp
             case "${profile##*/}" in
                 *nested*) [ -z "${FAKE_APPTAINER_NO_USERNS:-}" ] && exit 0 ;;
             esac

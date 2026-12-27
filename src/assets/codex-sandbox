@@ -55,10 +55,16 @@ codex_src_dir() {
             esac
         done < "$manifest"
     fi
+    # Only a path that begins at the root. v1.8.1's installer recorded
+    # --src-dir as it was typed, and a relative one is whatever has that name
+    # under the project: after a Codex release the image was built from the
+    # project's own src/Dockerfile.
     case "$dockerfile" in
-        */Dockerfile) printf '%s' "${dockerfile%/Dockerfile}"; return ;;
+        /*/Dockerfile) printf '%s' "${dockerfile%/Dockerfile}"; return ;;
     esac
-    if [ -n "$src" ]; then printf '%s' "$src"; return; fi
+    case "$src" in
+        /*) printf '%s' "$src"; return ;;
+    esac
     printf '%s/codex-sandbox' "$HOME"
 }
 

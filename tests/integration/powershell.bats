@@ -2996,6 +2996,58 @@ EOF
     assert_success
     [ "$(tail -n 3 "$FAKE_DOCKER_ARGV" | tr '\n' '|')" = '--resume|typed here|--add-dir=C:\x|' ] \
         || fail_with "typed, the end of the session's arguments: $(tail -n 4 "$FAKE_DOCKER_ARGV" | tr '\n' '|')"
+    # A word with a comma in it is a list to PowerShell, and stays one word:
+    # what v1.8.1 passed on. Unrolled, `--sandbox-ro d1,d2 -p x` mounted d1
+    # and handed the agent d2.
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -Command "& '$LAUNCHER' --allowedTools Read,Write -p x"
+    assert_success
+    [ "$(tail -n 4 "$FAKE_DOCKER_ARGV" | tr '\n' '|')" = '--allowedTools|Read Write|-p|x|' ] \
+        || fail_with "typed with a comma, the end of the session's arguments: $(tail -n 6 "$FAKE_DOCKER_ARGV" | tr '\n' '|')"
+}
+
+@test "ps: a directory v1.8.1 recorded by a relative name is not read back against the directory this run starts in" {
+    # Up to v1.8.1 -Prefix and -SrcDir went into the manifest as typed and
+    # were never read. Read back from a project that has a src and a tools of
+    # its own, an upgrade wrote into them and -Uninstall deleted from them.
+    ps_install claude
+    assert_success
+    sed -e 's|^bin_dir=.*|bin_dir=tools|' -e 's|^src_dir=.*|src_dir=src|' "$MANIFEST" > "$MANIFEST.new"
+    mv "$MANIFEST.new" "$MANIFEST"
+    mkdir -p "$TESTDIR/other/src" "$TESTDIR/other/tools"
+    cd "$TESTDIR/other"
+    printf 'FROM scratch\n' > src/Dockerfile
+    printf 'mine\n' > tools/claude-sandbox.ps1
+    ps_install claude -Uninstall
+    assert_success
+    assert_output_contains 'warning: the last install recorded tools, a relative name, which names no place from here:'
+    [ "$(cat src/Dockerfile)" = 'FROM scratch' ] || fail_with "the project's own Dockerfile was removed"
+    [ "$(cat tools/claude-sandbox.ps1)" = mine ] || fail_with "the project's own tools was emptied"
+    # And an install from there goes to the usual place.
+    ps_install claude
+    assert_success
+    sed -e 's|^bin_dir=.*|bin_dir=tools|' -e 's|^src_dir=.*|src_dir=src|' "$MANIFEST" > "$MANIFEST.new"
+    mv "$MANIFEST.new" "$MANIFEST"
+    rm -f "$LAUNCHER"
+    ps_install claude
+    assert_success
+    assert_file_exists "$LAUNCHER"
+    [ "$(cat src/Dockerfile)" = 'FROM scratch' ] || fail_with "the project's own Dockerfile was overwritten"
+    [ "$(cat tools/claude-sandbox.ps1)" = mine ] || fail_with "the project's own tools was written into"
+    grep -qxF "bin_dir=$HOME/bin" "$MANIFEST" || fail_with "the manifest says: $(grep _dir "$MANIFEST")"
+}
+
+@test "ps codex launcher: a source directory recorded by a relative name is not looked for under the project" {
+    ps_install codex
+    assert_success
+    local m="$HOME/state/codex.manifest"
+    sed -e 's|^src_dir=.*|src_dir=src|' "$m" > "$m.new" && mv "$m.new" "$m"
+    mkdir -p "$TESTDIR/proj/src"; cd "$TESTDIR/proj"
+    printf 'FROM scratch\n' > src/Dockerfile
+    : > "$FAKE_DOCKER_LOG"
+    SANDBOX_FAKE_NPM=9.9.9 run "$PWSH" -NoProfile -File "$HOME/bin/codex-sandbox.ps1"
+    ! grep -E 'docker build .* src$' "$FAKE_DOCKER_LOG" || fail_with "the image was built from the project's own src: $(grep 'build' "$FAKE_DOCKER_LOG")"
+    assert_docker_ran "$HOME/codex-sandbox"
 }
 
 @test "ps: -Runtime with nothing for a name is refused, and installs nothing" {
@@ -3119,6 +3171,11 @@ EOF
     run "$PWSH" -NoProfile -Command "& '$LAUNCHER' --sandbox-upgrade -Check:\$true"
     assert_output_contains 'Claude Code sandbox — status'
     refute_docker_ran 'docker build'
+    # Off is off: nothing is reported, and an install is what runs.
+    run "$PWSH" -NoProfile -Command "& '$LAUNCHER' --sandbox-upgrade -NoPathEdit -Check:\$false"
+    assert_success
+    refute_output_contains 'Claude Code sandbox — status'
+    assert_output_contains 'Installing the Claude Code sandbox'
     run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-upgrade -NoPathEdit -Force:maybe
     assert_status 1
     assert_output_contains '--sandbox-upgrade: -Force is on or off, and "maybe" is neither'

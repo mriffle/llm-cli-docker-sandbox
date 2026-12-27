@@ -39,8 +39,9 @@ the `PATH` of the shell that ran it. If that directory wasn't already on your
 eval "$(curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.sh | bash)"
 ```
 
-Everything the installer prints goes to stderr, so the only thing `eval` ever
-sees is the one `export PATH=...` line — and only when it is needed. Run it
+Everything an install prints goes to stderr, so the only thing `eval` ever
+sees is the one `export PATH=...` line — and only when it is needed. (`--check`
+and `--version`, which install nothing, print their answer on stdout.) Run it
 without `eval` and the installer prints that line for you to paste instead.
 
 Install either agent, or both — they share nothing but the `PATH` entry. See [WINDOWS.md](WINDOWS.md) for which Windows route to pick (WSL2 is recommended, and uses the bash installers above).
@@ -67,8 +68,9 @@ export PATH="$HOME/.local/bin:$PATH"
 ```
 
 New terminals pick it up from your shell's rc file. For bash that means
-`~/.bashrc`, plus `~/.bash_profile` (or `~/.profile`) when that file exists and
-doesn't source `~/.bashrc` — otherwise a login shell, which is what a new
+`~/.bashrc`, plus `~/.bash_profile` (or `~/.bash_login`, or `~/.profile`) unless
+that file sources `~/.bashrc`, and a new `~/.profile` where none of the three
+exists — otherwise a login shell, which is what a new
 Terminal window on macOS and every ssh session gives you, would never read it.
 The line the installer writes re-checks `$PATH` at shell start, so it is
 harmless in both files and never stacks a second copy.
@@ -138,7 +140,9 @@ Two limits worth knowing:
 
 - **HTTPS remotes only.** An `ssh://` or `git@host:path` remote never consults a
   credential helper, so there is nothing to forward. The launcher says so rather
-  than failing later.
+  than failing later. (An `http://` origin is read for its host, and what is
+  forwarded is still that host's `https` credential, offered to `https` URLs
+  alone.)
 - **Scoped to the origin's host, not to the repo.** The credential is installed
   as `credential.https://<host>.helper`, so it is never offered to any other
   host — but within that host, whatever the token can reach, the agent can
@@ -533,7 +537,7 @@ Worth a line in a project's `CLAUDE.md` or `AGENTS.md`, so that an autonomous se
 - **Codex is installed beside the image, not in it.** An Apptainer image cannot be rebuilt a layer at a time, so the launcher installs each Codex release into its own directory (a few seconds, at the launch after a release) and the session gets the current one read-only.
 - **Upgrading names the runtime.** `claude-sandbox --sandbox-upgrade` from an Apptainer session upgrades the Apptainer image; the plain install command upgrades Docker's and leaves the Apptainer image alone. The launcher tells you when its image was built by an older release, with the command to rebuild it.
 - **A GPU is passed through** the same way, found by a test container (Apptainer's `--nv`). On a site whose Apptainer gives *every* container the GPU, `--sandbox-no-gpu` cannot be honoured and is an error, not a quiet no-op.
-- **`--sandbox-apptainer` inside it** works as under Docker, with no AppArmor profile to load. Inside the session, `apptainer build` needs `--ignore-fakeroot-command`.
+- **`--sandbox-apptainer` inside it** does what it does under Docker, with no AppArmor profile to load. The image has to have Apptainer in it (`--runtime apptainer --with-apptainer`): without it the launch is refused, where under Docker it goes ahead with a warning. Inside the session, `apptainer build` needs `--ignore-fakeroot-command`.
 - **If you customise the image**, change `~/claude-sandbox/claude.def` and build it yourself, with the `apptainer build` command in [MANUAL.md](MANUAL.md#under-apptainer-by-hand), into `~/.local/share/agent-sandbox/apptainer/claude.sif`. The installer never builds a file you have changed: its next run puts the definition back as it shipped, keeps yours beside it as `claude.def.bak.<timestamp>`, and says so; and an upgrade builds the shipped one over your image. So keep your own copy, and build it again after an upgrade. The file is made from the sandbox's Dockerfile where the sandbox is made, not on your machine: with Docker set up too, the Dockerfile is beside it, and a change you want under both runtimes is made in both files. The Dockerfile's steps marked `# @docker-only` are the ones with no counterpart in the `.def`.
 - **The session has a terminal of its own**, as under Docker, so Ctrl-Z does not put it in the background: use `--sandbox-tmux` for that. With its input or output redirected (`claude-sandbox -p ... > file`, or in a pipeline) it has no terminal at all, and what it reads and writes is copied to and from your files and pipes: it has none of them open. With only the output redirected and the terminal still its input, it reads nothing: what you type meanwhile is your shell's. The copying reads ahead, as Docker's does: input that the session did not read is not left for a command that comes after it.
 - **`--sandbox-ro` is read-only for everything that is mounted there when the session starts**, filesystems mounted below the path included, as under Docker. One that is mounted below it *later* arrives writable, if it is writable for you on the host: Apptainer has no way to ask otherwise. An automounter is what does that, and the launcher says so when it sees one under a `--sandbox-ro` path.
@@ -678,7 +682,7 @@ curl -fsSL .../install/claude.sh | bash -s -- --uninstall   # remove files and i
 curl -fsSL .../install/claude.sh | bash -s -- --uninstall --purge   # also delete the volumes
 ```
 
-`--uninstall` deliberately leaves the named volumes alone, so uninstalling doesn't log you out. `--purge` deletes them, every [login profile](#multiple-logins) included, and asks first. Both cover every runtime the sandbox was set up for here: the Apptainer image goes with Docker's, and with `--purge` so do its login directories. `--purge` also finds, lists and deletes logins that an earlier install under the other runtime left behind. A login directory that is a link, to scratch space on a machine whose home has a quota, say, is deleted together with the directory it leads to, and the list names both before you are asked. Other flags: `--force`, `--prefix DIR` and `--src-dir DIR` (both remembered: a later run with neither goes where the install went, and so does `--sandbox-upgrade`; a remembered directory that no longer exists, after a home directory has moved, is not gone back to: the run uses the default and says so), `--no-build`, `--no-path-edit`, `--yes`, `--quiet`, `--help`, `--runtime docker|apptainer|all` (see [Running under Apptainer](#running-under-apptainer-instead-of-docker)), and `--with-apptainer` / `--without-apptainer` (see [Apptainer](#apptainer-inside-the-sandbox)). In PowerShell they're `-Check`, `-Uninstall`, `-Purge`, `-Force`, `-Prefix`, `-PrintPath`, `-WithApptainer`, and so on (`-Runtime` takes `docker` only: Apptainer needs Linux or WSL2); because a piped script can't take arguments, use:
+`--uninstall` deliberately leaves the named volumes alone, so uninstalling doesn't log you out. `--purge` deletes them, every [login profile](#multiple-logins) included, and asks first. Both cover every runtime the sandbox was set up for here: the Apptainer image goes with Docker's, and with `--purge` so do its login directories. `--purge` also finds, lists and deletes logins that an earlier install under the other runtime left behind. A login directory that is a link, to scratch space on a machine whose home has a quota, say, is deleted together with the directory it leads to, and the list names both before you are asked, with `--quiet` too. A link whose far end cannot be read is left, and said to be. Other flags: `--force`, `--prefix DIR` and `--src-dir DIR` (both remembered: a later run with neither goes where the install went, and so does `--sandbox-upgrade`; a remembered directory that no longer exists, after a home directory has moved, is not gone back to: the run uses the default and says so), `--no-build`, `--no-path-edit`, `--yes`, `--quiet`, `--help`, `--runtime docker|apptainer|all` (see [Running under Apptainer](#running-under-apptainer-instead-of-docker)), and `--with-apptainer` / `--without-apptainer` (see [Apptainer](#apptainer-inside-the-sandbox)). In PowerShell they're `-Check`, `-Uninstall`, `-Purge`, `-Force`, `-Prefix`, `-PrintPath`, `-WithApptainer`, and so on (`-Runtime` takes `docker` only: Apptainer needs Linux or WSL2); because a piped script can't take arguments, use:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.ps1))) -Check
@@ -710,7 +714,7 @@ The login directories listed under [What persists where](#what-persists-where) a
 
 On native Windows the launchers land in `%USERPROFILE%\bin` as a `.ps1` plus a `.cmd` shim (so they work from `cmd.exe` and never trip PowerShell's execution policy), and the manifest lives under `%LOCALAPPDATA%\agent-sandbox`. Both need PowerShell 7.3 or later.
 
-Nothing outside these paths is touched, except two small files under `~/.cache/agent-sandbox` (one remembers when a newer release was last looked for; the other, `seccomp-nested-<version>.json`, is the filter that `--sandbox-apptainer` and `--sandbox-doctor` hand to docker), what a build keeps under `/tmp` while it runs (and the log of a build that failed), and one guarded two-line block appended to your shell rc file if `~/.local/bin` isn't already on `PATH` — and to your login rc file as well when that one wouldn't otherwise read it.
+Nothing outside these paths is touched, except two small files under `~/.cache/agent-sandbox` (one remembers when a newer release was last looked for; the other, `seccomp-nested-<version>.json`, is the filter that `--sandbox-apptainer` and `--sandbox-doctor` hand to docker), what a build keeps under `/tmp` while it runs (and the log of a build that failed), under Apptainer the directory a session's own files are in while it runs (`agent-sandbox-<uid>` under `$TMPDIR` or `/tmp`, which stays, empty, afterwards), and one guarded two-line block appended to your shell rc file if `~/.local/bin` isn't already on `PATH` — and to your login rc file as well when that one wouldn't otherwise read it.
 
 `-PrintPath` is the PowerShell counterpart to the `eval` form above; it writes the session's `PATH` command to the success stream so `... -PrintPath | iex` makes the launcher runnable at once. It needs the explicit switch because PowerShell's success stream reaches `| iex` without the process's stdout ever being redirected, so there is no "am I being captured" test to key off.
 

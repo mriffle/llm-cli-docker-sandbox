@@ -682,6 +682,56 @@ make_v2_installer() {
     assert_output_contains "launcher            current ($HOME/.local/bin/claude-sandbox)"
 }
 
+@test "a directory v1.8.1 recorded by a relative name is not read back against the directory this run is started in" {
+    # v1.8.1 wrote --prefix and --src-dir into the manifest as typed and never
+    # read them. Read back from another directory, `src` and `tools` were
+    # that directory's own: its src/Dockerfile was overwritten, and a
+    # launcher written into its tools/.
+    local old="$REPO_ROOT/tests/fixtures/v1.8.1/claude.sh"
+    mkdir -p "$TESTDIR/first" "$TESTDIR/other/src" "$TESTDIR/other/tools"
+    cd "$TESTDIR/first"
+    run bash "$old" --no-path-edit --prefix tools --src-dir src
+    assert_success
+    grep -qx 'bin_dir=tools' "$(MANIFEST)" && grep -qx 'src_dir=src' "$(MANIFEST)" \
+        || fail_with "v1.8.1 did not record the names as typed; the test proves nothing: $(grep _dir= "$(MANIFEST)")"
+    # Somebody's own project, with a src/ and a tools/ of its own.
+    cd "$TESTDIR/other"
+    printf 'FROM scratch\n' > src/Dockerfile
+    printf 'mine\n' > tools/claude-sandbox
+    run bash "$(installer claude)" --no-path-edit
+    assert_success
+    [ "$(cat src/Dockerfile)" = 'FROM scratch' ] || fail_with "the project's own Dockerfile was overwritten"
+    [ "$(cat tools/claude-sandbox)" = mine ] || fail_with "the project's own tools/ was written into"
+    [ "$(ls -A src)" = Dockerfile ] && [ "$(ls -A tools)" = claude-sandbox ] || fail_with "something was left in the project: $(ls -A src tools)"
+    assert_output_contains "warning: the last install recorded where it put the launcher by a relative name (tools), which names no place from here; using $HOME/.local/bin."
+    assert_output_contains "warning: the last install recorded where it kept its files by a relative name (src), which names no place from here; using $HOME/claude-sandbox."
+    grep -q 'git_host_fill' "$HOME/.local/bin/claude-sandbox" || fail_with "no launcher of this release in the usual place"
+    grep -qx "bin_dir=$HOME/.local/bin" "$(MANIFEST)" && grep -qx "src_dir=$HOME/claude-sandbox" "$(MANIFEST)" \
+        || fail_with "the manifest: $(grep _dir= "$(MANIFEST)")"
+    # Said once.
+    run bash "$(installer claude)" --check
+    refute_output_contains 'relative name'
+}
+
+@test "--uninstall does not remove what a relative name in v1.8.1's manifest names from here" {
+    local old="$REPO_ROOT/tests/fixtures/v1.8.1/claude.sh"
+    mkdir -p "$TESTDIR/first" "$TESTDIR/other/src" "$TESTDIR/other/tools"
+    cd "$TESTDIR/first"
+    run bash "$old" --no-path-edit --prefix tools --src-dir src
+    assert_success
+    grep -qx 'launcher=tools/claude-sandbox' "$(MANIFEST)" && grep -qx 'dockerfile=src/Dockerfile' "$(MANIFEST)" \
+        || fail_with "v1.8.1 did not record the names as typed; the test proves nothing: $(cat "$(MANIFEST)")"
+    cd "$TESTDIR/other"
+    printf 'FROM scratch\n' > src/Dockerfile
+    printf 'mine\n' > tools/claude-sandbox
+    run bash "$(installer claude)" --uninstall
+    assert_success
+    [ -f src/Dockerfile ] || fail_with "the project's own Dockerfile was removed"
+    [ -f tools/claude-sandbox ] || fail_with "the project's own tools/claude-sandbox was removed"
+    assert_output_contains 'by a relative name (tools)'
+    assert_file_missing "$(MANIFEST)"
+}
+
 @test "--check and --uninstall find what is in a home directory that has moved" {
     local old="$REPO_ROOT/tests/fixtures/v1.8.1/claude.sh" was="$TESTDIR/home-before"
     mkdir -p "$was"
