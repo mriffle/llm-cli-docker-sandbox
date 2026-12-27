@@ -811,7 +811,7 @@ seam must never be a way past a refusal.
 - **An `apptainer` is Apptainer when it says so.** The version was the first
   number in what `apptainer --version` printed, so a link of that name to
   SingularityCE passed the refusal D11 asks for. The line has to begin with
-  `apptainer`.
+  `apptainer`, or be a bare number, which names nothing else.
 - **A manifest written at the very end forgets what was done before a
   failure.** `--runtime all` sets up Docker and then Apptainer, and the
   Apptainer half builds an image, which can fail. The launcher, the Docker
@@ -903,7 +903,54 @@ seam must never be a way past a refusal.
   runtime rewrote `src_dir=` to the default, after which Codex's launcher
   looked for its Dockerfile in the wrong place. In both installers the
   flag wins, then the manifest, then the default (`remembered_dir`,
-  `Get-InstallDir`).
+  `Get-InstallDir`); in bash the caller's own `BIN_DIR` or `SRC_DIR` comes
+  between the flag and the manifest, since v1.8.1 read them. A directory
+  given by a relative name is made absolute before it is recorded
+  (`from_here`), or the next run would read it back against wherever it was
+  started. And Codex's launcher finds its Dockerfile by the manifest's
+  `dockerfile=` line, not by `src_dir=`, which a run for the other runtime
+  with another `--src-dir` moves.
+- **A manifest that remembers where the launcher is does not know what a
+  typed name runs.** Somebody who installed with `--prefix` under a release
+  that forgot it has since upgraded into the default directory, and has two
+  launchers: the manifest names the new one, and `PATH` finds the old one
+  first. Every upgrade said "Done", `--check` said "launcher current" and
+  "PATH ok", and none of a release's launcher fixes reached them. The
+  installer asks `command -v` and compares the file it finds with its own
+  by `-ef` (`shadowing_launcher`); it warns after an install, and `--check`
+  fails. `common_setup` takes any directory holding a real launcher off
+  `PATH`, or a developer who has the sandbox installed would get that
+  warning in every installer test.
+- **A git that cannot be told whose a setting is cannot be asked safely
+  from outside the project, either.** `git_host_fill` hands the user's own
+  credential settings to a git started in `/`, through `GIT_CONFIG_COUNT`.
+  git before 2.31 ignores that, and before 2.26 has no `--show-scope` to
+  sort the settings with. Such a git answered from the user's unconditional
+  settings alone: the account chosen by `includeIf "gitdir:"` was lost, and
+  a repository that had cleared the helpers was given a token, both without
+  a word, where v1.8.1 had been right. Ubuntu 20.04 has git 2.25. What the
+  git can do is asked once (`git_knows`: a setting that exists only in the
+  environment, asked for with its scope). One that cannot is asked only
+  where its credential settings are the same in the project as outside it
+  (`git_asks_alike`), which is where nothing is lost; otherwise nothing is
+  forwarded and the launch and doctor say that git 2.31 is needed. The tests
+  put a wrapper in front of the real git that takes away what an old one
+  lacks, so they run on CI's.
+- **Nothing that came out of the project goes into `eval`, in the manual
+  either.** MANUAL.md's hand-run recipe asked git from `/`, correctly, and
+  piped the answer through `sed` into `eval`. The account's name in the
+  request is read from the project's configuration, and a helper may hand
+  back the name it was given: a name of `x; some command` ran on the host.
+  The recipe reads the answer a line at a time, as the launcher does, and
+  `tests/unit/docs.bats` takes it out of the manual and runs it against
+  such a name.
+- **`pwd -P` keeps two leading slashes.** POSIX leaves a path that begins
+  with exactly two to the implementation, and bash keeps them: after
+  `cd //usr` the physical directory is `//usr`. No refusal's pattern matched
+  that spelling: `--sandbox-rw "/$HOME"` mounted the home directory,
+  `//usr` was mirrored where `/usr` falls back to `/workspace`, and
+  `//usr/share` was a second identity for one project. In v1.8.1 too. Every
+  physical path goes through `one_root`.
 - **Two empty strings are equal.** `[ "$latest" != "$current" ] || return`
   skipped the Codex install when the registry could not be reached and
   nothing was installed yet: both were empty. Test for "nothing installed"

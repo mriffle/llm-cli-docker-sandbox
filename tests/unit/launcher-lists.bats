@@ -555,6 +555,106 @@ sandbox:   because a session can change them. Set them in your global git config
     done
 }
 
+# A git that lacks what an old one lacks, in front of the real one: before
+# 2.31 git takes no settings from the environment, and before 2.26 it cannot
+# say whose a setting is either. Ubuntu 20.04 has 2.25. Call after real_git.
+old_git() {
+    local real; real=$(command -v git)
+    mkdir -p "$TESTDIR/oldgit"
+    {
+        printf '#!/bin/sh\nunset GIT_CONFIG_COUNT\n'
+        if [ "$1" = 2.25 ]; then
+            # shellcheck disable=SC2016  # the wrapper's own text
+            printf 'for a in "$@"; do [ "$a" != --show-scope ] || { echo "error: unknown option" >&2; exit 129; }; done\n'
+            printf 'case "$1" in --version) echo "git version 2.25.1"; exit 0 ;; esac\n'
+        else
+            printf 'case "$1" in --version) echo "git version 2.30.2"; exit 0 ;; esac\n'
+        fi
+        printf 'exec "%s" "$@"\n' "$real"
+    } > "$TESTDIR/oldgit/git"
+    chmod 755 "$TESTDIR/oldgit/git"
+    PATH="$TESTDIR/oldgit:$PATH"
+    GIT_KNOWS=''
+}
+
+@test "git: one too old to be handed settings is asked only where nothing would be lost by it" {
+    # git_host_fill hands the user's own settings to a git started outside
+    # the project. An old git ignores them, and answered from the user's
+    # unconditional helper: another account than the directory's, or a token
+    # for a repository that had said "no helper here", and nothing said.
+    real_git
+    git config --global credential.helper store
+    printf 'https://personal:first@example.invalid\n' > "$HOME/.git-credentials"
+    # The current git: able, and asked as ever.
+    git_knows || skip "this git is itself too old to be handed settings"
+    git_resolve_cred example.invalid || fail_with "the store was not asked"
+    [ "$GIT_CRED_TOKEN" = first ] || fail_with "the store answered $GIT_CRED_TOKEN"
+
+    local v
+    for v in 2.30 2.25; do
+        old_git "$v"
+        ! git_knows || fail_with "the stand-in for git $v was taken for one that can be handed settings"
+        git config --unset credential.helper 2>/dev/null || true
+        git config --global --unset-all includeIf."gitdir:$(cd "$TESTDIR/work" && pwd -P)/".path 2>/dev/null || true
+
+        # Nothing depends on the project: asked, and answered, as before.
+        git_resolve_cred example.invalid || fail_with "git $v: nothing forwarded though the settings are the same everywhere"
+        [ "$GIT_CRED_USER:$GIT_CRED_TOKEN" = personal:first ] || fail_with "git $v: got $GIT_CRED_USER:$GIT_CRED_TOKEN"
+        [ -z "$GIT_CRED_TOO_OLD" ] || fail_with "git $v: said to be too old where nothing depends on the project"
+        [ -n "$GIT_CRED_ASKED" ] || fail_with "git $v: git's helpers were not asked"
+        # The account's name is read in the project and goes into the request
+        # whichever git this is: it is no difference.
+        git config credential.https://example.invalid.username personal
+        git_resolve_cred example.invalid || fail_with "git $v: an account's name in the repository stopped the asking"
+        git config --unset credential.https://example.invalid.username
+
+        # The repository says "no helper here": v1.8.1 found no credential.
+        git config credential.helper ''
+        ! git_resolve_cred example.invalid || fail_with "git $v: a token for a repository that cleared the helpers: $GIT_CRED_TOKEN"
+        [ -n "$GIT_CRED_TOO_OLD" ] || fail_with "git $v: not said to be too old"
+        git config --unset credential.helper
+
+        # A helper of the repository's own: not run, nothing forwarded.
+        printf '#!/bin/sh\n: > "%s/ran"\necho username=u; echo password=planted\n' "$TESTDIR" > "$TESTDIR/planted"
+        chmod 755 "$TESTDIR/planted"
+        git config credential.helper "!'$TESTDIR/planted'"
+        ! git_resolve_cred example.invalid || fail_with "git $v: forwarded $GIT_CRED_TOKEN with a helper of the repository's set"
+        [ ! -e "$TESTDIR/ran" ] || fail_with "git $v: the repository's helper ran"
+        [ -n "$GIT_CRED_TOO_OLD" ] || fail_with "git $v: not said to be too old, with a helper of the repository's set"
+        git config --unset credential.helper
+
+        # The user's own account for this directory: v1.8.1 forwarded it, and
+        # this git cannot be told of it.
+        printf '[credential]\n\thelper =\n\thelper = "!f(){ echo username=work; echo password=WORKTOKEN; }; f"\n' > "$TESTDIR/work.inc"
+        git config --global "includeIf.gitdir:$(cd "$TESTDIR/work" && pwd -P)/.path" "$TESTDIR/work.inc"
+        [ "$(git config --get-all credential.helper | grep -c WORKTOKEN)" -eq 1 ] || skip "this git does not take the condition"
+        ! git_resolve_cred example.invalid || fail_with "git $v: forwarded $GIT_CRED_USER:$GIT_CRED_TOKEN where the directory's account is work"
+        [ -n "$GIT_CRED_TOO_OLD" ] || fail_with "git $v: not said to be too old"
+        PATH=${PATH#"$TESTDIR/oldgit:"}
+    done
+    # And the git that can be handed them gives the directory's account.
+    GIT_KNOWS=''
+    git_resolve_cred example.invalid || fail_with "nothing answered under the current git"
+    [ "$GIT_CRED_TOKEN" = WORKTOKEN ] || fail_with "the current git forwarded $GIT_CRED_TOKEN"
+    [ -z "$GIT_CRED_TOO_OLD" ] || fail_with "the current git was called too old"
+}
+
+@test "paths: a physical path has one slash at its head, however the directory was entered" {
+    # bash's `pwd -P` keeps exactly two, and no refusal's pattern matched.
+    [ "$(one_root //usr/share)" = /usr/share ]
+    [ "$(one_root ///usr)" = /usr ]
+    [ "$(one_root /usr//share)" = /usr//share ]
+    [ "$(one_root /)" = / ]
+    [ "$(one_root //)" = / ]
+    mkdir -p "$TESTDIR/d/sub"
+    : > "$TESTDIR/d/file"
+    local phys; phys=$(cd "$TESTDIR/d" && pwd -P)
+    [ "$(resolve_host_path "/$TESTDIR/d")" = "$phys" ] || fail_with "a directory: $(resolve_host_path "/$TESTDIR/d")"
+    [ "$(resolve_host_path "/$TESTDIR/d/file")" = "$phys/file" ] || fail_with "a file: $(resolve_host_path "/$TESTDIR/d/file")"
+    cd "/$TESTDIR/d/sub"
+    [ "$(host_workdir)" = "$phys/sub" ] || fail_with "the project: $(host_workdir)"
+}
+
 @test "git: a remote whose host has a newline, a space or an escape in it is no host" {
     # The host is printed, and the URL is the project's to write: the rest of
     # it came out as a line in the launcher's own voice.

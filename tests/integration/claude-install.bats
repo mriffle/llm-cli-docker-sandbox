@@ -556,6 +556,86 @@ make_v2_installer() {
     [ ! -e "$TESTDIR/src" ] || fail_with "the source directory is still there: $(ls -A "$TESTDIR/src")"
 }
 
+@test "an older launcher that PATH finds first is named, by the install and by --check" {
+    # Installed with --prefix under a release that forgot it, then upgraded
+    # once by the plain command: two launchers, the manifest naming the new
+    # one and PATH finding the old one. Every upgrade since said "Done".
+    local old="$REPO_ROOT/tests/fixtures/v1.8.1/claude.sh" b
+    mkdir -p "$TESTDIR/b"
+    b=$(cd "$TESTDIR/b" && pwd -P)
+    run bash "$old" --prefix "$b"
+    assert_success
+    export PATH="$b:$PATH"
+    run bash "$old"
+    assert_success
+    grep -qx "bin_dir=$HOME/.local/bin" "$(MANIFEST)" || fail_with "v1.8.1 did not move the manifest; the test proves nothing"
+    export PATH="$PATH:$HOME/.local/bin"
+    bash "$(installer claude)" > "$TESTDIR/out" 2> "$TESTDIR/err"
+    [ ! -s "$TESTDIR/out" ] || fail_with "stdout is not empty: $(cat "$TESTDIR/out")"
+    grep -q 'git_host_fill' "$(LAUNCHER)" || fail_with "the new launcher is not where the manifest says"
+    ! grep -q 'git_host_fill' "$b/claude-sandbox" || fail_with "the old launcher was replaced; the test proves nothing"
+    grep -qF "\`claude-sandbox\` typed in this shell runs $b/claude-sandbox," "$TESTDIR/err" || fail_with "not said: $(cat "$TESTDIR/err")"
+    grep -qF "re-run this installer with --prefix $b" "$TESTDIR/err"
+    run bash "$(installer claude)" --check
+    assert_status 1
+    assert_output_contains "launcher            current ($HOME/.local/bin/claude-sandbox)"
+    assert_output_contains "  runs when typed     $b/claude-sandbox — another file, which comes first on PATH"
+    # Put right the way it says: one launcher, the new one, where PATH looks.
+    run bash "$(installer claude)" --prefix "$b"
+    assert_success
+    refute_output_contains 'typed in this shell runs'
+    grep -q 'git_host_fill' "$b/claude-sandbox"
+}
+
+@test "a launcher reached by a link that comes first on PATH is the launcher, and nothing is said" {
+    run_install claude
+    assert_success
+    mkdir -p "$TESTDIR/links"
+    ln -s "$(LAUNCHER)" "$TESTDIR/links/claude-sandbox"
+    PATH="$TESTDIR/links:$HOME/.local/bin:$PATH" run bash "$(installer claude)"
+    assert_success
+    refute_output_contains 'typed in this shell runs'
+    PATH="$TESTDIR/links:$HOME/.local/bin:$PATH" run bash "$(installer claude)" --check
+    assert_success
+    refute_output_contains 'runs when typed'
+    # And with none on PATH at all, only what was always said of PATH.
+    run bash "$(installer claude)" --check
+    refute_output_contains 'runs when typed'
+}
+
+@test "the caller's own BIN_DIR and SRC_DIR come before what the manifest remembers" {
+    # v1.8.1 read them, so they are still read: after the flag, before the
+    # manifest.
+    run_install claude --prefix "$TESTDIR/bin" --src-dir "$TESTDIR/src"
+    assert_success
+    BIN_DIR="$TESTDIR/bin2" SRC_DIR="$TESTDIR/src2" run_install claude
+    assert_success
+    assert_executable "$TESTDIR/bin2/claude-sandbox"
+    assert_file_exists "$TESTDIR/src2/Dockerfile"
+    grep -qx "bin_dir=$TESTDIR/bin2" "$(MANIFEST)" || fail_with "the manifest: $(grep _dir= "$(MANIFEST)")"
+    BIN_DIR="$TESTDIR/bin2" run_install claude --prefix "$TESTDIR/bin3"
+    assert_executable "$TESTDIR/bin3/claude-sandbox"
+}
+
+@test "a directory given by a relative name is recorded from the root, and a run from elsewhere goes to the same place" {
+    # It was recorded as typed, and the next run reads it back: started in
+    # another directory, it would have installed into a `bin` there.
+    mkdir -p "$TESTDIR/here" "$TESTDIR/elsewhere"
+    cd "$TESTDIR/here"
+    local here; here=$(pwd -P)
+    run_install claude --prefix bin --src-dir=src
+    assert_success
+    assert_executable "$here/bin/claude-sandbox"
+    grep -qx "bin_dir=$here/bin" "$(MANIFEST)" || fail_with "the manifest: $(grep _dir= "$(MANIFEST)")"
+    grep -qx "src_dir=$here/src" "$(MANIFEST)" || fail_with "the manifest: $(grep _dir= "$(MANIFEST)")"
+    cd "$TESTDIR/elsewhere"
+    echo '# changed' >> "$here/bin/claude-sandbox"
+    run_install claude
+    assert_success
+    [ ! -e "$TESTDIR/elsewhere/bin" ] || fail_with "a second install was made where the re-run was started"
+    ! grep -q '^# changed$' "$here/bin/claude-sandbox" || fail_with "the launcher at the recorded place was not rewritten"
+}
+
 @test "a directory named again wins over the one remembered, and is what is remembered next" {
     run_install claude --prefix "$TESTDIR/bin" --src-dir "$TESTDIR/src"
     assert_success

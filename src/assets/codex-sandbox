@@ -36,15 +36,29 @@ profile_login_status() {
 
 # Where the installer put the Dockerfile. Absolute, because this script runs
 # from arbitrary project directories.
+#
+# By the manifest's own record of the Dockerfile, where it has one, and not
+# by src_dir=: that names where the last run put its files, and a run for the
+# Apptainer runtime with another --src-dir moves it and leaves Docker's
+# Dockerfile where it was. Every launch after a Codex release then said "no
+# Dockerfile". An install that is Apptainer's alone records no Dockerfile,
+# and src_dir= is what there is to go by.
 codex_src_dir() {
-    local manifest line
+    local manifest line src='' dockerfile=''
     if [ -n "${CODEX_SANDBOX_SRC:-}" ]; then printf '%s' "$CODEX_SANDBOX_SRC"; return; fi
     manifest="$(state_dir)/codex.manifest"
     if [ -r "$manifest" ]; then
         while IFS= read -r line || [ -n "$line" ]; do
-            case "$line" in src_dir=*) printf '%s' "${line#*=}"; return ;; esac
+            case "$line" in
+                src_dir=*)    src=${line#*=} ;;
+                dockerfile=*) dockerfile=${line#*=} ;;
+            esac
         done < "$manifest"
     fi
+    case "$dockerfile" in
+        */Dockerfile) printf '%s' "${dockerfile%/Dockerfile}"; return ;;
+    esac
+    if [ -n "$src" ]; then printf '%s' "$src"; return; fi
     printf '%s/codex-sandbox' "$HOME"
 }
 

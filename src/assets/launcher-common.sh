@@ -211,8 +211,25 @@ short_hash() {
 # Physical, not bash's logical $PWD. Reaching one project through a symlink
 # must not look like a second project, or it acquires a second memory store.
 host_workdir() {
+    local p
     if [ -n "${SANDBOX_FAKE_PWD:-}" ]; then printf '%s' "$SANDBOX_FAKE_PWD"; return; fi
-    pwd -P 2>/dev/null || printf '%s' "$PWD"
+    p=$(pwd -P 2>/dev/null) || p=$PWD
+    one_root "$p"
+}
+
+# A physical path with one slash at its head. POSIX leaves a path that begins
+# with exactly two to the implementation, and bash keeps them: after
+# `cd //usr`, `pwd -P` says //usr. No refusal's pattern matches that
+# spelling, so "/$HOME" was mounted writable where $HOME is refused, //usr
+# was mirrored where /usr falls back, and //usr/share was a second identity
+# for the project at /usr/share. Every path that is judged or mounted comes
+# through here.
+one_root() {
+    local p=$1
+    while :; do
+        case "$p" in //*) p=${p#/} ;; *) break ;; esac
+    done
+    printf '%s' "$p"
 }
 
 # The host path, unless mirroring it would land the mount *on* the container's
@@ -413,7 +430,8 @@ shown() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'; }
 # credential setting that is not the repository's, in the order git had them,
 # after the empty value that clears the list. Through the environment, since a
 # helper may be written with a password in it. A git too old for either half
-# (2.26, 2.31) answers from the user's unconditional settings.
+# (2.26, 2.31) cannot be handed anything, and is asked only where there is
+# nothing to hand over: see git_asks_alike.
 #
 # One setting is taken from the repository too: credential.<url>.username. It
 # is how somebody with two accounts on one host says which of them a project
@@ -467,6 +485,58 @@ git_host_fill() {
 }" | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null
     )
 }
+
+# Whether this git can be handed settings in its environment (from 2.31) and
+# say whose a setting is (from 2.26), which is what git_host_fill is made of.
+# One question answers both: a setting that exists only in the environment,
+# asked for with its scope. Asked from outside every repository, since it is
+# about git and not about the project. Found once a launch.
+GIT_KNOWS=''
+git_knows() {
+    if [ -z "$GIT_KNOWS" ]; then
+        GIT_KNOWS=no
+        if [ "$( unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+                 cd / 2>/dev/null || exit 1
+                 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=sandbox.probe GIT_CONFIG_VALUE_0=yes \
+                     git config --show-scope --get sandbox.probe 2>/dev/null | tr '\t' ' ' )" = 'command yes' ]; then
+            GIT_KNOWS=yes
+        fi
+    fi
+    [ "$GIT_KNOWS" = yes ]
+}
+
+# The credential settings git has where it stands, as one text. Not the
+# account's names: those are read in the project and put into the request
+# whichever git this is.
+git_cred_settings() {
+    local entry out=''
+    while IFS= read -r -d '' entry; do
+        case "${entry%%
+*}" in credential.username|credential.*.username) continue ;; esac
+        out="$out$entry
+--
+"
+    done < <(git config -z --get-regexp '^credential\.' 2>/dev/null)
+    printf '%s' "$out"
+}
+
+# For a git that cannot be handed anything: whether it has the same credential
+# settings outside the project as in it. Then asking from outside is asking
+# the same question, and nothing is lost. Where they differ, something is: a
+# setting of the user's own that depends on the directory (includeIf), or one
+# the repository makes, a helper to be passed over or the empty one that says
+# "none here". Such a git cannot be told either, and asked from outside it
+# answers with the user's unconditional helper: another account's token than
+# v1.8.1 forwarded, or a token where v1.8.1 found none, and nothing said.
+# Ubuntu 20.04 has git 2.25. So there nothing is forwarded, and that is said.
+git_asks_alike() {
+    local here there
+    here=$(git_cred_settings)
+    there=$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; cd / 2>/dev/null || exit 0; git_cred_settings)
+    [ "$here" = "$there" ]
+}
+
+git_version() { git --version 2>/dev/null | sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p' | head -1; }
 
 # The credential settings of the repository git is started in that
 # git_host_fill passed over and that git would have used for HOST, into
@@ -581,9 +651,10 @@ git_find_hosts() {
 GIT_CRED_USER=''
 GIT_CRED_TOKEN=''
 GIT_CRED_ASKED=''
+GIT_CRED_TOO_OLD=''     # git was not asked: it is too old for this project
 git_resolve_cred() {
     local host=$1 line out
-    GIT_CRED_USER=''; GIT_CRED_TOKEN=''; GIT_CRED_ASKED=''
+    GIT_CRED_USER=''; GIT_CRED_TOKEN=''; GIT_CRED_ASKED=''; GIT_CRED_TOO_OLD=''
 
     if [ "$host" = github.com ] && [ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]; then
         GIT_CRED_USER=x-access-token
@@ -604,6 +675,10 @@ git_resolve_cred() {
     # a plain file — so the container never learns which backend is in use.
     # GIT_TERMINAL_PROMPT=0 is load-bearing: without it git prompts on /dev/tty
     # and the launch hangs instead of quietly declining.
+    if ! git_knows && ! git_asks_alike; then
+        GIT_CRED_TOO_OLD=1
+        return 1
+    fi
     GIT_CRED_ASKED=1
     out=$(git_host_fill "$host")
     while IFS= read -r line || [ -n "$line" ]; do
@@ -640,6 +715,13 @@ git_session_env() {
         else
             for host in "${GIT_HOSTS[@]}"; do
                 if ! git_resolve_cred "$host"; then
+                    if [ -n "$GIT_CRED_TOO_OLD" ]; then
+                        lwarn "--sandbox-git: nothing is forwarded for $host. This git ($(git_version)) is too old to be asked"
+                        lwarn "  for a credential without running what the repository's own configuration says,"
+                        lwarn "  and the credential settings it has in this project are not the ones it has"
+                        lwarn "  outside it. git 2.31 or later is needed for --sandbox-git here."
+                        continue
+                    fi
                     lwarn "--sandbox-git: no credential stored for $host; pushing will fail"
                     git_repo_note "$host"
                     continue
@@ -1107,11 +1189,13 @@ resolve_host_path() {
     local p=$1 dir target n=0
     while :; do
         if [ -d "$p" ]; then
-            (unset CDPATH; cd -- "$p" 2>/dev/null && pwd -P)
-            return
+            dir=$(unset CDPATH; cd -- "$p" 2>/dev/null && pwd -P) || return 1
+            one_root "$dir"
+            return 0
         fi
         [ -e "$p" ] || return 1
         dir=$(unset CDPATH; cd -- "$(dirname "$p")" 2>/dev/null && pwd -P) || return 1
+        dir=$(one_root "$dir")
         p="${dir%/}/$(basename "$p")"
         if [ ! -L "$p" ]; then
             printf '%s' "$p"
@@ -1864,6 +1948,11 @@ doctor_tail() {
             for host in "${GIT_HOSTS[@]}"; do
                 if git_resolve_cred "$host"; then
                     printf '  git credential      available for %s%s — forward with --sandbox-git\n' "$host" "$below"
+                elif [ -n "$GIT_CRED_TOO_OLD" ]; then
+                    printf '  git credential      not asked for %s%s — this git (%s) is too old to be asked\n' "$host" "$below" "$(git_version)"
+                    printf '                      without running what the repository configures, and its credential\n'
+                    printf '                      settings in this project differ from those outside it. git 2.31 or later\n'
+                    printf '                      is needed for --sandbox-git here\n'
                 else
                     printf '  git credential      none stored for %s%s\n' "$host" "$below"
                 fi

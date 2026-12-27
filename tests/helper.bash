@@ -15,6 +15,17 @@ common_setup() {
     mkdir -p "$FAKE_DOCKER_STATE"
     : > "$FAKE_DOCKER_LOG"
     export PATH="$REPO_ROOT/tests/fixtures/fakebin:$PATH"
+    # Whoever runs the suite may have the sandbox installed, and so its
+    # launchers on PATH. The installer looks for a launcher that PATH finds
+    # ahead of its own and says so: a developer's real one must not be it.
+    local _d _kept='' _ifs=$IFS
+    IFS=:
+    for _d in $PATH; do
+        if [ -e "$_d/claude-sandbox" ] || [ -e "$_d/codex-sandbox" ]; then continue; fi
+        _kept="${_kept:+$_kept:}$_d"
+    done
+    IFS=$_ifs
+    export PATH="$_kept"
     export SANDBOX_FAKE_USER=testuser
     # Fixed identity so build-args and ownership assertions are deterministic
     # regardless of who runs the suite.

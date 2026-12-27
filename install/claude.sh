@@ -630,6 +630,33 @@ ensure_on_path() {
     fi
 }
 
+# The launcher that a typed name runs, when it is another file than the one
+# this installer keeps: prints its path, or fails. Somebody who installed with
+# --prefix under a release that did not remember it has upgraded into the
+# default directory since, and the first launcher is still where PATH finds it
+# first. Every upgrade after that said "Done", --check said "launcher current"
+# and "PATH ok", and what they typed was the old one, without a single fix of
+# the releases between. By the file and not by its name: a link to the
+# launcher from a directory earlier on PATH is the launcher.
+shadowing_launcher() {
+    local found
+    found=$(command -v "$LAUNCHER_NAME" 2>/dev/null) || return 1
+    case "$found" in /*) ;; *) return 1 ;; esac
+    [ -e "$BIN_DIR/$LAUNCHER_NAME" ] || return 1
+    [ ! "$found" -ef "$BIN_DIR/$LAUNCHER_NAME" ] || return 1
+    printf '%s' "$found"
+}
+
+shadowing_launcher_warn() {
+    local other
+    other=$(shadowing_launcher) || return 0
+    blank
+    warn "\`$LAUNCHER_NAME\` typed in this shell runs $other,"
+    say "  which is not the launcher this installer keeps up to date ($BIN_DIR/$LAUNCHER_NAME)."
+    say "  It comes first on your PATH. Remove it, or keep the launcher there instead:"
+    say "       re-run this installer with --prefix $(dirname "$other")"
+}
+
 # Step 0 of every agent's next-steps block: printed whenever the launcher is
 # not runnable by name in the shell that ran the installer. An `export` rather
 # than `source <rc>` — it is surgical, it is correct under --no-path-edit and
@@ -721,6 +748,17 @@ SANDBOX_BUILD_DIR=''
 SIF_NEW=''
 BUILD_BINDS=()
 APPTAINER_FOUND=''
+# A directory named on the command line, from the root. One given as
+# `--prefix bin` was recorded as typed, and since the next run reads it back
+# from the manifest, a re-run from another directory would have installed
+# into a `bin` there.
+from_here() {
+    case "$1" in
+        /*|'') printf '%s' "$1" ;;
+        *)     printf '%s/%s' "$(pwd -P 2>/dev/null || printf '%s' "$PWD")" "$1" ;;
+    esac
+}
+
 parse_args() {
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -737,10 +775,10 @@ parse_args() {
             --without-apptainer) WITH_APPTAINER=0 ;;
             --version|-V)   MODE=version ;;
             --help|-h)      MODE=help ;;
-            --prefix)       shift; [ $# -gt 0 ] || die "--prefix needs a directory"; BIN_DIR=$1 ;;
-            --prefix=*)     BIN_DIR=${1#*=} ;;
-            --src-dir)      shift; [ $# -gt 0 ] || die "--src-dir needs a directory"; SRC_DIR=$1 ;;
-            --src-dir=*)    SRC_DIR=${1#*=} ;;
+            --prefix)       shift; [ $# -gt 0 ] || die "--prefix needs a directory"; BIN_DIR=$(from_here "$1") ;;
+            --prefix=*)     BIN_DIR=$(from_here "${1#*=}") ;;
+            --src-dir)      shift; [ $# -gt 0 ] || die "--src-dir needs a directory"; SRC_DIR=$(from_here "$1") ;;
+            --src-dir=*)    SRC_DIR=${1#*=}; SRC_DIR=$(from_here "$SRC_DIR") ;;
             # An empty name is a mistake (an unset variable, say), and must
             # not pass for "no runtime named".
             --runtime)      shift; [ -n "${1:-}" ] || die "--runtime needs docker, apptainer or all"; RUNTIME=$1 ;;
@@ -3777,6 +3815,30 @@ docker_half_note() {
     say "  To bring that up to v$INSTALLER_VERSION too:  curl -fsSL $RAW_BASE/install/$AGENT.sh | bash"
 }
 
+# The same the other way round. A run that names no runtime is for Docker
+# (D15), also on an install that was Apptainer's alone: Docker is then set up
+# from nothing and the run closes as an upgrade, with nothing to say that
+# Docker is new here, or that the Apptainer image was not touched (D17) when
+# it is an earlier release's. HAD_DOCKER and HAD_APPTAINER are what the
+# manifest named before this run.
+apptainer_half_note() {
+    local def want
+    wants_docker || return 0
+    ! wants_apptainer || return 0
+    [ -n "${HAD_APPTAINER:-}" ] || return 0
+    if [ -z "${HAD_DOCKER:-}" ]; then
+        say "  Docker is set up here now as well: an install that names no runtime is for Docker."
+        say "  It has logins of its own. What was set up for Apptainer is as it was."
+    fi
+    # By what Apptainer's own half was built with, which the manifest
+    # carries over: --with-apptainer on this run is Docker's.
+    def=$(manifest_get_or def_sha '')
+    want=$(SIF_NESTED=$(manifest_get_or apptainer_nested ''); [ "$SIF_NESTED" = 1 ] || SIF_NESTED=''; asset_sha "$(def_content)")
+    [ "$def" != "$want" ] || return 0
+    say "  Apptainer's half of it was not touched: its definition file and image are an earlier release's."
+    say "  To bring that up to v$INSTALLER_VERSION too:  curl -fsSL $RAW_BASE/install/$AGENT.sh | bash -s -- --runtime apptainer"
+}
+
 # The launcher as the next steps print it. A launch that names no runtime
 # uses Docker, so where this run set up Apptainer alone the commands carry the
 # runtime: printed bare they were Docker's, and failed on the machine they
@@ -3810,9 +3872,12 @@ do_install() {
     preflight
 
     step "Installing the $AGENT_NAME sandbox (v$INSTALLER_VERSION)"
+    HAD_DOCKER=''; HAD_APPTAINER=''
     if is_installed; then
         local prev
         WAS_INSTALLED=1
+        if manifest_has_runtime docker; then HAD_DOCKER=1; fi
+        if manifest_has_runtime apptainer; then HAD_APPTAINER=1; fi
         prev=$(manifest_get_or installer_version 'unknown')
         if [ "$prev" = "$INSTALLER_VERSION" ]; then
             info "already at v$INSTALLER_VERSION — checking that everything matches"
@@ -3865,12 +3930,14 @@ do_install() {
             say "  $(launch_cmd) --sandbox-doctor    to confirm the image, the logins and versions"
         fi
         docker_half_note
+        apptainer_half_note
         blank
         print_path_step
     else
         print_next_steps
     fi
     if wants_apptainer; then print_apptainer_use; fi
+    shadowing_launcher_warn
     emit_shell_eval
 }
 
@@ -3889,7 +3956,7 @@ do_check() {
     # What is out of date, by whose command would put it right: Docker's, or
     # Apptainer's. Something both share (the launcher) goes to whichever this
     # install has.
-    local stale_docker='' stale_apptainer='' has_docker='' has_apptainer='' shared=docker
+    local stale_docker='' stale_apptainer='' has_docker='' has_apptainer='' shared=docker shadowed=''
 
     printf '%s%s sandbox — status%s\n' "$C_BOLD" "$AGENT_NAME" "$C_RESET"
     printf '  installer version   %s\n' "$INSTALLER_VERSION"
@@ -3945,6 +4012,12 @@ do_check() {
         printf '  PATH                %s%s is not on PATH%s\n' "$C_YELLOW" "$BIN_DIR" "$C_RESET"; rc=1
         if [ "$shared" = docker ]; then stale_docker=1; else stale_apptainer=1; fi
     fi
+    # Not something a re-run puts right, so it does not go with the rest.
+    if shadowed=$(shadowing_launcher); then
+        printf '  runs when typed     %s%s%s — another file, which comes first on PATH\n' "$C_RED" "$shadowed" "$C_RESET"
+        printf '                      and is not the launcher above. Remove it, or re-run the installer\n'
+        printf '                      with --prefix %s to keep the launcher there\n' "$(dirname "$shadowed")"
+    fi
 
     if [ -n "$has_docker" ]; then
         if docker_check_report; then :; else rc=1; stale_docker=1; fi
@@ -3977,6 +4050,7 @@ do_check() {
         if [ -n "$stale_docker" ] || [ -z "$stale_apptainer" ]; then print_install_command docker; fi
         if [ -n "$stale_apptainer" ]; then print_install_command apptainer; fi
     fi
+    [ -z "$shadowed" ] || rc=1
     return $rc
 }
 
@@ -4143,10 +4217,22 @@ apptainer_login_in_use() {
 # What --uninstall removes of the Apptainer runtime: the image and what it
 # was built from. The directories that hold logins stay, as Docker's volumes
 # do, unless --purge.
+# Whether anything of this agent's Apptainer install is on disk: its
+# definition file, its image, or what a build left half made.
+apptainer_files_here() {
+    local sif f
+    sif=$(sif_path)
+    [ ! -f "$(def_path)" ] || return 0
+    [ ! -f "$sif" ] || return 0
+    for f in "$sif".new.* "$sif.labels"; do [ ! -e "$f" ] || return 0; done
+    return 1
+}
+
 apptainer_uninstall() {
     local state sif def f other=''
     state=$(apptainer_state_dir); sif=$(sif_path)
     def=$(manifest_get_or def '')
+    [ -n "$def" ] || def=$(def_path)
     if [ -n "$def" ] && [ -f "$def" ]; then rm -f "$def" && ok "removed $def"; fi
     if [ -f "$sif" ]; then rm -f "$sif" && ok "removed image $sif"; fi
     rm -f "$sif.labels" "$sif".new.*
@@ -4194,7 +4280,11 @@ do_uninstall() {
 
     dockerfile=$(manifest_get_or dockerfile "$SRC_DIR/Dockerfile")
     if [ -f "$dockerfile" ]; then rm -f "$dockerfile" && ok "removed $dockerfile"; fi
-    if manifest_has_runtime apptainer; then apptainer_uninstall; fi
+    # Apptainer's files, where there are any, whatever the manifest says of
+    # the runtime: a `--runtime all` whose Apptainer build failed has written
+    # the definition file and the filters, and its manifest names Docker
+    # alone. They were left, and the directory they are in with them.
+    if manifest_has_runtime apptainer || apptainer_files_here; then apptainer_uninstall; fi
     agent_uninstall_extra
     if rmdir "$SRC_DIR" 2>/dev/null; then ok "removed $SRC_DIR"; fi
 
@@ -4788,8 +4878,25 @@ short_hash() {
 # Physical, not bash's logical $PWD. Reaching one project through a symlink
 # must not look like a second project, or it acquires a second memory store.
 host_workdir() {
+    local p
     if [ -n "${SANDBOX_FAKE_PWD:-}" ]; then printf '%s' "$SANDBOX_FAKE_PWD"; return; fi
-    pwd -P 2>/dev/null || printf '%s' "$PWD"
+    p=$(pwd -P 2>/dev/null) || p=$PWD
+    one_root "$p"
+}
+
+# A physical path with one slash at its head. POSIX leaves a path that begins
+# with exactly two to the implementation, and bash keeps them: after
+# `cd //usr`, `pwd -P` says //usr. No refusal's pattern matches that
+# spelling, so "/$HOME" was mounted writable where $HOME is refused, //usr
+# was mirrored where /usr falls back, and //usr/share was a second identity
+# for the project at /usr/share. Every path that is judged or mounted comes
+# through here.
+one_root() {
+    local p=$1
+    while :; do
+        case "$p" in //*) p=${p#/} ;; *) break ;; esac
+    done
+    printf '%s' "$p"
 }
 
 # The host path, unless mirroring it would land the mount *on* the container's
@@ -4990,7 +5097,8 @@ shown() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'; }
 # credential setting that is not the repository's, in the order git had them,
 # after the empty value that clears the list. Through the environment, since a
 # helper may be written with a password in it. A git too old for either half
-# (2.26, 2.31) answers from the user's unconditional settings.
+# (2.26, 2.31) cannot be handed anything, and is asked only where there is
+# nothing to hand over: see git_asks_alike.
 #
 # One setting is taken from the repository too: credential.<url>.username. It
 # is how somebody with two accounts on one host says which of them a project
@@ -5044,6 +5152,58 @@ git_host_fill() {
 }" | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null
     )
 }
+
+# Whether this git can be handed settings in its environment (from 2.31) and
+# say whose a setting is (from 2.26), which is what git_host_fill is made of.
+# One question answers both: a setting that exists only in the environment,
+# asked for with its scope. Asked from outside every repository, since it is
+# about git and not about the project. Found once a launch.
+GIT_KNOWS=''
+git_knows() {
+    if [ -z "$GIT_KNOWS" ]; then
+        GIT_KNOWS=no
+        if [ "$( unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+                 cd / 2>/dev/null || exit 1
+                 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=sandbox.probe GIT_CONFIG_VALUE_0=yes \
+                     git config --show-scope --get sandbox.probe 2>/dev/null | tr '\t' ' ' )" = 'command yes' ]; then
+            GIT_KNOWS=yes
+        fi
+    fi
+    [ "$GIT_KNOWS" = yes ]
+}
+
+# The credential settings git has where it stands, as one text. Not the
+# account's names: those are read in the project and put into the request
+# whichever git this is.
+git_cred_settings() {
+    local entry out=''
+    while IFS= read -r -d '' entry; do
+        case "${entry%%
+*}" in credential.username|credential.*.username) continue ;; esac
+        out="$out$entry
+--
+"
+    done < <(git config -z --get-regexp '^credential\.' 2>/dev/null)
+    printf '%s' "$out"
+}
+
+# For a git that cannot be handed anything: whether it has the same credential
+# settings outside the project as in it. Then asking from outside is asking
+# the same question, and nothing is lost. Where they differ, something is: a
+# setting of the user's own that depends on the directory (includeIf), or one
+# the repository makes, a helper to be passed over or the empty one that says
+# "none here". Such a git cannot be told either, and asked from outside it
+# answers with the user's unconditional helper: another account's token than
+# v1.8.1 forwarded, or a token where v1.8.1 found none, and nothing said.
+# Ubuntu 20.04 has git 2.25. So there nothing is forwarded, and that is said.
+git_asks_alike() {
+    local here there
+    here=$(git_cred_settings)
+    there=$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; cd / 2>/dev/null || exit 0; git_cred_settings)
+    [ "$here" = "$there" ]
+}
+
+git_version() { git --version 2>/dev/null | sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p' | head -1; }
 
 # The credential settings of the repository git is started in that
 # git_host_fill passed over and that git would have used for HOST, into
@@ -5158,9 +5318,10 @@ git_find_hosts() {
 GIT_CRED_USER=''
 GIT_CRED_TOKEN=''
 GIT_CRED_ASKED=''
+GIT_CRED_TOO_OLD=''     # git was not asked: it is too old for this project
 git_resolve_cred() {
     local host=$1 line out
-    GIT_CRED_USER=''; GIT_CRED_TOKEN=''; GIT_CRED_ASKED=''
+    GIT_CRED_USER=''; GIT_CRED_TOKEN=''; GIT_CRED_ASKED=''; GIT_CRED_TOO_OLD=''
 
     if [ "$host" = github.com ] && [ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]; then
         GIT_CRED_USER=x-access-token
@@ -5181,6 +5342,10 @@ git_resolve_cred() {
     # a plain file — so the container never learns which backend is in use.
     # GIT_TERMINAL_PROMPT=0 is load-bearing: without it git prompts on /dev/tty
     # and the launch hangs instead of quietly declining.
+    if ! git_knows && ! git_asks_alike; then
+        GIT_CRED_TOO_OLD=1
+        return 1
+    fi
     GIT_CRED_ASKED=1
     out=$(git_host_fill "$host")
     while IFS= read -r line || [ -n "$line" ]; do
@@ -5217,6 +5382,13 @@ git_session_env() {
         else
             for host in "${GIT_HOSTS[@]}"; do
                 if ! git_resolve_cred "$host"; then
+                    if [ -n "$GIT_CRED_TOO_OLD" ]; then
+                        lwarn "--sandbox-git: nothing is forwarded for $host. This git ($(git_version)) is too old to be asked"
+                        lwarn "  for a credential without running what the repository's own configuration says,"
+                        lwarn "  and the credential settings it has in this project are not the ones it has"
+                        lwarn "  outside it. git 2.31 or later is needed for --sandbox-git here."
+                        continue
+                    fi
                     lwarn "--sandbox-git: no credential stored for $host; pushing will fail"
                     git_repo_note "$host"
                     continue
@@ -6050,11 +6222,13 @@ resolve_host_path() {
     local p=$1 dir target n=0
     while :; do
         if [ -d "$p" ]; then
-            (unset CDPATH; cd -- "$p" 2>/dev/null && pwd -P)
-            return
+            dir=$(unset CDPATH; cd -- "$p" 2>/dev/null && pwd -P) || return 1
+            one_root "$dir"
+            return 0
         fi
         [ -e "$p" ] || return 1
         dir=$(unset CDPATH; cd -- "$(dirname "$p")" 2>/dev/null && pwd -P) || return 1
+        dir=$(one_root "$dir")
         p="${dir%/}/$(basename "$p")"
         if [ ! -L "$p" ]; then
             printf '%s' "$p"
@@ -8774,6 +8948,11 @@ doctor_tail() {
             for host in "${GIT_HOSTS[@]}"; do
                 if git_resolve_cred "$host"; then
                     printf '  git credential      available for %s%s — forward with --sandbox-git\n' "$host" "$below"
+                elif [ -n "$GIT_CRED_TOO_OLD" ]; then
+                    printf '  git credential      not asked for %s%s — this git (%s) is too old to be asked\n' "$host" "$below" "$(git_version)"
+                    printf '                      without running what the repository configures, and its credential\n'
+                    printf '                      settings in this project differ from those outside it. git 2.31 or later\n'
+                    printf '                      is needed for --sandbox-git here\n'
                 else
                     printf '  git credential      none stored for %s%s\n' "$host" "$below"
                 fi

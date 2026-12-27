@@ -463,6 +463,18 @@ proxy_is_gone() {
     assert_output_contains '  docker              ok'
 }
 
+@test "settings: an upgrade is not held up by a setting that belongs to the other runtime" {
+    # The test above is titled for it and never asked for one.
+    stage_docker
+    SANDBOX_HOST_SERVICES=1 launch --sandbox-upgrade --check
+    refute_output_contains 'applies only to the Apptainer runtime'
+    assert_output_contains 'sandbox: fetching the latest installer'
+    assert_output_contains 'Claude Code sandbox — status'
+    SANDBOX_DOCKER=1 launch --sandbox-runtime=apptainer --sandbox-upgrade --check
+    refute_output_contains 'there is no Docker to hand over'
+    assert_output_contains 'Claude Code sandbox — status'
+}
+
 @test "settings: --sandbox-host-services reaches the proxy's start under Apptainer, and is absent by default" {
     launch --sandbox-runtime=apptainer
     assert_success
@@ -590,6 +602,24 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
     grep -q '^type=bind,"source=.*/hosts","destination=/etc/hosts",ro$' "$(grep -l 'npm install' "$TESTDIR"/argv.*)" \
         || fail_with "Codex was installed in a container with no hosts file"
     no_session_left
+}
+
+@test "session: a path with two slashes at its head is refused as the path is, and bound under its one name" {
+    # bash's `pwd -P` keeps exactly two leading slashes, and what is refused
+    # was not refused in that spelling.
+    mkdir -p "$HOME/.ssh" "$TESTDIR/data"
+    launch --sandbox-runtime=apptainer --sandbox-rw "/$HOME/.ssh"
+    assert_status 1
+    assert_output_contains 'is where your host keeps what it runs at login'
+    refute_session
+    launch --sandbox-runtime=apptainer --sandbox-ro "/$STATE/claude-config"
+    assert_status 1
+    assert_output_contains 'where the sandbox keeps its image and every login'
+    local data; data=$(cd "$TESTDIR/data" && pwd -P)
+    launch --sandbox-runtime=apptainer --sandbox-ro "/$TESTDIR/data"
+    assert_success
+    session_has "$(mount_arg "$data" "$data" ro)"
+    ! grep -q -- "source=/$data" "$TESTDIR/argv.$(session_n)" || fail_with "bound with two slashes"
 }
 
 @test "session: a filesystem mounted below a --sandbox-ro path is read-only too, and one below a path given read-write is left alone" {

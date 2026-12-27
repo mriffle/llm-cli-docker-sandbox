@@ -592,6 +592,37 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
     assert_file_contains "$f" 'git -C / credential fill'
 }
 
+@test "MANUAL.md's credential recipe takes what git answers as text, whatever a project put in the account's name" {
+    # The account's name is read from the project's configuration, a helper
+    # may hand back the name it was given, and the recipe ran the answer
+    # through `eval`: a name of "x; some command" ran on the host.
+    local real
+    real=$(PATH=$(path_excluding "$REPO_ROOT/tests/fixtures/fakebin") command -v git) || skip "git is not installed"
+    sed -n '/^  host=github\.com$/,/^  export SANDBOX_GIT_USER=/p' "$REPO_ROOT/MANUAL.md" | sed 's/^  //' > "$TESTDIR/recipe.sh"
+    grep -q 'git -C / credential fill' "$TESTDIR/recipe.sh" || fail_with "the recipe was not found in the manual: $(cat "$TESTDIR/recipe.sh")"
+    grep -q '^export SANDBOX_GIT_USER=' "$TESTDIR/recipe.sh"
+    mkdir -p "$TESTDIR/realgit" "$TESTDIR/proj"
+    ln -s "$real" "$TESTDIR/realgit/git"
+    PATH="$TESTDIR/realgit:$PATH"
+    cd "$TESTDIR/proj"
+    git init -q .
+    # A helper of the user's own that knows a password and gives the name back.
+    # shellcheck disable=SC2016  # the helper's own text
+    git config --global credential.helper '!f(){ test "$1" = get || exit 0; while IFS= read -r l; do case "$l" in username=*) echo "$l" ;; esac; done; echo password=users-own-token; }; f'
+    git config credential.https://github.com.username "x; echo ran-on-host > '$TESTDIR/MARKER'"
+    # shellcheck disable=SC2016  # for the shell that runs the recipe
+    run bash -c '. "$1"; printf "u=<%s> p=<%s>\n" "$SANDBOX_GIT_USER" "$SANDBOX_GIT_TOKEN"' _ "$TESTDIR/recipe.sh"
+    assert_success
+    [ ! -e "$TESTDIR/MARKER" ] || fail_with "what the project put in the account's name ran on the host"
+    assert_output_contains "u=<x; echo ran-on-host > '$TESTDIR/MARKER'> p=<users-own-token>"
+    # A name with a line break in it is not a second line of the request.
+    git config credential.https://github.com.username 'ada
+host=other.invalid'
+    # shellcheck disable=SC2016
+    run bash -c '. "$1"; printf "u=<%s>\n" "$SANDBOX_GIT_USER"' _ "$TESTDIR/recipe.sh"
+    assert_output_contains 'u=<ada>'
+}
+
 @test "MANUAL.md builds the image with the installer's command, from definition files that exist" {
     local f="$REPO_ROOT/MANUAL.md" agent
     for agent in claude codex; do
