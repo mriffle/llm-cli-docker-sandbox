@@ -343,6 +343,28 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
     if (Test-Path -LiteralPath $env:SANDBOX_FAKE_USERPATH_FILE) { throw 'the installer wrote a PATH' }
     Write-Host 'install: goes through against the stand-ins, its arguments whole'
 
+    # A launcher that PATH finds before the one the installer has just written:
+    # an older one left where an earlier -Prefix put it. The name typed runs
+    # that one, so the install and -Check say so. PATH is split at semicolons
+    # here, and a .cmd is what cmd.exe runs.
+    $oldBin = Join-Path $work 'oldbin'
+    New-Item -ItemType Directory -Force -Path $oldBin | Out-Null
+    [IO.File]::WriteAllText((Join-Path $oldBin 'claude-sandbox.cmd'), "@echo an older launcher`r`n")
+    $installer = Join-Path $repo 'install\claude.ps1'
+    $env:PATH = "$oldBin;$path"
+    $r = Invoke-Child $engine ('-NoProfile -ExecutionPolicy Bypass -Command ' + (Q "& '$installer' -NoPathEdit; exit `$LASTEXITCODE"))
+    $c = Invoke-Child $engine ('-NoProfile -ExecutionPolicy Bypass -Command ' + (Q "& '$installer' -Check; exit `$LASTEXITCODE"))
+    $env:PATH = (Join-Path $env:SANDBOX_FAKE_HOME 'bin') + ";$oldBin;$path"
+    $first = Invoke-Child $engine ('-NoProfile -ExecutionPolicy Bypass -Command ' + (Q "& '$installer' -NoPathEdit; exit `$LASTEXITCODE"))
+    $env:PATH = $path
+    if ($r.Code -ne 0 -or $r.Text -notmatch 'oldbin\\claude-sandbox\.cmd comes first on PATH, and is not the launcher this install wrote') {
+        throw "an install with an older launcher ahead on PATH (exit $($r.Code)): $($r.Text)"
+    }
+    if ($c.Code -eq 0 -or $c.Text -notmatch 'launcher on PATH\s+.*oldbin\\claude-sandbox\.cmd comes first') { throw "-Check with an older launcher ahead on PATH (exit $($c.Code)): $($c.Text)" }
+    if ($first.Code -ne 0 -or $first.Text -match 'comes first on PATH') { throw "an install whose own launcher PATH finds first (exit $($first.Code)): $($first.Text)" }
+    Remove-Item -Recurse -Force -LiteralPath $oldBin
+    Write-Host 'install: an older launcher that PATH finds first is said'
+
     Clear-Record
     $r = Start-Launcher $claude @('--sandbox-doctor')
     if ($r.Code -ne 0) { throw "doctor (exit $($r.Code)): $($r.Text)" }
@@ -506,6 +528,118 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
         foreach ($j in $junctions) { if (Test-Path -LiteralPath $j) { [IO.Directory]::Delete($j) } }
     }
 
+    # A link made inside a Linux container. `ln -s` there, on a Windows drive,
+    # leaves a file with a mark of its own kind that only Linux follows. .NET
+    # gives it no target, so it was taken for a file of its own name, and
+    # docker, whose side is Linux, mounted what it points at: the link a
+    # session can make. Made here as Linux makes it, by writing the mark.
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class TestReparse {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(SafeFileHandle handle, uint code, byte[] input, int inputLength, IntPtr output, int outputLength, out int returned, IntPtr overlapped);
+    // Make the file at this path a reparse point with this tag and data.
+    // 0, or the error Windows gave.
+    public static int Set(string path, uint tag, byte[] data) {
+        using (SafeFileHandle h = CreateFileW(path, 0x40000000, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+            if (h.IsInvalid) return Marshal.GetLastWin32Error();
+            byte[] buffer = new byte[8 + data.Length];
+            BitConverter.GetBytes(tag).CopyTo(buffer, 0);
+            BitConverter.GetBytes((ushort)data.Length).CopyTo(buffer, 4);
+            data.CopyTo(buffer, 8);
+            int returned;
+            if (!DeviceIoControl(h, 0x000900A4, buffer, buffer.Length, IntPtr.Zero, 0, out returned, IntPtr.Zero)) return Marshal.GetLastWin32Error();
+            return 0;
+        }
+    }
+}
+'@
+    function New-LinuxLink([string]$Path, [string]$Target) {
+        [IO.File]::WriteAllBytes($Path, (New-Object byte[] 0))
+        # The tag of a link made by Linux, and its data: a version, then the target.
+        [byte[]]$data = @(2, 0, 0, 0) + [Text.Encoding]::UTF8.GetBytes($Target)
+        return [TestReparse]::Set($Path, [uint32]2684354589, $data)
+    }
+    $lxDir = Join-Path $proj 'lxnotes'
+    $lxFile = Join-Path $proj 'lxout.log'
+    $plainMark = Join-Path $proj 'marked.dat'
+    [IO.File]::WriteAllText((Join-Path $dataDir 'x.txt'), 'data')
+    try {
+        $made = New-LinuxLink $lxDir '../home/.ssh'
+        if ($made -eq 0) { $made = New-LinuxLink $lxFile '../linked data/x.txt' }
+        if ($made -ne 0) {
+            Write-Host "note: a link as Linux makes them could not be made here (error $made); it was not tried"
+        } else {
+            # The check on the check: it is the kind of thing that passed.
+            $seen = Get-Item -LiteralPath $lxDir -Force
+            if (-not ($seen.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $null -ne $seen.LinkTarget) {
+                throw "what was made is not a link without a target: $($seen.Attributes), '$($seen.LinkTarget)'"
+            }
+            foreach ($case in @(@('--sandbox-rw', '.\lxnotes'), @('--sandbox-ro', '.\lxout.log'), @('--sandbox-ro', '.\lxnotes\known_hosts'))) {
+                Clear-Record
+                $r = Start-Launcher $claude $case
+                if ($r.Code -ne 1 -or $r.Text -notmatch 'is a link that Windows cannot follow' -or $r.Text -notmatch 'Name what it points at instead') {
+                    throw "a link made as Linux makes them, given as $($case -join ' ') (exit $($r.Code)): $($r.Text)"
+                }
+                if (@(Get-Record | Where-Object { $_ -ceq 'arg run' }).Count -gt 0) { throw "a session was started with it:`n$((Get-Record) -join "`n")" }
+            }
+            $r = Start-Launcher $claude @('--sandbox-ro', '.\lxout.log', '--sandbox-doctor')
+            if ($r.Text -notmatch 'read-only mount\s+\.\\lxout\.log REFUSED .* is a link that Windows cannot follow') { throw "doctor on such a link: $($r.Text)" }
+            Write-Host 'launch: a link made inside a Linux container is refused, by itself and on the way to something'
+        }
+
+        # Not every such mark is a link. A file that is only marked, as one that
+        # OneDrive has not fetched is, names nothing else and is the file itself:
+        # it is mounted as before. The mark of a socket file here, which says
+        # nothing of another place either.
+        [IO.File]::WriteAllText($plainMark, 'data')
+        $made = [TestReparse]::Set($plainMark, [uint32]2147483683, (New-Object byte[] 0))
+        if ($made -ne 0) {
+            Write-Host "note: a file with a mark that names no other place could not be made here (error $made); it was not tried"
+        } else {
+            Clear-Record
+            $r = Start-Launcher $claude @('--sandbox-ro', '.\marked.dat')
+            if ($r.Code -ne 7 -or @(Get-Record | Where-Object { $_ -match '^arg .*\\marked\.dat:/mnt/[a-z]/.*/marked\.dat:ro$' }).Count -ne 1) {
+                throw "a file with a mark that is no link's (exit $($r.Code)): $($r.Text)`n$((Get-Record) -join "`n")"
+            }
+            Write-Host 'launch: a file that is marked and is no link is mounted as it was'
+        }
+    } finally {
+        foreach ($f in @($lxDir, $lxFile, $plainMark)) { try { [IO.File]::Delete($f) } catch { } }
+    }
+
+    # A volume mounted in a folder. What such a folder points at is the volume
+    # and no path, so there is nowhere to follow it to: the folder's own path
+    # is the one to mount, and it was "does not exist". A junction to this
+    # drive's own volume stands in for one, which any account may make.
+    $volume = ''
+    $r = Invoke-Child (Join-Path $env:SystemRoot 'System32\mountvol.exe') ((Q ($work.Substring(0, 2) + '\')) + ' /L')
+    if ($r.Text -match '(\\\\\?\\Volume\{[0-9A-Fa-f-]+\}\\)') { $volume = $Matches[1] }
+    $asVolume = Join-Path $proj 'asvolume'
+    if (-not $volume) {
+        Write-Host "note: this drive's volume has no name to make a junction to; a volume mounted in a folder was not tried"
+    } else {
+        try {
+            $r = Invoke-Child $cmdExe ('/d /c mklink /J ' + (Q $asVolume) + ' ' + (Q $volume))
+            if ($r.Code -ne 0) { throw "mklink /J to a volume: $($r.Text)" }
+            $through = $asVolume + $dataDir.Substring(2)
+            if (-not (Test-Path -LiteralPath $through)) { throw "the junction to the volume does not lead to $dataDir" }
+            Clear-Record
+            $r = Start-Launcher $claude @('--sandbox-ro', $through)
+            $rec = Get-Record
+            if ($r.Code -ne 7 -or @($rec | Where-Object { $_ -match '^arg .*\\asvolume\\.*\\linked data:/mnt/[a-z]/.*/asvolume/.*/linked data:ro$' }).Count -ne 1) {
+                throw "a path through a folder that is a volume (exit $($r.Code)): $($r.Text)`n$(@($rec | Where-Object { $_ -like 'arg *:ro' }) -join ' | ')"
+            }
+            Write-Host 'launch: a folder that is a mounted volume is mounted by its own path'
+        } finally {
+            if (Test-Path -LiteralPath $asVolume) { [IO.Directory]::Delete($asVolume) }
+        }
+    }
+
     # A credential helper kept under a directory with an accented letter, and a
     # name with one, on a console that is not set to UTF-8. git writes UTF-8
     # whatever the console is set to. And the console is left as it was.
@@ -534,7 +668,7 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
     [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, "[credential]`n`thelper = `"!f(){ echo username=ada; echo password=everywhere; }; f`"`n[includeIf `"gitdir/i:$slashes/`"]`n`tpath = here.inc`n")
     Set-ProjectConfig $proj "[credential]`n`thelper = $(ConvertTo-GitValue $planted)`n"
     $tree = Get-Tree ([IO.File]::ReadAllText($claude, [Text.Encoding]::UTF8))
-    foreach ($name in @('Invoke-Git', 'Set-ProcessVariable', 'Get-GitCredentialSettings', 'Get-GitAskDir', 'Get-GitCredential')) {
+    foreach ($name in @('Invoke-Git', 'Set-ProcessVariable', 'Get-GitCredentialSettings', 'Get-GitCredentialView', 'Get-GitVersionText', 'Get-GitAskDir', 'Get-GitCredential')) {
         . ([scriptblock]::Create((Get-FunctionText $tree $name)))
     }
     Set-Location $proj

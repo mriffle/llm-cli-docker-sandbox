@@ -485,12 +485,55 @@ function Test-Installed { Test-Path -LiteralPath (Get-ManifestPath) -PathType Le
 # new launcher was written where PATH did not look first, the old one went on
 # being the one that ran, and -Uninstall then removed neither it nor the
 # Dockerfile.
+#
+# One that is given is made whole against the directory it was typed in.
+# Recorded as typed, `-Prefix bin` meant another directory to every later run
+# that was started somewhere else.
 function Get-InstallDir {
     param([string]$Given, [string]$Key, [string]$Default)
-    if ($Given) { return $Given }
+    if ($Given) { return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Given) }
     $recorded = Get-ManifestValue $Key ''
     if ($recorded) { return $recorded }
     return $Default
+}
+
+# A directory by the name its last link leads to, for telling whether two
+# names are one directory.
+function Get-RealDir {
+    param([string]$Dir)
+    try {
+        $full = [System.IO.Path]::GetFullPath($Dir)
+        $item = [System.IO.DirectoryInfo]::new($full)
+        $end = $item.ResolveLinkTarget($true)
+        if ($end) { $full = $end.FullName }
+        return $full.TrimEnd('\', '/')
+    } catch { return $Dir }
+}
+
+# The launcher that a typed name runs, when it is not the one this install
+# wrote: the first directory on PATH that holds one, the .ps1 or the .cmd, if
+# that is another directory than the install's. '' when the install's own is
+# found first, or none is on PATH at all.
+#
+# Somebody who installed with -Prefix, and upgraded once with the plain
+# command before that directory was remembered, has the old launcher where
+# PATH finds it first and a manifest that names the usual directory. Every
+# upgrade since wrote a new launcher there, said "Done", and -Check called it
+# current, while the name typed went on running the old one.
+function Get-OtherLauncher {
+    $mine = Get-RealDir $script:BinDirPath
+    foreach ($dir in @("$([Environment]::GetEnvironmentVariable('PATH'))" -split [System.IO.Path]::PathSeparator)) {
+        if (-not $dir) { continue }
+        $found = ''
+        foreach ($ext in @('.ps1', '.cmd')) {
+            try { $file = [System.IO.Path]::Combine($dir, $script:LauncherName + $ext) } catch { continue }
+            if (-not $found -and [System.IO.File]::Exists($file)) { $found = $file }
+        }
+        if (-not $found) { continue }
+        if ((Get-RealDir $dir) -eq $mine) { return '' }
+        return $found
+    }
+    return ''
 }
 
 function Write-Manifest {
@@ -857,6 +900,13 @@ function Invoke-Install {
     } else {
         Show-NextSteps
     }
+    # Last, where it is read: the launcher that was just written is not the
+    # one the name runs.
+    $other = Get-OtherLauncher
+    if ($other) {
+        Warn "$other comes first on PATH, and is not the launcher this install wrote:"
+        Warn "  typing $script:LauncherName runs it. Remove it, or put $script:BinDirPath ahead of it on PATH."
+    }
     Write-PathCommand
 }
 
@@ -894,6 +944,8 @@ function Invoke-Check {
     $userPath = Get-UserPath
     if ($userPath -and (($userPath -split ';') -contains $script:BinDirPath)) { Write-Host "  PATH                ok" }
     else { Write-Host "  PATH                $script:BinDirPath is not on your user PATH"; $rc = 1 }
+    $other = Get-OtherLauncher
+    if ($other) { Write-Host "  launcher on PATH    $other comes first, and is not the one installed: typing $script:LauncherName runs it"; $rc = 1 }
 
     foreach ($name in @('docker', 'git', 'gh')) {
         $file = Get-BatchFile $name
@@ -1408,12 +1460,13 @@ function Test-ReservedContainerPath {
 # parent: the image's entrypoint would be under the mount, and the session
 # could not start.
 #
-# Judged without the slashes at its end, which docker takes off: `/opt/` is
-# /opt, and was let through.
+# Judged without the slashes at its end, and with one slash where there are
+# several, which is how docker reads it: `/opt/`, `//opt` and
+# `/opt//agent-sandbox` are /opt and /opt/agent-sandbox, and were let through.
 function Get-WorkdirRefusal {
     $w = $env:SANDBOX_WORKDIR
     if (-not $w) { return '' }
-    $j = $w.TrimEnd('/')
+    $j = ($w -replace '/+', '/').TrimEnd('/')
     if (-not $j) { $j = '/' }
     if ($j -ceq '/opt' -or $j -ceq '/opt/agent-sandbox' -or $j -clike '/opt/agent-sandbox/*') {
         return "SANDBOX_WORKDIR=$w would mount the project over /opt/agent-sandbox, where the image keeps what the sandbox itself runs"
@@ -1564,9 +1617,14 @@ function Get-GitOriginHosts {
 # The credential settings git has here, in the order git has them, each with
 # the scope git gives it: system, global and command are the user's own, local
 # and worktree the repository's. Value is $null for a setting with no value at
-# all. Nothing from a git that cannot say whose a setting is.
+# all. Nothing from a git that cannot say whose a setting is (before 2.26),
+# and $script:GitScopeKnown says that it was such a one: git answers 0 when it
+# has settings to list and 1 when it has none, and something else to an
+# option it does not know.
+$script:GitScopeKnown = $true
 function Get-GitCredentialSettings {
     $text = (Invoke-Git { & git config --show-scope -z --get-regexp '^credential\.' 2>$null }) -join "`n"
+    $script:GitScopeKnown = ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 1)
     $fields = @($text -split "`0")
     for ($i = 0; $i + 1 -lt $fields.Count; $i += 2) {
         $entry = $fields[$i + 1]
@@ -1604,6 +1662,40 @@ function Get-GitRepoPassedOver {
     }
     if ($helper) { 'credential.helper' }
     foreach ($name in $names) { $name }
+}
+
+# The credential settings git has in a directory (the current one when none
+# is named), as one text to compare with another: every setting in git's own
+# order, but for the account's name, which is taken from the repository on
+# purpose. For a git that cannot say whose a setting is.
+function Get-GitCredentialView {
+    param([string]$Dir = '')
+    if ($Dir) { $text = (Invoke-Git { & git -C $Dir config -z --get-regexp '^credential\.' 2>$null }) -join "`n" }
+    else { $text = (Invoke-Git { & git config -z --get-regexp '^credential\.' 2>$null }) -join "`n" }
+    $kept = @()
+    foreach ($entry in @($text -split "`0")) {
+        if (-not $entry) { continue }
+        $key = ($entry -split "`n", 2)[0]
+        if ($key.ToLowerInvariant().EndsWith('.username')) { continue }
+        $kept += $entry
+    }
+    return ($kept -join "`0")
+}
+
+# This git's version, as it says it: "2.25.1".
+function Get-GitVersionText {
+    $said = (Invoke-Git { & git --version 2>$null } | Out-String)
+    if ($said -match '(\d+(\.\d+)+)') { return $Matches[1] }
+    return 'of an unknown version'
+}
+
+# Why nothing was forwarded for a host, said in place of "no credential
+# stored", for a git that could not be asked safely (Get-GitCredential).
+function Write-GitTooOldNote {
+    param([string]$GitHost)
+    Write-Note "--sandbox-git: nothing is forwarded for $GitHost. This git ($($script:GitTooOld)) cannot say which"
+    Write-Note "  credential settings are the repository's own, which a session can change, and"
+    Write-Note "  here they differ from yours. git 2.26 or later can."
 }
 
 # "credential.helper this repository sets is", or with more than one name,
@@ -1652,9 +1744,14 @@ function Get-GitAskDir {
 }
 
 # Returns @(user, token), or @() when nothing is available.
+#
+# $script:GitTooOld is set, to git's version, when nothing was asked because
+# this git could not be asked safely: see below.
+$script:GitTooOld = ''
 function Get-GitCredential {
     param([string]$GitHost)
     $script:GitHelpersAsked = $false
+    $script:GitTooOld = ''
     $envToken = if ($env:GH_TOKEN) { $env:GH_TOKEN } else { $env:GITHUB_TOKEN }
     if ($GitHost -eq 'github.com' -and $envToken) { return @('x-access-token', $envToken) }
 
@@ -1698,7 +1795,18 @@ function Get-GitCredential {
         # before it are not to be asked here. Left out, a repository that had
         # said so was answered by the user's helper all the same.
         $params = @("'credential.helper='")
-        foreach ($s in @(Get-GitCredentialSettings)) {
+        $settings = @(Get-GitCredentialSettings)
+        # A git that cannot say whose a setting is (before 2.26) hands over
+        # nothing above, so what is asked from outside the project is asked
+        # with the user's unconditional settings alone. Where those are all
+        # the project has, that is the right answer. Where the project's
+        # differ (a helper chosen for its directory by includeIf, a helper
+        # the repository cleared, one it set), the answer would be another
+        # account's token, or a token where none is meant, with nothing said:
+        # so nothing is asked, and the launch says why.
+        $here = ''
+        if (-not $script:GitScopeKnown) { $here = Get-GitCredentialView }
+        foreach ($s in $settings) {
             if ($null -eq $s.Value) { continue }
             if ($s.Scope -cnotin @('system', 'global', 'command')) {
                 if ($s.Scope -cnotin @('local', 'worktree') -or $s.Value -ne '') { continue }
@@ -1716,6 +1824,10 @@ function Get-GitCredential {
         $above = [IO.Path]::GetDirectoryName($dir)
         if ($above) { & $set 'GIT_CEILING_DIRECTORIES' $above.Replace('\', '/') }
         & $set 'GIT_TERMINAL_PROMPT' '0'
+        if (-not $script:GitScopeKnown -and $here -cne (Get-GitCredentialView $dir)) {
+            $script:GitTooOld = Get-GitVersionText
+            return @()
+        }
         $out = (Invoke-Git { "$ask`n" | & git -C $dir credential fill 2>$null } | Out-String)
     } finally {
         foreach ($name in @($saved.Keys)) { Set-ProcessVariable $name $saved[$name] }
@@ -1775,6 +1887,7 @@ function Get-GitEnvArgs {
         $c = 0
         foreach ($gitHost in $gitHosts) {
             $cred = Get-GitCredential $gitHost
+            if ($cred.Count -ne 2 -and $script:GitTooOld) { Write-GitTooOldNote $gitHost; continue }
             if ($cred.Count -ne 2) {
                 Write-Note "--sandbox-git: no credential stored for $gitHost; pushing will fail"
                 Write-GitRepoHelperNote $gitHost
@@ -1831,11 +1944,19 @@ $script:HostMountArgs = @()       # -v src:dst[:ro] pairs, built by Get-HostMoun
 # mounted. Given `notes.txt`, a link a session had left in the project to a
 # file under the home directory, the refusals looked at the link's own name,
 # found nothing wrong with it, and docker mounted the file it pointed at.
+#
+# $script:HostPathWhy is why, when the answer is '' for a path that is there:
+# it goes through a link that cannot be followed from here.
+$script:HostPathWhy = ''
 function Resolve-HostPath {
     param([string]$Path)
+    $script:HostPathWhy = ''
     if ($env:SANDBOX_FAKE_PATH_EXISTS) { return $Path }
-    if (-not (Test-Path -LiteralPath $Path)) { return '' }
-    $p = Resolve-LinkPath (Resolve-Path -LiteralPath $Path).ProviderPath
+    # The whole path, whether or not all of it can be reached: a part that is
+    # such a link is found on the way down, where Test-Path only says "no".
+    # (It throws for a drive that is not there, which is a path that is not.)
+    try { $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) } catch { return '' }
+    $p = Resolve-LinkPath $full
     if (-not $p -or -not (Test-Path -LiteralPath $p)) { return '' }
     $p = $p.TrimEnd('\', '/')
     if ($p -match '^[A-Za-z]:$') { $p += '\' }   # a bare drive root
@@ -1849,6 +1970,19 @@ function Resolve-HostPath {
 # takes its place and the walk starts again, since a target may have links of
 # its own. '' for a path that goes round in a circle, or through more links
 # than any real one does.
+#
+# Two things on Windows are neither a link .NET can read nor a plain file.
+#
+# A link made inside a Linux container. `ln -s` there, on a drive of Windows,
+# leaves a file that only Linux follows: .NET gives it no target, and docker,
+# whose own side is Linux, mounts what it names. It is the link a session can
+# make, and it passed for a file of its own name. It cannot be followed from
+# here, so a path that has one in it is refused, and $script:HostPathWhy says
+# so (Test-DeadLink).
+#
+# A volume mounted in a folder. Its target is the volume, `Volume{...}\`,
+# which is no path: there is nowhere to go to, the folder is where the volume
+# is, and the folder's own path is kept.
 function Resolve-LinkPath {
     param([string]$Path)
     $full = $Path
@@ -1865,6 +1999,11 @@ function Resolve-LinkPath {
             else { $info = [System.IO.FileInfo]::new($next) }
             $target = $null
             try { $target = $info.LinkTarget } catch { return '' }
+            if ($null -ne $target -and $target -match '^Volume\{[0-9A-Fa-f-]+\}(\\|$)') { $target = $null }
+            elseif ($null -eq $target -and (Test-DeadLink $info)) {
+                $script:HostPathWhy = "$next is a link that Windows cannot follow (one made inside a Linux container, as ``ln -s`` there makes them), and docker would mount what it points at. Name what it points at instead"
+                return ''
+            }
             if ($null -ne $target) {
                 $left--
                 if ($left -lt 0) { return '' }
@@ -1881,6 +2020,60 @@ function Resolve-LinkPath {
     }
 }
 
+# Whether what Info names is a link that cannot be followed from here: on
+# Windows, something the file system marks as standing for something else (a
+# reparse point) for which .NET has no target. Not every such mark is a link.
+# A file that OneDrive has not fetched yet carries one too, and is the file
+# itself. What tells them apart is one bit of the mark's tag, which Windows
+# sets for every kind that names another place (a "name surrogate": links,
+# junctions, the links Linux makes) and for no other. The tag is not in .NET,
+# so the file system is asked, and only for a part that has the mark and no
+# target: an ordinary path never gets here. A tag that cannot be read is taken
+# for a link's. No such thing exists on Linux, where the suite runs.
+function Test-DeadLink {
+    param($Info)
+    if (-not $IsWindows) { return $false }
+    if (-not $Info.Exists) { return $false }
+    if (-not ($Info.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return $false }
+    try {
+        if (-not ('SandboxReparse' -as [type])) {
+            # (One quoted string, not a here-string: this file is itself kept
+            # inside one by the installer, which a line of '@ would end.)
+            Add-Type -TypeDefinition '
+using System;
+using System.Runtime.InteropServices;
+public static class SandboxReparse {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct FindData {
+        public uint attributes;
+        public uint created1, created2, accessed1, accessed2, written1, written2;
+        public uint sizeHigh, sizeLow, tag, reserved;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string shortName;
+    }
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr FindFirstFileW(string name, out FindData data);
+    [DllImport("kernel32.dll")]
+    static extern bool FindClose(IntPtr handle);
+    // The tag of the reparse point at this path, 0 for none, -1 when the
+    // path cannot be looked at.
+    public static long Tag(string path) {
+        FindData d;
+        IntPtr h = FindFirstFileW(path, out d);
+        if (h == new IntPtr(-1)) return -1;
+        FindClose(h);
+        return (d.attributes & 0x400) != 0 ? (long)d.tag : 0;
+    }
+}'
+        }
+        $name = $Info.FullName.TrimEnd('\', '/')
+        if ($name.Length -ge 248 -and -not $name.StartsWith('\\')) { $name = '\\?\' + $name }
+        $tag = [SandboxReparse]::Tag($name)
+    } catch { return $true }
+    if ($tag -lt 0) { return $true }
+    return (($tag -band 0x20000000) -ne 0)
+}
+
 # A directory of the host's as the container would name it, by the path it
 # was given under and by the one its links lead to. What a mount is compared
 # with has to be resolved as the mount is, or a home directory that is
@@ -1892,15 +2085,26 @@ function Get-ContainerForms {
     $given
     if ($env:SANDBOX_FAKE_PATH_EXISTS) { return }
     if (-not (Test-Path -LiteralPath $Path)) { return }
+    $why = $script:HostPathWhy
     $real = Resolve-LinkPath (Resolve-Path -LiteralPath $Path).ProviderPath
+    $script:HostPathWhy = $why
     if (-not $real) { return }
     $real = ConvertTo-ContainerPath $real.TrimEnd('\', '/')
     if ($real -and $real -ne $given) { $real }
 }
 
+# Whether Path is below Dir, both as a container names them. As text, whatever
+# the letters' case, and not with -like: a directory may have [ or ] in its
+# name, and -like reads those as a choice of letters. A home directory below
+# `a[b]` was then not "below" it, and that directory could be mounted.
+function Test-PathBelow {
+    param([string]$Path, [string]$Dir)
+    return $Path.StartsWith("$Dir/", [StringComparison]::OrdinalIgnoreCase)
+}
+
 # The reason a resolved path cannot be mounted in Mode (ro or rw), or '' when it
-# can. Comparisons are case-insensitive (-eq, -like), which is right for
-# Windows paths.
+# can. Comparisons are case-insensitive (-eq, Test-PathBelow), which is right
+# for Windows paths.
 function Get-HostMountReason {
     param([string]$Mode, [string]$Src)
     $dst = ConvertTo-ContainerPath $Src
@@ -1908,15 +2112,18 @@ function Get-HostMountReason {
     # The home directory by both its names: the mount's source has had its
     # links followed, and the home may be reached through one.
     foreach ($homeC in @(Get-ContainerForms (Get-SandboxHomeDir))) {
-        if ($homeC -eq $dst -or $homeC -like "$dst/*") {
+        if ($homeC -eq $dst -or (Test-PathBelow $homeC $dst)) {
             if ($Mode -eq 'ro') { return "$Src contains your home directory, and read-only is not confidentiality" }
             return "$Src contains your home directory, which holds what your host runs at login"
         }
         if ($Mode -eq 'rw') {
-            foreach ($pattern in @("$homeC/.*", "$homeC/Library", "$homeC/Library/*", "$homeC/AppData", "$homeC/AppData/*")) {
-                if ($dst -like $pattern) {
-                    return "$Src is where your host keeps what it runs at login; writable, it escapes the sandbox"
-                }
+            # The home's hidden entries, and the two directories by name.
+            $runs = $dst.StartsWith("$homeC/.", [StringComparison]::OrdinalIgnoreCase)
+            foreach ($dir in @("$homeC/Library", "$homeC/AppData")) {
+                if ($dst -eq $dir -or (Test-PathBelow $dst $dir)) { $runs = $true }
+            }
+            if ($runs) {
+                return "$Src is where your host keeps what it runs at login; writable, it escapes the sandbox"
             }
         }
     }
@@ -1939,7 +2146,7 @@ function Get-HostMountNote {
     $projC = ConvertTo-ContainerPath (Get-HostWorkdir)
     $inside = $false
     foreach ($form in @(Get-ContainerForms (Get-HostWorkdir))) {
-        if ($form -like "$dst/*") { $inside = $true }
+        if (Test-PathBelow $form $dst) { $inside = $true }
     }
     if (-not $inside) { return '' }
     if ($Mode -eq 'rw') { return 'contains the project' }
@@ -1965,6 +2172,7 @@ function Get-HostMountArgs {
         foreach ($given in $m.Paths) {
             $src = Resolve-HostPath $given
             if (-not $src) {
+                if ($script:HostPathWhy) { Stop-Launcher "--sandbox-$($m.Mode): $($script:HostPathWhy)" }
                 # Refuse rather than let docker create the path on the host as a
                 # directory and mount that.
                 Stop-Launcher "--sandbox-$($m.Mode): $given does not exist"
@@ -2700,6 +2908,7 @@ function Show-Doctor {
                      @{ Mode = 'rw'; Label = 'read-write mount'; Paths = $script:ReadWritePaths })) {
         foreach ($given in $m.Paths) {
             $src = Resolve-HostPath $given
+            if (-not $src -and $script:HostPathWhy) { Write-Host "  $($m.Label)    $given REFUSED — $($script:HostPathWhy)"; continue }
             if (-not $src) { Write-Host "  $($m.Label)    $given REFUSED — does not exist"; continue }
             $reason = Get-HostMountReason $m.Mode $src
             if ($reason) { Write-Host "  $($m.Label)    $given REFUSED — $reason"; continue }
@@ -2849,6 +3058,10 @@ function Show-Doctor {
         foreach ($gitHost in $gitHosts) {
             if ((Get-GitCredential $gitHost).Count -eq 2) {
                 Write-Host "  git credential      available for $gitHost$below — forward with --sandbox-git"
+            } elseif ($script:GitTooOld) {
+                Write-Host "  git credential      not asked for $gitHost${below}: this git ($($script:GitTooOld)) cannot say which"
+                Write-Host "                      credential settings are the repository's own, and here they"
+                Write-Host "                      differ from yours. git 2.26 or later can"
             } else {
                 Write-Host "  git credential      none stored for $gitHost$below"
             }
@@ -3177,8 +3390,14 @@ function Invoke-LauncherMain {
 
     $first = if ($rest.Count -gt 0) { $rest[0] } else { '' }
     # Before any docker command. Help, the version and an upgrade are not
-    # held up by it, and doctor reports it and goes on.
-    if ($first -notin @('--sandbox-help', '--sandbox-version', '--sandbox-doctor', '--sandbox-upgrade')) {
+    # held up by it, and doctor reports it and goes on. A name that is no
+    # runtime's is another matter: there is no saying what a report or an
+    # upgrade would be of, and it holds up everything but help and the
+    # version, as in the shell launcher.
+    $free = @('--sandbox-help', '--sandbox-version', '--sandbox-doctor', '--sandbox-upgrade')
+    $rt = $script:SandboxRuntime
+    if ($rt -and $rt -cne 'docker' -and $rt -cne 'apptainer') { $free = @('--sandbox-help', '--sandbox-version') }
+    if ($first -notin $free) {
         $refused = @(Get-RuntimeRefusal)
         if ($refused.Count -gt 0) {
             foreach ($line in $refused) { Write-Note $line }

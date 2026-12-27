@@ -2738,3 +2738,213 @@ ps_real_git() {
     SANDBOX_RUNTIME=bogus run "$PWSH" -NoProfile -File "$LAUNCHER"
     assert_status 1
 }
+
+@test "ps launcher: SANDBOX_WORKDIR is refused with slashes doubled in it or in front of it" {
+    # docker reads `/opt//agent-sandbox` and `//opt` as the two directories
+    # they are, and both were passed on as the place to mount the project.
+    ps_install claude
+    local v
+    for v in /opt//agent-sandbox //opt //opt/ ///opt//agent-sandbox//x; do
+        : > "$FAKE_DOCKER_LOG"
+        SANDBOX_WORKDIR="$v" SANDBOX_FAKE_PWD='C:\dev\alpha' run "$PWSH" -NoProfile -File "$LAUNCHER"
+        assert_status 1
+        assert_output_contains "SANDBOX_WORKDIR=$v would mount the project over /opt/agent-sandbox"
+        refute_docker_ran 'docker run'
+    done
+    # A name that only begins like it is still used as it was given.
+    : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_WORKDIR=//optional//x SANDBOX_FAKE_PWD='C:\dev\alpha' run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    grep -qxF -- 'C:\dev\alpha://optional//x' "$FAKE_DOCKER_ARGV" || fail_with "argv was: $(cat "$FAKE_DOCKER_ARGV")"
+}
+
+@test "ps launcher: a runtime that is no runtime holds up doctor, an upgrade and the listing of logins too" {
+    # There is no saying what a report or an upgrade would be of. Only help
+    # and the version are answered, as in the shell launcher.
+    ps_install claude
+    : > "$FAKE_DOCKER_LOG"
+    local word
+    for word in --sandbox-doctor --sandbox-list-profiles --sandbox-upgrade; do
+        SANDBOX_FAKE_INSTALLER="$REPO_ROOT/install/claude.ps1" SANDBOX_RUNTIME=podman \
+            run "$PWSH" -NoProfile -File "$LAUNCHER" "$word"
+        assert_status 1
+        assert_output_contains 'sandbox: SANDBOX_RUNTIME names "podman", which is not a runtime: it is docker or apptainer'
+        refute_output_contains 'sandbox — doctor'
+        refute_output_contains 'Installing the'
+    done
+    SANDBOX_RUNTIME=podman run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_status 1
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-runtime=podman --sandbox-doctor
+    assert_status 1
+    assert_output_contains 'sandbox: --sandbox-runtime names "podman", which is not a runtime'
+    [ ! -s "$FAKE_DOCKER_LOG" ] || fail_with "docker was run: $(cat "$FAKE_DOCKER_LOG")"
+    # A setting that is the other runtime's is still reported by doctor, which
+    # goes on, and does not hold up an upgrade.
+    SANDBOX_HOST_SERVICES=1 run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_success
+    assert_output_contains '  settings            REFUSED — SANDBOX_HOST_SERVICES is set'
+    SANDBOX_FAKE_INSTALLER="$REPO_ROOT/install/claude.ps1" SANDBOX_HOST_SERVICES=1 \
+        run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-upgrade -Check
+    assert_output_contains 'sandbox — status'
+}
+
+@test "ps launcher: a directory with [ or ] in its name is compared as it is written" {
+    # -like reads [b] as "the letter b". A directory named a[b] that holds the
+    # home directory was not seen to hold it, and could be mounted.
+    ps_install claude
+    mkdir -p "$TESTDIR/a[b]/home/.config" "$TESTDIR/a[b]/data" "$TESTDIR/a[b]/proj" "$TESTDIR/ab/home" "$TESTDIR/elsewhere"
+    local base; base=$(cd "$TESTDIR" && pwd -P)
+    cd "$TESTDIR/elsewhere"
+    : > "$FAKE_DOCKER_LOG"
+    SANDBOX_FAKE_HOME="$base/a[b]/home" run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-ro "$base/a[b]"
+    assert_failure
+    assert_output_contains "$base/a[b] contains your home directory"
+    SANDBOX_FAKE_HOME="$base/a[b]/home" run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-rw "$base/a[b]/home/.config"
+    assert_failure
+    assert_output_contains 'is where your host keeps what it runs at login'
+    refute_docker_ran 'docker run'
+    # Nor is it taken for a directory that the pattern would also have meant.
+    : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_FAKE_HOME="$base/ab/home" run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-ro "$base/a[b]"
+    assert_success
+    grep -qxF -- "$base/a[b]:$base/a[b]:ro" "$FAKE_DOCKER_ARGV" || fail_with "argv was: $(cat "$FAKE_DOCKER_ARGV")"
+    # A path on a drive that is not there is a path that is not there, and
+    # is said to be in the launcher's own words.
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-ro 'nodrive:/x'
+    assert_status 1
+    assert_output_contains 'sandbox: --sandbox-ro: nodrive:/x does not exist'
+    refute_output_contains 'Exception'
+    # Where nothing forbids it, it is mounted under its own name.
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-ro "$base/a[b]/data"
+    assert_success
+    grep -qxF -- "$base/a[b]/data:$base/a[b]/data:ro" "$FAKE_DOCKER_ARGV" || fail_with "argv was: $(cat "$FAKE_DOCKER_ARGV")"
+    # And a directory that holds the project is still said to.
+    cd "$TESTDIR/a[b]/proj"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-ro "$base/a[b]"
+    assert_success
+    assert_output_contains 'contains the project'
+}
+
+@test "ps: a launcher that PATH finds before the one just written is said, by the install and by -Check" {
+    # Installed with -Prefix once, upgraded since with the plain command: the
+    # old launcher is where PATH looks first, each upgrade wrote a new one
+    # elsewhere and said "Done", and the name typed went on running the old.
+    mkdir -p "$TESTDIR/oldbin"
+    printf 'Write-Host old\n' > "$TESTDIR/oldbin/claude-sandbox.ps1"
+    printf '@echo old\r\n' > "$TESTDIR/oldbin/claude-sandbox.cmd"
+    PATH="$TESTDIR/oldbin:$PATH" ps_install claude
+    assert_success
+    assert_output_contains "warning: $TESTDIR/oldbin/claude-sandbox.ps1 comes first on PATH, and is not the launcher this install wrote:"
+    assert_output_contains "typing claude-sandbox runs it. Remove it, or put $HOME/bin ahead of it on PATH."
+    # The .ps1 and the .cmd beside it are one finding.
+    [ "$(printf '%s\n' "$output" | grep -c 'comes first on PATH')" -eq 1 ] || fail_with "said more than once"
+    PATH="$TESTDIR/oldbin:$PATH" ps_install claude -Check
+    assert_status 1
+    assert_output_contains "  launcher on PATH    $TESTDIR/oldbin/claude-sandbox.ps1 comes first, and is not the one installed: typing claude-sandbox runs it"
+    # A .cmd alone is one too: it is what cmd.exe runs.
+    rm -f "$TESTDIR/oldbin/claude-sandbox.ps1"
+    PATH="$TESTDIR/oldbin:$PATH" ps_install claude
+    assert_output_contains "warning: $TESTDIR/oldbin/claude-sandbox.cmd comes first on PATH"
+
+    # The one just written found first, its own directory under another name,
+    # and none on PATH at all: nothing is said.
+    ln -s "$HOME/bin" "$TESTDIR/binlink"
+    local path
+    for path in "$HOME/bin:$TESTDIR/oldbin:$PATH" "$TESTDIR/binlink:$TESTDIR/oldbin:$PATH" "$PATH"; do
+        PATH="$path" ps_install claude
+        assert_success
+        refute_output_contains 'comes first on PATH'
+        PATH="$path" ps_install claude -Check
+        assert_success
+        refute_output_contains 'launcher on PATH'
+    done
+}
+
+@test "ps: a -Prefix or -SrcDir that is not a whole path is made one, from where it was typed" {
+    # It is remembered. Recorded as typed, it meant another directory to the
+    # next run that was started somewhere else.
+    mkdir -p "$TESTDIR/from" "$TESTDIR/later"
+    cd "$TESTDIR/from"
+    ps_install claude -Prefix mybin -SrcDir ./mysrc
+    assert_success
+    grep -qxF "bin_dir=$TESTDIR/from/mybin" "$MANIFEST" || fail_with "the manifest says: $(grep bin_dir "$MANIFEST")"
+    grep -qxF "src_dir=$TESTDIR/from/mysrc" "$MANIFEST" || fail_with "the manifest says: $(grep src_dir "$MANIFEST")"
+    cd "$TESTDIR/later"
+    ps_install claude
+    assert_success
+    [ ! -e "$TESTDIR/later/mybin" ] && [ ! -e "$TESTDIR/later/mysrc" ] || fail_with "a second install was made where the upgrade was started: $(ls "$TESTDIR/later")"
+    assert_file_exists "$TESTDIR/from/mybin/claude-sandbox.ps1"
+    assert_file_exists "$TESTDIR/from/mysrc/Dockerfile"
+    ps_install claude -Check
+    assert_output_contains "  Dockerfile          current ($TESTDIR/from/mysrc/Dockerfile)"
+}
+
+# A git from before 2.26, which cannot say whose a setting is: the real one,
+# behind a stand-in that does not know the option.
+ps_old_git() {
+    ps_real_git
+    mkdir -p "$TESTDIR/oldgit"
+    cat > "$TESTDIR/oldgit/git" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+    case "\$a" in --show-scope) echo "error: unknown option \\\`show-scope'" >&2; exit 129 ;; esac
+done
+exec "$TESTDIR/realgit/git" "\$@"
+EOF
+    chmod 755 "$TESTDIR/oldgit/git"
+    export PATH="$TESTDIR/oldgit:$PATH"
+    ! git config --show-scope --get remote.origin.url >/dev/null 2>&1 || fail_with "the stand-in still knows --show-scope"
+}
+
+@test "ps launcher: a git that cannot say whose a setting is forwards nothing where the project's settings differ, and says why" {
+    # Asked from outside the project, such a git answers from the user's
+    # unconditional settings alone. Where the project's are others, that was
+    # another account's token, or a token where none was meant, and no word.
+    ps_old_git
+    git config --global credential.helper store
+    printf 'https://personal:first@example.invalid\nhttps://work:second@example.invalid\n' > "$HOME/.git-credentials"
+    # Nothing here differs from the user's own: asked as ever.
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=first"
+    refute_output_contains 'cannot say which'
+    # The account's name is the repository's to give, and is given.
+    git config credential.https://example.invalid.username work
+    : > "$FAKE_DOCKER_ENV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=second"
+    refute_output_contains 'cannot say which'
+    git config --unset credential.https://example.invalid.username
+
+    ps_old_git_refuses() {
+        : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_ENV"
+        run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+        assert_success
+        assert_output_contains 'sandbox: --sandbox-git: nothing is forwarded for example.invalid. This git ('
+        assert_output_contains "credential settings are the repository's own, which a session can change, and"
+        assert_output_contains 'here they differ from yours. git 2.26 or later can.'
+        refute_output_contains 'no credential stored'
+        ps_argv_lacks 'SANDBOX_GIT_TOKEN'
+        if grep -q -e first -e second -e WORKTOKEN -e planted "$FAKE_DOCKER_ENV"; then fail_with "$1: a token reached the container: $(grep SANDBOX_GIT "$FAKE_DOCKER_ENV")"; fi
+        run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+        assert_output_contains '  git credential      not asked for example.invalid: this git ('
+        refute_output_contains 'available for example.invalid'
+    }
+    # A helper the repository cleared: v1.8.1 forwarded nothing there.
+    git config credential.helper ''
+    ps_old_git_refuses 'a cleared helper'
+    git config --unset credential.helper
+    # A helper chosen for this directory by the user's own includeIf: v1.8.1
+    # forwarded that account's token, and the other one's must not go instead.
+    printf '[credential]\n\thelper =\n\thelper = "!f(){ echo username=work; echo password=WORKTOKEN; }; f"\n' > "$TESTDIR/work.inc"
+    git config --global "includeIf.gitdir:$(cd "$TESTDIR" && pwd -P)/.path" "$TESTDIR/work.inc"
+    [ "$(git config --get-all credential.helper | grep -c WORKTOKEN)" -eq 1 ] || skip "this git does not take the condition"
+    ps_old_git_refuses 'a helper by directory'
+    git config --global --unset "includeIf.gitdir:$(cd "$TESTDIR" && pwd -P)/.path"
+    # A helper the repository sets: not run, and not passed over in silence.
+    git config credential.helper "!f(){ : > '$TESTDIR/ran'; echo username=u; echo password=planted; }; f"
+    ps_old_git_refuses 'a helper of the repository'
+    [ ! -e "$TESTDIR/ran" ] || fail_with "the repository's helper was run"
+}

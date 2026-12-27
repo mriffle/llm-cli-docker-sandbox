@@ -446,12 +446,55 @@ function Test-Installed { Test-Path -LiteralPath (Get-ManifestPath) -PathType Le
 # new launcher was written where PATH did not look first, the old one went on
 # being the one that ran, and -Uninstall then removed neither it nor the
 # Dockerfile.
+#
+# One that is given is made whole against the directory it was typed in.
+# Recorded as typed, `-Prefix bin` meant another directory to every later run
+# that was started somewhere else.
 function Get-InstallDir {
     param([string]$Given, [string]$Key, [string]$Default)
-    if ($Given) { return $Given }
+    if ($Given) { return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Given) }
     $recorded = Get-ManifestValue $Key ''
     if ($recorded) { return $recorded }
     return $Default
+}
+
+# A directory by the name its last link leads to, for telling whether two
+# names are one directory.
+function Get-RealDir {
+    param([string]$Dir)
+    try {
+        $full = [System.IO.Path]::GetFullPath($Dir)
+        $item = [System.IO.DirectoryInfo]::new($full)
+        $end = $item.ResolveLinkTarget($true)
+        if ($end) { $full = $end.FullName }
+        return $full.TrimEnd('\', '/')
+    } catch { return $Dir }
+}
+
+# The launcher that a typed name runs, when it is not the one this install
+# wrote: the first directory on PATH that holds one, the .ps1 or the .cmd, if
+# that is another directory than the install's. '' when the install's own is
+# found first, or none is on PATH at all.
+#
+# Somebody who installed with -Prefix, and upgraded once with the plain
+# command before that directory was remembered, has the old launcher where
+# PATH finds it first and a manifest that names the usual directory. Every
+# upgrade since wrote a new launcher there, said "Done", and -Check called it
+# current, while the name typed went on running the old one.
+function Get-OtherLauncher {
+    $mine = Get-RealDir $script:BinDirPath
+    foreach ($dir in @("$([Environment]::GetEnvironmentVariable('PATH'))" -split [System.IO.Path]::PathSeparator)) {
+        if (-not $dir) { continue }
+        $found = ''
+        foreach ($ext in @('.ps1', '.cmd')) {
+            try { $file = [System.IO.Path]::Combine($dir, $script:LauncherName + $ext) } catch { continue }
+            if (-not $found -and [System.IO.File]::Exists($file)) { $found = $file }
+        }
+        if (-not $found) { continue }
+        if ((Get-RealDir $dir) -eq $mine) { return '' }
+        return $found
+    }
+    return ''
 }
 
 function Write-Manifest {
@@ -818,6 +861,13 @@ function Invoke-Install {
     } else {
         Show-NextSteps
     }
+    # Last, where it is read: the launcher that was just written is not the
+    # one the name runs.
+    $other = Get-OtherLauncher
+    if ($other) {
+        Warn "$other comes first on PATH, and is not the launcher this install wrote:"
+        Warn "  typing $script:LauncherName runs it. Remove it, or put $script:BinDirPath ahead of it on PATH."
+    }
     Write-PathCommand
 }
 
@@ -855,6 +905,8 @@ function Invoke-Check {
     $userPath = Get-UserPath
     if ($userPath -and (($userPath -split ';') -contains $script:BinDirPath)) { Write-Host "  PATH                ok" }
     else { Write-Host "  PATH                $script:BinDirPath is not on your user PATH"; $rc = 1 }
+    $other = Get-OtherLauncher
+    if ($other) { Write-Host "  launcher on PATH    $other comes first, and is not the one installed: typing $script:LauncherName runs it"; $rc = 1 }
 
     foreach ($name in @('docker', 'git', 'gh')) {
         $file = Get-BatchFile $name
