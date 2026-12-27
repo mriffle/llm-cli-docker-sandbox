@@ -1,23 +1,23 @@
 #!/usr/bin/env bats
-# One rule, written twice, held to one text.
+# One rule, one text.
 #
 # An installer and a launcher are each a single piped file, so neither can
-# source the other, and a number of small rules are written in both: which
+# source the other, and a number of small rules are needed by both: which
 # Apptainer is old enough, the options every container is started with, what
 # a private directory's mode is, what a container is asked about itself. The
 # same on the PowerShell side, between the installer's library and the
-# launcher. Each side's own tests hold its own copy. Nothing else notices
-# when one copy is changed and the other is not, and that has been the usual
-# way for a fix to go half in: these tests are what notices.
+# launcher. Those rules are written once, in src/lib/shared.sh and
+# src/ps/shared.ps1, and the build splices each file into both sides.
 #
-# What is compared is code. Whole-line comments and blank lines are left out,
-# and so is a comment at the end of a line of code, so a copy may explain
-# itself in its own words. Where two copies are meant to differ, the test
-# says in what, and holds the rest.
+# These tests hold that it stays so: that each shared rule is defined in its
+# shared file and nowhere else under src/, that both sides take the file in,
+# and that the file is definitions only, since it arrives above a launcher's
+# last line. A rule written out a second time is how a fix goes half in.
 #
-# A pair that fails here is to be made one again, in both files, in the same
-# commit. If the two are meant to part ways, the pair leaves this file with a
-# test of its own saying what each side now does.
+# One pair is still two texts (the state directory, which each side has
+# under its own name from before there was a second runtime). It is compared
+# as code: whole-line comments and blank lines are left out, and so is a
+# comment at the end of a line of code.
 
 load '../helper'
 

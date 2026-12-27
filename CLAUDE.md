@@ -42,7 +42,12 @@ An embedded asset cannot itself `@embed` (the heredoc delimiters would nest),
 but `@include` works anywhere, including between the lines of a heredoc. That
 is how the launchers carry `src/assets/seccomp-nested.json`, and how
 `launcher-common.sh` takes in `src/assets/launcher-apptainer.sh`, which is
-the whole of what a launch does under the Apptainer runtime. Docker's
+the whole of what a launch does under the Apptainer runtime. It is also how
+the installer and the launcher share a rule: `src/lib/shared.sh` is included
+by `src/lib/common.sh` and by `launcher-common.sh`, and `src/ps/shared.ps1`
+by `src/ps/lib.ps1` and `launcher-common.ps1`, so a built installer has
+that text twice, once of its own and once in the launcher it carries (see
+"Rules that are written more than once"). Docker's
 functions are not edited to serve two runtimes: `ensure_runtime` and
 `start_session` choose, and each launcher supplies its own Apptainer hooks.
 `seccomp-nested.json` is generated too: `tools/gen-seccomp.sh` derives it from
@@ -234,25 +239,28 @@ seam must never be a way past a refusal.
 ## Rules that are written more than once
 
 An installer and a launcher are each one piped file, and there are two
-languages, so some rules exist in two or four places. Half of what the
-reviews of the Apptainer work found was a rule corrected in one of its
-places and not in the other. Before changing any function below, open its
-twin.
+languages. Half of what the reviews of the Apptainer work found was a rule
+corrected in one of its places and not in the other.
 
-**Launcher and installer, bash** (`src/assets/launcher-apptainer.sh` or
-`launcher-common.sh`, and `src/lib/common.sh`). `tests/unit/copies.bats`
-fails when the code of one of these changes and the other's does not:
+**What the installer and the launcher both need is written once**, in
+`src/lib/shared.sh` and `src/ps/shared.ps1`, which `tools/build.sh` splices
+into both (`# @include`). Those two files hold definitions only, because
+they arrive above a launcher's last line and inside an installer. In bash:
 `APPTAINER_MIN`, `APPTAINER_FLAGS`, `apptainer_version`,
 `singularity_version`, `sidecar_get`, `probe_field`, `sif_path`,
-`mode_private`, `path_mode` / `file_mode`, `state_dir` / `manifest_dir`,
-`host_arch` / `apptainer_arch`, `apptainer_probe_script` / `__probe_script`
-(the launcher's asks one thing more), and the pattern for a profile's name.
-The same file holds the PowerShell pairs between `src/ps/lib.ps1` and
-`src/ps/assets/launcher-common.ps1`: `Get-BatchFile`, `Get-SandboxUser` /
-`Get-User`, `Get-VolumeUser`, `Get-ImageUser`, `Get-PowerShellVersion`,
-`Compare-Version` / `Compare-SandboxVersion`, the profile pattern.
+`mode_private`, `path_mode`, `host_arch`, `apptainer_probe_script`,
+`profile_valid`. In PowerShell: `Get-SandboxUser`, `Get-NameHash`,
+`Get-VolumeUser`, `Get-ImageUser`, `Compare-SandboxVersion`,
+`Get-PowerShellVersion`, `Get-PwshVersion`, `MinPowerShell`,
+`Get-BatchFile`, `Test-ProfileName`. **A rule that both sides need goes
+there, and is never written out a second time**: `tests/unit/copies.bats`
+fails when one of these names is defined anywhere else under `src/`, when
+either side stops including its file, or when a file gains anything that
+runs.
 
-Same rule, different shape, and held by nothing but each side's own tests:
+Still written twice, in different shapes, and held by nothing but each
+side's own tests. Before changing one, open the other:
+`state_dir` / `manifest_dir` (the one pair `copies.bats` still compares);
 `private_dir`; deleting a login through a link (`led_to`, `link_unread`,
 `no_login_dir`, `remove_through` in the installer, written out in
 `apptainer_delete_profile` in the launcher); the login lock
@@ -262,7 +270,8 @@ which option Apptainer refuses (`apptainer_doctor_why`,
 (`apptainer_ns_shared`, and inline in `protections_check`); cutting the
 environment down before `apptainer` (`apptainer_env_scrub`,
 `apptainer_clean`); Codex's latest version (twice in `codex-sandbox`, once
-in `src/codex.sh`).
+in `src/codex.sh`); and in PowerShell `Assert-PowerShell` and
+`Assert-Programs`, whose messages differ on purpose.
 
 **bash and PowerShell.** The PowerShell launcher and installer mirror the
 bash ones for everything a Docker user on Windows meets. A fix to one of
@@ -475,9 +484,9 @@ beside the one in the bash file:
   directory attaches to the first one's session; and the Codex image carries
   `/etc/codex/config.toml`, because a volume nobody seeded (every new profile)
   otherwise runs Codex with approvals on and a sandbox it cannot set up here.
-  The same naming rule is written four times, in both launchers and both
-  installers, and `--purge` only deletes what the installer's copy recognises:
-  change them together. `common_setup` unsets `SANDBOX_PROFILE`, since a
+  The naming rule is one function in each language (`profile_valid`,
+  `Test-ProfileName`, in the two shared files), and `--purge` only deletes
+  what it recognises: change the two together. `common_setup` unsets `SANDBOX_PROFILE`, since a
   developer who lives in a profile exports it.
 - **Claude logins share what is recorded per project, by mounting directories
   of the default login's volume.** A directory has one memory whichever
@@ -839,7 +848,7 @@ beside the one in the bash file:
 - **A Windows account name is not a docker name.** An image's name takes no
   capital, and neither an image's nor a volume's takes a space, so `Bob` could
   not install and `John Smith` could not start. `Get-ImageUser` and
-  `Get-VolumeUser`, the same in the installer and the launcher, change only a
+  `Get-VolumeUser`, one text for the installer and the launcher, change only a
   name docker refuses: every name that worked keeps its volumes, which hold
   the logins. "A name docker refuses" is judged on the whole image name: the
   first version judged the account's part alone, and moved `-a`.
@@ -917,7 +926,7 @@ beside the one in the bash file:
   it can signal; `mount hostfs = yes` mounts every filesystem of the host
   into it. The installer's check, doctor and every launch passed such a
   machine, because none of them asked. `hostfs` is now in `--no-mount`, in
-  both copies of `APPTAINER_FLAGS`; the other two cannot be overridden, so a
+  `APPTAINER_FLAGS`; the other two cannot be overridden, so a
   container is asked what its namespaces are and they are compared with the
   launcher's own (`apptainer_ns_check`, at every launch, since the file is
   the site's to change; `protections_check`; doctor). No answer is not a
@@ -1005,8 +1014,8 @@ beside the one in the bash file:
   parent is 2700, and `chmod 700` leaves that bit: such a login was "open to
   other users" at every launch and in every `--check`, for ever. And a
   directory reached through a link has the link's mode, 777, unless the
-  link is followed (`stat -L`). `mode_private`, in the launcher and the
-  installer.
+  link is followed (`stat -L`). `mode_private`, for the launcher and the
+  installer alike.
 - **Doctor must refuse what a launch refuses.** It printed `project mount X
   -> X` for a directory that every launch from there was refused for, and
   ended 0. Whatever a launch checks before it starts, doctor asks the same
