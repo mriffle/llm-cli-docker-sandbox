@@ -41,8 +41,7 @@ emit_embed_sh() {
     esac
     # The heredoc goes in a function body, NOT directly inside $( ). bash 3.2 —
     # still /bin/bash on macOS — mis-parses a here-document nested in command
-    # substitution and dies on the first `;;` or `)` in the payload, which made
-    # the generated installers unrunnable there. Verified against bash:3.2.
+    # substitution and dies on the first `;;` or `)` in the payload.
     printf '__asset_%s() {\n' "$name"
     printf 'cat <<%s%s%s\n' "'" "$BASH_EOF_TAG" "'"
     printf '%s\n' "$body"

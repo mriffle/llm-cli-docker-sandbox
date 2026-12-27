@@ -103,15 +103,14 @@ profile_login_status() {
 # directory of a volume without following a link out of it. Apptainer
 # resolves the source of a bind on the host and follows whatever is there.
 # With the store inside the default login's directory, a default session,
-# which has that directory to write, could put a link where `plans` was, and
-# the next profile's session was given whatever it pointed at: the user's
-# whole home directory, read-write, for one (reproduced through this
-# launcher). Checking for a link first does not close it: a session still
-# running can put the link back between the check and the mount. Nor does
-# binding each directory over itself in the default session, so that it
-# cannot be renamed from inside: a session under --sandbox-apptainer can
-# make a mount namespace that no longer has that mount, and rename the
-# directory there. That was tried too, and it worked.
+# which has that directory to write, could put a link where `plans` is, and
+# the next profile's session would be given whatever it points at: the
+# user's whole home directory, read-write, for one. Do not check for a link
+# first instead: a session still running can put the link back between the
+# check and the mount. And do not bind each directory over itself in the
+# default session, so that it cannot be renamed from inside: a session
+# under --sandbox-apptainer can make a mount namespace that no longer has
+# that mount, and rename the directory there.
 #
 # So the store is a directory of its own, claude-shared, beside the logins,
 # and no session is ever given it whole: each session, the default login's

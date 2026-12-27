@@ -232,30 +232,7 @@ function ownAddresses(interfaces) {
 // addresses: a docker bridge with no container on it, an empty libvirt
 // bridge, a cluster's service addresses on a dummy interface. A service
 // listening on every address answers at each of those. So the kernel is
-// asked as well, the only way it can be without privilege or a file whose
-// format is its own: a datagram socket is pointed at the address (nothing
-// is sent) and the kernel says which address it would send from. To one of
-// the machine's own it sends from that same address, whatever state the
-// interface is in, and to anywhere else from one that is not the
-// destination.
-//
-// Nearly. A route to one of the machine's own addresses can name another of
-// them to send from: every second address an interface has in one subnet is
-// such a one, and so is a whole range made local with `src`. So an answer of
-// "from elsewhere" is asked a second way: a socket is bound to the address,
-// which the kernel allows only for the machine's own. A machine can be set
-// to allow it for any (ip_nonlocal_bind, for a failover pair). There that
-// says nothing, which is found by trying it with an address that is nobody's,
-// and the first answer stands.
-//
-// And an answer of "from loopback" is the machine's own whatever the
-// destination: nothing sent from ::1 or 127.0.0.1 leaves the machine. That
-// is what the kernel says of a whole IPv6 range routed to the machine
-// (`ip -6 route add local ...`), which it will not let a socket be bound in.
-//
-// cb gets 'own', 'other', or 'unknown' when the kernel's answer could not
-// be had, which callers treat as a refusal: the agent in the session can
-// make this process run out of descriptors, and must gain nothing by it.
+// asked as well, without privilege: see routesToSelf.
 const NO_ROUTE = { ENETUNREACH: 1, EHOSTUNREACH: 1, EADDRNOTAVAIL: 1, EAFNOSUPPORT: 1, EACCES: 1 };
 
 const NOBODYS = { 4: '192.0.2.1', 6: '2001:db8:0:0:0:0:0:1' };   // set aside for documentation
@@ -282,15 +259,11 @@ function canBind(family, address, cb) {
     }
 }
 
-// A third question, for IPv6 alone, when the first two have said "not this
-// machine's": is the address inside a route the kernel calls local? A range
-// routed to the machine (`ip -6 route add local ...`) answers the first
-// question "from ::1" only while the machine has no other IPv6 address to
-// send from; once it has a global one the kernel names that, and no socket
-// can be bound in the range either. The kernel's own list of IPv6 routes is
-// one line a route, in a form that has not changed: destination, prefix
-// length, and in the ninth place its flags, of which 0x80000000 is "local".
-// 'yes', 'no', or 'unknown' when the list is there and cannot be read.
+// Whether an IPv6 address is inside a route the kernel calls local. The
+// kernel's own list of IPv6 routes is one line a route, in a form that has
+// not changed: destination, prefix length, and in the ninth place its
+// flags, of which 0x80000000 is "local". 'yes', 'no', or 'unknown' when the
+// list is there and cannot be read.
 const RTF_LOCAL = 0x80000000;
 function localRoute6(a, read) {
     let text;
@@ -314,13 +287,32 @@ function localRoute6(a, read) {
     return 'no';
 }
 
+// Is this address the machine's own? Three questions, in this order:
+//   1. Which address would the kernel send from (routeAnswer)? A datagram
+//      socket is pointed at the address, nothing is sent, and the kernel
+//      names the source. The destination itself, whatever state its
+//      interface is in, or loopback (nothing sent from ::1 or 127.0.0.1
+//      leaves the machine): the machine's own. Another address: go on.
+//   2. Can a socket be bound to it (canBind)? The kernel allows that for
+//      the machine's own alone, so yes is the machine's own: a second
+//      address in one subnet, or a range made local with `src`, whose route
+//      names another address to send from. No: go on. And where a machine
+//      allows it for any address (ip_nonlocal_bind, found by trying one
+//      that is nobody's), yes says nothing: go on.
+//   3. For IPv6, is it inside a route the kernel calls local (localRoute6)?
+//      A range routed to the machine (`ip -6 route add local ...`) answers
+//      the first "another address" once the machine has a global one, and
+//      no socket can be bound in it. Yes is the machine's own. No, and every
+//      IPv4 address that comes this far, is elsewhere.
+// cb gets 'own', 'other', or 'unknown' when an answer could not be had,
+// which callers treat as a refusal: the agent in the session can make this
+// process run out of descriptors, and must gain nothing by it.
 function routesToSelf(address, cb) {
     routeAnswer(address, (answer) => {
         if (answer !== 'other') return cb(answer);
         const a = parseAddress(address);
         const text = formatAddress(a);
-        // "Elsewhere", by the first two questions: for IPv6 the third is
-        // asked before that is believed.
+        // "Elsewhere", by the first two questions: the third.
         const elsewhere = () => {
             if (a.family !== 6) return cb('other');
             const local = localRoute6(a);
@@ -357,8 +349,8 @@ function routeAnswer(address, cb) {
         sock.on('error', failed);
         // The discard port. No datagram is sent: connect() on a datagram
         // socket only has the kernel choose a route.
-        // An error comes to this callback and not to the 'error' event. Left
-        // unread, every failure looked like "from elsewhere".
+        // An error comes to this callback and not to the 'error' event:
+        // unread, every failure would look like "from elsewhere".
         sock.connect(9, want, (err) => {
             if (err) return failed(err);
             let from = null;
@@ -375,9 +367,9 @@ function routeAnswer(address, cb) {
 
 // The order a name's addresses are tried in: IPv4 before IPv6, each kind in
 // the order the resolver gave. They are tried one after another, each for
-// CONNECT_TIMEOUT_MS, and a machine that has an IPv6 address and no IPv6
-// way out (a filtered one is common on a cluster) made every connection to a
-// name with both kinds wait out the first. A Docker container's bridge is
+// CONNECT_TIMEOUT_MS, and on a machine that has an IPv6 address and no IPv6
+// way out (a filtered one is common on a cluster) a connection to a name
+// with both kinds would wait out the first. A Docker container's bridge is
 // IPv4 alone and never meets this. All of them have been judged by then.
 function v4First(addresses) {
     return addresses.filter((x) => !x.includes(':')).concat(addresses.filter((x) => x.includes(':')));
@@ -725,12 +717,12 @@ function main() {
     //
     // Opened without blocking, and then simply read, a few times a second.
     // A fifo that no process has open for writing reads as end of file, and
-    // that is the whole test. Two other ways were tried and are not used:
+    // that is the whole test. Not either of two other ways:
     //   - a plain open waits for a writer, and if the launcher is already
     //     gone that wait never ends
     //   - waiting to be told the fifo has closed depends on the kernel
     //     saying so, which Linux does not do for a fifo that never had a
-    //     writer, and which did not arrive at all on macOS
+    //     writer, and macOS does not do at all
     if (args.lifeline) {
         let fd;
         try {

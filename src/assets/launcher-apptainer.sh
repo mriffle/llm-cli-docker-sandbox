@@ -106,12 +106,10 @@ singularity_version() {
 path_mode() { stat -L -c '%a' "$1" 2>/dev/null || stat -L -f '%Lp' "$1" 2>/dev/null; }
 
 # Whether a mode is a private directory's: everything for its owner, nothing
-# for anybody else. The bits in front of those three say nothing about who can
-# get in: a directory made under a project space is given the set-group-ID
-# bit (2700), chmod leaves that bit where it is, and compared with "700" such
-# a directory was "open to other users" at every run and never closed. The
-# mode is the directory's own, through a link to it: a state directory that
-# is a link to scratch space was "mode 777" the same way.
+# for anybody else. A bit in front of those three says nothing about who can
+# get in: a directory made under a project space has the set-group-ID bit
+# (2700), and chmod leaves it there. The mode is read through a link
+# (path_mode), since a link's own is 777 whatever it leads to.
 mode_private() { case "$1" in 700|[0-7]700) return 0 ;; *) return 1 ;; esac; }
 
 # The launcher as it has to be typed to reach this runtime again. A launch
@@ -397,7 +395,7 @@ apptainer_mount_check() {
 # made seconds ago, or a minute where Codex was installed meanwhile, and
 # Apptainer follows whatever is at a path by then. Another session that is
 # running in a directory above one of these can put a link in its place, and
-# this session was then given what the link named.
+# this session would be given what the link names.
 apptainer_mount_recheck() {
     local i=0 src
     if [ -z "${SANDBOX_FAKE_PWD:-}" ]; then
@@ -414,8 +412,10 @@ apptainer_mount_recheck() {
 }
 
 # --- one container -----------------------------------------------------------
-# Every `apptainer` this launcher starts goes through here or through the
-# proxy's own start below, and gets the same two things done first.
+# Every `apptainer` this launcher starts gets the same two things done first:
+# the environment scrubbed, and this script's descriptors closed. Three places
+# start one: apptainer_become here, the script a session's terminal runs
+# (apptainer_on_pty), and the proxy's own start (apptainer_proxy_try).
 
 # The environment, down to what Apptainer itself needs. A module system on a
 # cluster exports APPTAINER_BIND, APPTAINERENV_* and more, and --containall
@@ -512,11 +512,11 @@ apptainer_become() {
 # Docker's -it makes a terminal for the container. `apptainer run` leaves the
 # session on the user's, in the launcher's own process group, and that is a
 # way out whatever the system-call filter says. A signal a process sends to
-# its group reaches the launcher, outside: a session could stop it, or end it,
-# and the user's shell came back with its prompt while a process the session
-# had moved into a session of its own (setsid) went on reading what was typed,
-# a password included. The kernel stops a background process that reads the
-# terminal only when the terminal is that process's own.
+# its group reaches the launcher, outside: a session can stop it, or end it,
+# and the user's shell then comes back with its prompt while a process the
+# session has moved into a session of its own (setsid) goes on reading what
+# is typed, a password included. The kernel stops a background process that
+# reads the terminal only when the terminal is that process's own.
 #
 # So one of two things, and never a third:
 #   apptainer_on_pty   input and output are a terminal: script(1) makes a new
@@ -531,13 +531,13 @@ apptainer_become() {
 # copies bytes between the caller's files and the container; Apptainer hands
 # over the descriptor. A process can open its own descriptor again through
 # /proc/self/fd, and is then held to the file's mode and not to how it was
-# opened: with `< prompt.txt >> run.log` a session wrote to the one and read
-# and emptied the other, and one started from a script that bash was reading
-# on its input added lines to that script, which bash then ran, outside. A
-# pipe is no better: the reading end opened again for writing is the writing
-# end, so a session wrote into the pipe it was reading from, and what it wrote
-# was read by whatever read that pipe next (`cat job.sh | bash`, a
-# here-document). So nothing of the caller's is handed over but /dev/null.
+# opened: with `< prompt.txt >> run.log` a session can write to the one and
+# read and empty the other, and one started from a script that bash is
+# reading on its input can add lines to that script, which bash then runs,
+# outside. A pipe is no better: the reading end opened again for writing is
+# the writing end, and what a session writes there is read by whatever reads
+# that pipe next (`cat job.sh | bash`, a here-document). So nothing of the
+# caller's is handed over but /dev/null.
 # Both tools come with util-linux, as flock does.
 
 have_terminal() { [ -t 0 ] && [ -t 1 ]; }
@@ -654,9 +654,8 @@ apptainer_off_tty() {
     # An output that the caller closed (`>&-`) is /dev/null from here on,
     # which is what Apptainer would put there: the plumbing below, which
     # keeps the output where it was while the errors go through a pipe,
-    # failed on a closed one before a session was started. A closed input,
-    # and closed errors, are passed on as they are (fd_passes), and need
-    # nothing.
+    # cannot be set up on a closed one. A closed input, and closed errors,
+    # are passed on as they are (fd_passes), and need nothing.
     [ -e /dev/fd/1 ] || exec 1> /dev/null
     if [ -t 0 ]; then apptainer_off_out "$@" < /dev/null
     elif fd_passes 0; then apptainer_off_out "$@"
@@ -759,6 +758,21 @@ APT_RT=''           # where the socket and the lifeline are: normally in APT_SES
 APT_PROXY_PID=''
 APT_SIF=''
 APT_SECCOMP=''      # the filter this session runs under, as a file in APT_SESS
+
+# The descriptors this launcher holds, by number. The numbers are literals
+# everywhere, because bash 3.2 cannot take one from a variable.
+#   5  the lifeline's reading end, open only while the watcher is started
+#   6  the login's lock (locks/NAME): shared for a session, exclusive to
+#      delete a profile
+#   7  another session's lock while the sweep tries it, in a subshell; and
+#      Codex's install lock
+#   8  this session's lock
+#   9  the lifeline, held open for as long as the launcher lives. The proxy
+#      and the watcher end when its last holder has gone
+# Nothing that outlives the launcher may hold 6, 8 or 9: a container gets no
+# descriptor of this script's (close_inherited_fds), a command substitution
+# that lasts closes them first (let_go, which closes 7 as well), and each
+# part of a pipeline closes them by hand.
 
 # Where session directories go: SANDBOX_SESSION_DIR when that is set, then
 # $TMPDIR, then /tmp. Local disk in each case, because the home in it takes
@@ -869,11 +883,9 @@ apptainer_session_begin() {
             flock_rc=0
             flock -n 8 2>/dev/null || flock_rc=$?
             # 1 is "somebody else has it": a sweep, in the moment between the
-            # file's creation and its locking. Anything else is a filesystem
-            # that has no locks to give, as some cluster filesystems are
-            # mounted. Taken for the first, every launch tried
-            # five times and ended "cannot create a session directory",
-            # leaving five files that no sweep could take either.
+            # file's creation and its locking, and worth another try. Anything
+            # else is a filesystem that has no locks to give, as some cluster
+            # filesystems are mounted, and trying again changes nothing.
             if [ "$flock_rc" -gt 1 ]; then
                 exec 8>&-
                 rm -f "$lock"
@@ -944,11 +956,11 @@ APT_WATCH_PID=''
 #
 # In a process group of its own. A plain background command is in the
 # launcher's, and what kills the launcher outright often kills its group:
-# `timeout -s KILL`, `kill -9 %1`, a scheduler that ends a job by group. The
-# watcher went with the launcher then, and the session, which is in a session
-# of its own, went on with the project in its hands and nobody to end it. Job
-# control is switched on for the one command, which is how bash gives a
-# background command its own group.
+# `timeout -s KILL`, `kill -9 %1`, a scheduler that ends a job by group. A
+# watcher in that group would go with the launcher, and the session, which is
+# in a session of its own, would go on with the project in its hands and
+# nobody to end it. Job control is switched on for the one command, which is
+# how bash gives a background command its own group.
 apptainer_watch() {
     exec 5< "$APT_RT/life.fifo" || ldie "cannot open $APT_RT/life.fifo"
     set -m
@@ -1230,9 +1242,9 @@ apptainer_session_flags() {
     apptainer_sys_args
     # Names for the session's own loopback. The image's /etc/hosts is empty,
     # the site's bind of the host's is switched off with the rest, and there
-    # is no DNS: `localhost` did not resolve, and a project's own server on
-    # 127.0.0.1 could be reached by number alone. Docker writes this file
-    # into every container.
+    # is no DNS: without this file `localhost` does not resolve, and a
+    # project's own server on 127.0.0.1 is reached by number alone. Docker
+    # writes one into every container.
     [ ! -f "$APT_SESS/hosts" ] || APT_SESSION_FLAGS+=(--mount "$(apptainer_mount_arg "$APT_SESS/hosts" /etc/hosts ro)")
 }
 
@@ -1317,7 +1329,8 @@ gpu_is_wsl() {
     [ -e /dev/dxg ] && [ -d /usr/lib/wsl ]
 }
 
-# The arguments that ask for the GPU, as binds and into GPU_ARGS.
+# What the GPU needs bound besides --nv, under WSL2: the device and the
+# driver's libraries. --nv itself goes into GPU_ARGS, in apptainer_gpu_args.
 apptainer_gpu_binds() {
     [ -z "$APT_GPU_WSL" ] || { apptainer_bind /dev/dxg /dev/dxg rw; apptainer_bind /usr/lib/wsl /usr/lib/wsl ro; }
 }
@@ -1433,7 +1446,7 @@ apptainer_nest_probe() {
     # same container. The launch's own check of the filter is made under the
     # session's ordinary one, before this one is swapped in, and a nested
     # file that says nothing (`{}`) is no filter to Apptainer: the namespace
-    # then works too, and a session was started with no filter at all.
+    # then works too, and the session would have no filter at all.
     out=$(apptainer_container exec "${APT_SESSION_FLAGS[@]}" "${APT_MOUNT_ARGS[@]}" "$APT_SIF" \
             sh -c 'sed -n "s/^Seccomp:[[:space:]]*/seccomp=/p" /proc/self/status; exec unshare -Urpfm --mount-proc true' 2>&1) || rc=$?
     file="$(apptainer_state_dir)/seccomp-nested-$(host_arch).json"
@@ -1601,15 +1614,14 @@ apptainer_session() {
     apptainer_session_flags
 
     APT_PIDFILE="$APT_SESS/session.pid"
-    # From here Ctrl-C belongs to whatever is running in the session. A
+    # From here Ctrl-C belongs to whatever is running in the session: a
     # launcher that died of it would take the proxy away from a session that
-    # took the interrupt and carried on. bash already waits for the command
-    # in its foreground before it acts on an interrupt, and ignores SIGQUIT,
-    # so this trap changes nothing that a test can show (one was written, and
-    # passes without it): it says what is meant, and does not lean on which
-    # bash this is. SIGTERM and SIGHUP are left alone on purpose: bash would
-    # run a trap for them only once the session had ended, and without one it
-    # ends now, through the EXIT trap, which ends the session first.
+    # took the interrupt and carried on. bash already waits for its
+    # foreground command before it acts on an interrupt, and ignores SIGQUIT;
+    # the trap says what is meant without leaning on which bash this is.
+    # SIGTERM and SIGHUP have no trap on purpose: bash would run one only
+    # once the session had ended, and without one it ends now, through the
+    # EXIT trap, which ends the session first.
     trap ':' INT QUIT
     set -- run "${APT_SESSION_FLAGS[@]}" \
         --workdir "$APT_SESS/work" --home "$APT_SESS/home:/home/agent" \
@@ -1725,14 +1737,14 @@ apptainer_delete_profile() {
     [ "$claim" -ne 1 ] || ldie "could not delete $dir — a session is still running under that profile"
     [ "$claim" -eq 0 ] || lwarn "whether a session is still running under $name cannot be told here (no file locks)"
     # A login kept elsewhere, by a link here (a home with a quota): the login
-    # is what the link leads to. Removed by its name alone, the link went, the
-    # profile was "deleted", and its account stayed where nothing names it.
+    # is what the link leads to. Removing the name alone takes the link, and
+    # leaves the account where nothing names it.
     led=''
     if [ -L "$dir" ]; then
         led=$(unset CDPATH; cd -- "$dir" 2>/dev/null && pwd -P) || led=''
         # A link whose far end cannot be entered (a session can close its
-        # own login directory): nobody can say where it leads. Taken for a
-        # plain directory, the link went and the login stayed, "deleted".
+        # own login directory): nobody can say where it leads. Removed as a
+        # plain directory, the link would go and the login stay.
         [ -n "$led" ] || ldie "could not delete $dir: it is a link, and where it leads cannot be read. The login is still there."
     fi
     if [ "$yes" != --yes ]; then

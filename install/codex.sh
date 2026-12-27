@@ -596,9 +596,9 @@ append_path_block() {
 #
 # PATH_NEEDS_RELOAD is set whenever the directory is missing from the PATH of
 # the shell running the installer — not merely when an rc file was edited this
-# time round. Those differ, and the difference is a real bug: installing the
-# second agent finds the marker already present, edits nothing, and used to say
-# nothing, leaving the launcher un-runnable with no explanation.
+# time round. Those differ: installing the second agent finds the marker
+# already present and edits nothing, and the launcher is still not runnable in
+# this shell.
 ensure_on_path() {
     local dir=$1 rc login_rc literal
     case "$dir" in
@@ -632,13 +632,11 @@ ensure_on_path() {
 }
 
 # The launcher that a typed name runs, when it is another file than the one
-# this installer keeps: prints its path, or fails. Somebody who installed with
-# --prefix under a release that did not remember it has upgraded into the
-# default directory since, and the first launcher is still where PATH finds it
-# first. Every upgrade after that said "Done", --check said "launcher current"
-# and "PATH ok", and what they typed was the old one, without a single fix of
-# the releases between. By the file and not by its name: a link to the
-# launcher from a directory earlier on PATH is the launcher.
+# this installer keeps: prints its path, or fails. An older launcher in a
+# directory earlier on PATH (from an install with --prefix, upgraded since
+# into the default directory) is what the user goes on running, whatever is
+# installed here. By the file and not by its name: a link to the launcher from
+# a directory earlier on PATH is the launcher.
 shadowing_launcher() {
     local found
     found=$(command -v "$LAUNCHER_NAME" 2>/dev/null) || return 1
@@ -652,8 +650,8 @@ shadowing_launcher_warn() {
     local other
     other=$(shadowing_launcher) || return 0
     blank
-    # Every line of it, with --quiet too: cut after the first, it named a
-    # file and said neither what was wrong with it nor what to do.
+    # Every line of it, with --quiet too: the first alone names a file, and
+    # says neither what is wrong with it nor what to do.
     warn "\`$LAUNCHER_NAME\` typed in this shell runs $other,"
     warn_more "  which is not the launcher this installer keeps up to date ($BIN_DIR/$LAUNCHER_NAME)."
     warn_more "  It comes first on your PATH. Remove it, or keep the launcher there instead:"
@@ -751,10 +749,9 @@ SANDBOX_BUILD_DIR=''
 SIF_NEW=''
 BUILD_BINDS=()
 APPTAINER_FOUND=''
-# A directory named on the command line, from the root. One given as
-# `--prefix bin` was recorded as typed, and since the next run reads it back
-# from the manifest, a re-run from another directory would have installed
-# into a `bin` there.
+# A directory named on the command line, from the root. The next run reads
+# it back from the manifest: recorded as typed, `--prefix bin` would be a
+# `bin` under whatever directory that run is started in.
 from_here() {
     case "$1" in
         /*|'') printf '%s' "$1" ;;
@@ -1286,8 +1283,7 @@ def_content() {
         return 0
     fi
     # With sed, and not ${ASSET_DEF/old/new}: bash 3.2 takes most of a minute
-    # over a pattern substitution in a text this size. No Linux host has that
-    # bash, but the suite runs on macOS, where two tests took nine minutes.
+    # over a pattern substitution in a text this size.
     text=$(printf '%s\n' "$ASSET_DEF" | sed 's/^    export WITH_APPTAINER=""$/    export WITH_APPTAINER="1"/')
     [ "$text" != "$ASSET_DEF" ] || die "the definition file has no WITH_APPTAINER line to turn on (this installer is broken)"
     printf '%s' "$text"
@@ -1300,12 +1296,10 @@ def_base_image() { printf '%s\n' "$ASSET_DEF" | sed -n 's/^From: //p' | head -1;
 file_mode() { stat -L -c '%a' "$1" 2>/dev/null || stat -L -f '%Lp' "$1" 2>/dev/null; }
 
 # Whether a mode is a private directory's: everything for its owner, nothing
-# for anybody else. The bits in front of those three say nothing about who can
-# get in: a directory made under a project space is given the set-group-ID
-# bit (2700), chmod leaves that bit where it is, and compared with "700" such
-# a directory was "open to other users" at every run and never closed. The
-# mode is the directory's own, through a link to it: a state directory that
-# is a link to scratch space was "mode 777" the same way.
+# for anybody else. A bit in front of those three says nothing about who can
+# get in: a directory made under a project space has the set-group-ID bit
+# (2700), and chmod leaves it there. The mode is read through a link
+# (file_mode), since a link's own is 777 whatever it leads to.
 mode_private() { case "$1" in 700|[0-7]700) return 0 ;; *) return 1 ;; esac; }
 
 # A directory nobody else can read. A login is a file in one of these, and
@@ -3412,8 +3406,9 @@ build_begin() {
     dir=$(build_dir_path)
     { [ -d "$base" ] && [ -w "$base" ]; } || die "cannot build in $base: not a writable directory (SANDBOX_APPTAINER_TMPDIR names another)"
     # --bind, which gives the build's steps a /tmp of their own below, splits
-    # its value at a colon and a comma. Said before anything is made: after,
-    # the directory was left behind as a lock nobody held.
+    # its value at a colon and a comma. Said before anything is made: the
+    # directory is the lock, and one refused after it was made would be left
+    # behind with nobody holding it.
     case "$dir" in
         *[,:]*) die "cannot build in $dir: Apptainer cannot be given a path with a comma or a colon in it (SANDBOX_APPTAINER_TMPDIR names another local directory)" ;;
     esac
@@ -3440,10 +3435,10 @@ build_begin() {
     # RUN step's /tmp is the build container's. `apptainer build` gives %post
     # the host's, and the steps download to fixed names there and run them
     # (/tmp/rustup-init.sh, /tmp/claude-install.sh): on a machine others
-    # share, two builds collided on those names, anybody could stop every
-    # build by making them first, and where the kernel does not protect a
-    # file in a sticky directory, whoever made one could change what was run
-    # as the user who was building.
+    # share, two builds collide on those names, anybody can stop every build
+    # by making them first, and where the kernel does not protect a file in
+    # a sticky directory, whoever made one can change what is run as the
+    # user who is building.
     mkdir "$dir/post" "$dir/post/tmp" "$dir/post/var-tmp" || die "cannot create $dir/post"
     BUILD_BINDS=(--bind "$dir/post/tmp:/tmp" --bind "$dir/post/var-tmp:/var/tmp")
     SANDBOX_BUILD_DIR=$dir
@@ -3656,8 +3651,8 @@ protections_check() {
     # Off the network: nothing connects, and there is no route but loopback's.
     # Not "no interface but lo": where a tunnel module is loaded (sit, ipip,
     # ip_gre, ip6_tunnel), the kernel puts its idle device into every new
-    # network namespace, down and with no address, and a machine was refused
-    # for that with nothing its user could do about it. A count that is
+    # network namespace, down and with no address, and a machine refused for
+    # that leaves its user nothing to do about it. A count that is
     # missing from the answer is no answer, and no answer is not a pass. (A
     # route list the container could not read counts as empty: it is the
     # connection that was tried, above all, that says there is no way out.)
@@ -3826,13 +3821,13 @@ apptainer_setup() {
     agent_apptainer_post_build
 }
 
-# A run for Apptainer alone leaves Docker's half as it found it (D15, D17),
-# and still says "upgrading from v1.8.1" and "is at v1.9.0", which is true of
-# the launcher and the manifest and not of Docker's Dockerfile and image. So
-# where there is a Docker half, and what was last installed of it is not this
-# release's, that is said, with the command that upgrades it. By the manifest's
-# own record of the Dockerfile it wrote: one the user has edited since is still
-# this release's.
+# A run for Apptainer alone leaves Docker's half as it found it: a run sets
+# up only the runtime it was asked for. It still says "upgrading from" and
+# "is at", which is true of the launcher and the manifest and not of Docker's
+# Dockerfile and image. So where there is a Docker half, and what was last
+# installed of it is not this release's, that is said, with the command that
+# upgrades it. By the manifest's own record of the Dockerfile it wrote: one
+# the user has edited since is still this release's.
 docker_half_note() {
     wants_docker && return 0
     manifest_has_runtime docker || return 0
@@ -3841,12 +3836,12 @@ docker_half_note() {
     say "  To bring that up to v$INSTALLER_VERSION too:  curl -fsSL $RAW_BASE/install/$AGENT.sh | bash"
 }
 
-# The same the other way round. A run that names no runtime is for Docker
-# (D15), also on an install that was Apptainer's alone: Docker is then set up
-# from nothing and the run closes as an upgrade, with nothing to say that
-# Docker is new here, or that the Apptainer image was not touched (D17) when
-# it is an earlier release's. HAD_DOCKER and HAD_APPTAINER are what the
-# manifest named before this run.
+# The same the other way round. A run that names no runtime is for Docker,
+# also on an install that was Apptainer's alone: Docker is then set up from
+# nothing and the run closes as an upgrade. This says that Docker is new
+# here, and that the Apptainer image was not touched when it is an earlier
+# release's. HAD_DOCKER and HAD_APPTAINER are what the manifest named before
+# this run.
 apptainer_half_note() {
     local def want
     wants_docker || return 0
@@ -3867,8 +3862,8 @@ apptainer_half_note() {
 
 # The launcher as the next steps print it. A launch that names no runtime
 # uses Docker, so where this run set up Apptainer alone the commands carry the
-# runtime: printed bare they were Docker's, and failed on the machine they
-# were printed for.
+# runtime: printed bare they would be Docker's, and fail on the machine they
+# are printed for.
 launch_cmd() {
     if wants_docker; then printf '%s' "$LAUNCHER_NAME"
     else printf '%s --sandbox-runtime=apptainer' "$LAUNCHER_NAME"
@@ -3935,8 +3930,8 @@ do_install() {
         agent_post_build
         # Written down now when Apptainer's half is still to come. That half
         # can fail (the image is built here), and what Docker has by then is
-        # an install: without a manifest --check called it "not installed"
-        # and --uninstall found nothing to remove.
+        # an install: without a manifest --check would call it "not
+        # installed" and --uninstall would find nothing to remove.
         if wants_apptainer; then manifest_write docker; fi
     fi
     if wants_apptainer; then
@@ -4004,7 +3999,7 @@ do_check() {
     if [ -z "$has_docker" ]; then
         # Set up for Apptainer alone: there is no Dockerfile to report on.
         # Docker is reported all the same when it was named, as Apptainer is
-        # below: `--check --runtime docker` said nothing of it and ended 0.
+        # below.
         case "${RUNTIME:-}" in
             docker|all)
                 printf '  Docker runtime      %snot set up%s\n' "$C_YELLOW" "$C_RESET"; rc=1 ;;
@@ -4317,11 +4312,10 @@ no_login_dir() {
 
 # Take a directory of the sandbox's own away, and with it what it leads to
 # when it is a link. A login kept on scratch space, by a home with a quota, is
-# a link in the state directory: `rm -rf` of the name removed the link alone,
-# the output said "removed", the manifest went, and the credentials stayed at
-# the far end with nothing left that named them. 0 when nothing of it is left.
-# A link to the root or to something the home directory is in is no login,
-# and is left alone.
+# a link in the state directory: `rm -rf` of the name removes the link alone,
+# and the credentials stay at the far end with nothing left that names them.
+# 0 when nothing of it is left. A link to the root or to something the home
+# directory is in is no login, and is left alone.
 remove_through() {
     local path=$1 target
     ! link_unread "$path" || return 1
@@ -4385,7 +4379,7 @@ do_uninstall() {
     # Apptainer's files, where there are any, whatever the manifest says of
     # the runtime: a `--runtime all` whose Apptainer build failed has written
     # the definition file and the filters, and its manifest names Docker
-    # alone. They were left, and the directory they are in with them.
+    # alone.
     if manifest_has_runtime apptainer || apptainer_files_here; then apptainer_uninstall; fi
     agent_uninstall_extra
     if rmdir "$SRC_DIR" 2>/dev/null; then ok "removed $SRC_DIR"; fi
@@ -4431,7 +4425,7 @@ do_uninstall() {
         # home directory may have a space in it.
         for dir in $VOLUME_BASENAMES $STORE_BASENAMES $(profile_dirs); do
             # A link too, wherever it leads: one that cannot be followed is
-            # no directory to `-d`, and was passed over without a word.
+            # no directory to `-d`, and must not be passed over without a word.
             if [ -d "$state/$dir" ] || [ -L "$state/$dir" ]; then purge_dirs="$purge_dirs $dir"; fi
         done
         # And a profile whose link cannot be followed, which the list of
@@ -4451,9 +4445,9 @@ do_uninstall() {
             fi
             for dir in $purge_dirs; do
                 led=$(led_to "$state/$dir")
-                # Not through `say`: with --quiet the question was asked
-                # without the list, and what a link leads to was deleted
-                # without ever having been named.
+                # Not through `say`, which --quiet shuts: the question
+                # would be asked without the list, and what a link leads to
+                # deleted without ever having been named.
                 if link_unread "$state/$dir"; then
                     warn_more "    $state/$dir, a link that cannot be followed from here, which is left as it is"
                 elif [ -n "$led" ] && no_login_dir "$led"; then
@@ -4528,26 +4522,17 @@ do_uninstall() {
     fi
 }
 
-# Where an install that is already here put KEY (bin_dir, src_dir), or DEFAULT.
-# --prefix and --src-dir are given once, at the first install, and the upgrade
-# is the plain install command, the one --sandbox-upgrade runs too. Taken from
-# the defaults, an upgrade wrote the new launcher beside an old one that PATH
-# might find first, and, where a run set up the second runtime, moved src_dir=
-# away from the Dockerfile the launcher rebuilds Codex from.
+# remembered_dir VAR KEY DEFAULT: where an install that is already here put
+# KEY (bin_dir, src_dir), into VAR. --prefix and --src-dir are given once, at
+# the first install, and the upgrade is the plain install command, so it has
+# to go where the install went. In order: what the caller names, by flag
+# (parse_args, afterwards) or by variable, made absolute as a flag's value
+# is; then the manifest's directory; then DEFAULT.
 #
-# Only where it still is. v1.8.1 wrote both paths into every manifest, a
-# default install's too, and never read them back; they are absolute. After a
-# home directory had moved (a cluster's homes migrated, an account renamed),
-# the plain upgrade that v1.8.1 took in its stride wrote the launcher and the
-# Dockerfile under the old path, or stopped at "cannot create". A directory
-# that is gone is no place an install is: the default is used, and
-# gone_dirs_note says so. What the caller names, by flag or by variable, is
-# used as it is named.
-#
-# remembered_dir VAR KEY DEFAULT sets VAR, and VAR_GONE when the manifest's
-# directory was passed over. The caller's own variable is made absolute like a
-# flag's value: recorded as typed, a relative one was read back by the next
-# run from wherever that run happened to be.
+# The manifest's only while it is a directory. v1.8.1 wrote both paths into
+# every manifest, a default install's too, so after a home directory has
+# moved (a cluster's homes migrated, an account renamed) they name a place
+# that is gone: DEFAULT is used, VAR_GONE is set, and gone_dirs_note says so.
 remembered_dir() {
     local var=$1 key=$2 def=$3 v
     v=${!var:-}
@@ -4555,12 +4540,10 @@ remembered_dir() {
         v=$(from_here "$v")
     else
         v=$(manifest_get_or "$key" '')
-        # A name that does not begin at the root says nothing from here.
+        # A name that does not begin at the root says nothing from here:
         # v1.8.1 recorded --prefix and --src-dir as they were typed, and
-        # never read them back. Read back now, `src` would be whatever `src`
-        # is under the directory this run was started in: somebody's own
-        # src/Dockerfile was overwritten, and their launcher directory
-        # written into.
+        # `src` would be whatever `src` is under the directory this run is
+        # started in, somebody's own. VAR_REL is set, and DEFAULT is used.
         case "$v" in
             ''|/*) ;;
             *) printf -v "${var}_REL" '%s' "$v"; v='' ;;
@@ -4954,9 +4937,9 @@ ensure_docker_and_image() {
     ensure_profile_volume
 }
 
-# Each way Docker can be missing ends the launch, as it always has. What is
-# new is said after the error and changes nothing about it: that Apptainer is
-# on this machine, where it is. The launch never turns to it.
+# Each way Docker can be missing ends the launch. What is said after the
+# error changes nothing about it: that Apptainer is on this machine, where it
+# is. The launch never turns to it.
 require_image() {
     if ! have docker; then
         lwarn "docker is not installed or not on PATH — see $REPO_URL"
@@ -5019,10 +5002,9 @@ host_workdir() {
 # A physical path with one slash at its head. POSIX leaves a path that begins
 # with exactly two to the implementation, and bash keeps them: after
 # `cd //usr`, `pwd -P` says //usr. No refusal's pattern matches that
-# spelling, so "/$HOME" was mounted writable where $HOME is refused, //usr
-# was mirrored where /usr falls back, and //usr/share was a second identity
-# for the project at /usr/share. Every path that is judged or mounted comes
-# through here.
+# spelling: "/$HOME" would be mounted writable where $HOME is refused, and
+# //usr/share would be a second identity for the project at /usr/share.
+# Every path that is judged or mounted comes through here.
 one_root() {
     local p=$1
     while :; do
@@ -5205,7 +5187,7 @@ git_url_host() {
     url=${url#*@}
     [ -n "$url" ] || return 1
     # The URL is the project's to write, and its host is printed: with a
-    # newline in it, the rest came out as a line in this launcher's own voice.
+    # newline in it, the rest would be a line in this launcher's own voice.
     # No host has a control character or a space in it.
     case "$url" in *[[:cntrl:][:space:]]*) return 1 ;; esac
     printf '%s' "$url"
@@ -5220,7 +5202,7 @@ shown() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'; }
 # git runs what credential.helper and core.askPass name, and takes them from
 # the repository it is started in as readily as from the user's own files. The
 # project's .git/config is the session's to write: asked from the project, git
-# ran a command that a session had left there, on the host, as the user. So
+# runs a command that a session has left there, on the host, as the user. So
 # it is asked from the root directory, where the project's settings do not
 # reach.
 #
@@ -5234,15 +5216,15 @@ shown() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'; }
 #
 # One setting is taken from the repository too: credential.<url>.username. It
 # is how somebody with two accounts on one host says which of them a project
-# belongs to, and it runs nothing. Left out, the helper answered with the other
-# account's token and nobody was told. It is asked for by the host's URL, as
+# belongs to, and it runs nothing. Left out, the helper answers with the other
+# account's token and nobody is told. It is asked for by the host's URL, as
 # git itself looks it up, and goes into the request.
 #
 # And one more, which is not a helper but the lack of one: a helper setting
 # with an empty value. That is how a repository says "no credential helper
 # here", by clearing the list before it, and it runs nothing either. Left out,
-# a repository that had said so was given the token of the user's own helper,
-# where v1.8.1 found none. It is handed over under its own key and in its own
+# a repository that says so is given the token of the user's own helper, where
+# v1.8.1 forwarded none. It is handed over under its own key and in its own
 # place, and git does the matching of a URL in the key.
 git_host_fill() {
     local host=$1 scope entry n user
@@ -5411,8 +5393,8 @@ git_repo_note() {
 # A repository answers for itself: its origin's host, or nothing when that is
 # not https. A directory with no origin at all is taken to be an umbrella over
 # several clones, and the hosts come from the repositories directly below it.
-# Without that, --sandbox-git forwarded nothing from such a directory, and the
-# agent could push from none of the repositories it had been handed.
+# Without that, --sandbox-git forwards nothing from such a directory, and the
+# agent can push from none of the repositories it has been handed.
 #
 # One level, and only when there is no origin here: a repository's own remote
 # is never widened by whatever happens to be checked out underneath it.
@@ -6196,8 +6178,8 @@ daemon_has_apparmor() {
 # Covers every way this can fail at once — the seccomp file, a missing
 # /dev/fuse, an AppArmor profile that is not loaded or does not allow user
 # namespaces, a host with them switched off, and a /proc the kernel will not
-# mount. The last is why the probe goes as far as a PID namespace: stopping
-# at the user namespace passed on a host where --pid then failed.
+# mount. The last is why the probe goes as far as a PID namespace: one that
+# stops at the user namespace passes on a host where --pid then fails.
 nest_probe() {
     local out
     NEST_ERR=''
@@ -6341,12 +6323,12 @@ HOST_BINDS=()         # the mounts themselves, three entries each: source,
 # one mount. Files are allowed: a single CSV is a fair thing to share. Fails
 # for a path that is not there or cannot be entered.
 #
-# Physical to its last name. A file used to have only its directory resolved,
-# so a link to a file was judged by where the link is and mounted as what it
-# points at: docker and Apptainer both follow one. `notes.txt` in the project,
-# a link to a file under ~/.ssh, was "read-only: <project>/notes.txt", and a
-# link to ~/.bashrc got past the refusal that ~/.bashrc itself meets. The
-# project is the session's to write, so the link may be its doing. There is no
+# Physical to its last name: a file's own links are followed, not only its
+# directory's. Otherwise a link to a file is judged by where the link is and
+# mounted as what it points at, since docker and Apptainer both follow one:
+# `notes.txt` in the project, a link to a file under ~/.ssh, or a link to
+# ~/.bashrc that gets past the refusal ~/.bashrc itself meets. The project is
+# the session's to write, so the link may be its doing. There is no
 # `readlink -f` on BSD: one link at a time, each from its own directory, and
 # no more than a kernel would follow. A link to nothing is a path that is not
 # there (`-e` follows).
@@ -6528,7 +6510,7 @@ run_container() {
     # and every process orphaned inside the container (a backgrounded dev
     # server, a shell that exits before its child) is reparented to it on
     # exit. Neither Claude Code nor node reaps children it did not spawn, so
-    # each one stayed a zombie until the session ended.
+    # each one would stay a zombie until the session ended.
     exec docker run -it --rm --init \
         --name "$(container_name)" \
         -v "$src:$dst" \
@@ -6656,12 +6638,10 @@ singularity_version() {
 path_mode() { stat -L -c '%a' "$1" 2>/dev/null || stat -L -f '%Lp' "$1" 2>/dev/null; }
 
 # Whether a mode is a private directory's: everything for its owner, nothing
-# for anybody else. The bits in front of those three say nothing about who can
-# get in: a directory made under a project space is given the set-group-ID
-# bit (2700), chmod leaves that bit where it is, and compared with "700" such
-# a directory was "open to other users" at every run and never closed. The
-# mode is the directory's own, through a link to it: a state directory that
-# is a link to scratch space was "mode 777" the same way.
+# for anybody else. A bit in front of those three says nothing about who can
+# get in: a directory made under a project space has the set-group-ID bit
+# (2700), and chmod leaves it there. The mode is read through a link
+# (path_mode), since a link's own is 777 whatever it leads to.
 mode_private() { case "$1" in 700|[0-7]700) return 0 ;; *) return 1 ;; esac; }
 
 # The launcher as it has to be typed to reach this runtime again. A launch
@@ -6947,7 +6927,7 @@ apptainer_mount_check() {
 # made seconds ago, or a minute where Codex was installed meanwhile, and
 # Apptainer follows whatever is at a path by then. Another session that is
 # running in a directory above one of these can put a link in its place, and
-# this session was then given what the link named.
+# this session would be given what the link names.
 apptainer_mount_recheck() {
     local i=0 src
     if [ -z "${SANDBOX_FAKE_PWD:-}" ]; then
@@ -6964,8 +6944,10 @@ apptainer_mount_recheck() {
 }
 
 # --- one container -----------------------------------------------------------
-# Every `apptainer` this launcher starts goes through here or through the
-# proxy's own start below, and gets the same two things done first.
+# Every `apptainer` this launcher starts gets the same two things done first:
+# the environment scrubbed, and this script's descriptors closed. Three places
+# start one: apptainer_become here, the script a session's terminal runs
+# (apptainer_on_pty), and the proxy's own start (apptainer_proxy_try).
 
 # The environment, down to what Apptainer itself needs. A module system on a
 # cluster exports APPTAINER_BIND, APPTAINERENV_* and more, and --containall
@@ -7062,11 +7044,11 @@ apptainer_become() {
 # Docker's -it makes a terminal for the container. `apptainer run` leaves the
 # session on the user's, in the launcher's own process group, and that is a
 # way out whatever the system-call filter says. A signal a process sends to
-# its group reaches the launcher, outside: a session could stop it, or end it,
-# and the user's shell came back with its prompt while a process the session
-# had moved into a session of its own (setsid) went on reading what was typed,
-# a password included. The kernel stops a background process that reads the
-# terminal only when the terminal is that process's own.
+# its group reaches the launcher, outside: a session can stop it, or end it,
+# and the user's shell then comes back with its prompt while a process the
+# session has moved into a session of its own (setsid) goes on reading what
+# is typed, a password included. The kernel stops a background process that
+# reads the terminal only when the terminal is that process's own.
 #
 # So one of two things, and never a third:
 #   apptainer_on_pty   input and output are a terminal: script(1) makes a new
@@ -7081,13 +7063,13 @@ apptainer_become() {
 # copies bytes between the caller's files and the container; Apptainer hands
 # over the descriptor. A process can open its own descriptor again through
 # /proc/self/fd, and is then held to the file's mode and not to how it was
-# opened: with `< prompt.txt >> run.log` a session wrote to the one and read
-# and emptied the other, and one started from a script that bash was reading
-# on its input added lines to that script, which bash then ran, outside. A
-# pipe is no better: the reading end opened again for writing is the writing
-# end, so a session wrote into the pipe it was reading from, and what it wrote
-# was read by whatever read that pipe next (`cat job.sh | bash`, a
-# here-document). So nothing of the caller's is handed over but /dev/null.
+# opened: with `< prompt.txt >> run.log` a session can write to the one and
+# read and empty the other, and one started from a script that bash is
+# reading on its input can add lines to that script, which bash then runs,
+# outside. A pipe is no better: the reading end opened again for writing is
+# the writing end, and what a session writes there is read by whatever reads
+# that pipe next (`cat job.sh | bash`, a here-document). So nothing of the
+# caller's is handed over but /dev/null.
 # Both tools come with util-linux, as flock does.
 
 have_terminal() { [ -t 0 ] && [ -t 1 ]; }
@@ -7204,9 +7186,8 @@ apptainer_off_tty() {
     # An output that the caller closed (`>&-`) is /dev/null from here on,
     # which is what Apptainer would put there: the plumbing below, which
     # keeps the output where it was while the errors go through a pipe,
-    # failed on a closed one before a session was started. A closed input,
-    # and closed errors, are passed on as they are (fd_passes), and need
-    # nothing.
+    # cannot be set up on a closed one. A closed input, and closed errors,
+    # are passed on as they are (fd_passes), and need nothing.
     [ -e /dev/fd/1 ] || exec 1> /dev/null
     if [ -t 0 ]; then apptainer_off_out "$@" < /dev/null
     elif fd_passes 0; then apptainer_off_out "$@"
@@ -7309,6 +7290,21 @@ APT_RT=''           # where the socket and the lifeline are: normally in APT_SES
 APT_PROXY_PID=''
 APT_SIF=''
 APT_SECCOMP=''      # the filter this session runs under, as a file in APT_SESS
+
+# The descriptors this launcher holds, by number. The numbers are literals
+# everywhere, because bash 3.2 cannot take one from a variable.
+#   5  the lifeline's reading end, open only while the watcher is started
+#   6  the login's lock (locks/NAME): shared for a session, exclusive to
+#      delete a profile
+#   7  another session's lock while the sweep tries it, in a subshell; and
+#      Codex's install lock
+#   8  this session's lock
+#   9  the lifeline, held open for as long as the launcher lives. The proxy
+#      and the watcher end when its last holder has gone
+# Nothing that outlives the launcher may hold 6, 8 or 9: a container gets no
+# descriptor of this script's (close_inherited_fds), a command substitution
+# that lasts closes them first (let_go, which closes 7 as well), and each
+# part of a pipeline closes them by hand.
 
 # Where session directories go: SANDBOX_SESSION_DIR when that is set, then
 # $TMPDIR, then /tmp. Local disk in each case, because the home in it takes
@@ -7419,11 +7415,9 @@ apptainer_session_begin() {
             flock_rc=0
             flock -n 8 2>/dev/null || flock_rc=$?
             # 1 is "somebody else has it": a sweep, in the moment between the
-            # file's creation and its locking. Anything else is a filesystem
-            # that has no locks to give, as some cluster filesystems are
-            # mounted. Taken for the first, every launch tried
-            # five times and ended "cannot create a session directory",
-            # leaving five files that no sweep could take either.
+            # file's creation and its locking, and worth another try. Anything
+            # else is a filesystem that has no locks to give, as some cluster
+            # filesystems are mounted, and trying again changes nothing.
             if [ "$flock_rc" -gt 1 ]; then
                 exec 8>&-
                 rm -f "$lock"
@@ -7494,11 +7488,11 @@ APT_WATCH_PID=''
 #
 # In a process group of its own. A plain background command is in the
 # launcher's, and what kills the launcher outright often kills its group:
-# `timeout -s KILL`, `kill -9 %1`, a scheduler that ends a job by group. The
-# watcher went with the launcher then, and the session, which is in a session
-# of its own, went on with the project in its hands and nobody to end it. Job
-# control is switched on for the one command, which is how bash gives a
-# background command its own group.
+# `timeout -s KILL`, `kill -9 %1`, a scheduler that ends a job by group. A
+# watcher in that group would go with the launcher, and the session, which is
+# in a session of its own, would go on with the project in its hands and
+# nobody to end it. Job control is switched on for the one command, which is
+# how bash gives a background command its own group.
 apptainer_watch() {
     exec 5< "$APT_RT/life.fifo" || ldie "cannot open $APT_RT/life.fifo"
     set -m
@@ -7780,9 +7774,9 @@ apptainer_session_flags() {
     apptainer_sys_args
     # Names for the session's own loopback. The image's /etc/hosts is empty,
     # the site's bind of the host's is switched off with the rest, and there
-    # is no DNS: `localhost` did not resolve, and a project's own server on
-    # 127.0.0.1 could be reached by number alone. Docker writes this file
-    # into every container.
+    # is no DNS: without this file `localhost` does not resolve, and a
+    # project's own server on 127.0.0.1 is reached by number alone. Docker
+    # writes one into every container.
     [ ! -f "$APT_SESS/hosts" ] || APT_SESSION_FLAGS+=(--mount "$(apptainer_mount_arg "$APT_SESS/hosts" /etc/hosts ro)")
 }
 
@@ -7867,7 +7861,8 @@ gpu_is_wsl() {
     [ -e /dev/dxg ] && [ -d /usr/lib/wsl ]
 }
 
-# The arguments that ask for the GPU, as binds and into GPU_ARGS.
+# What the GPU needs bound besides --nv, under WSL2: the device and the
+# driver's libraries. --nv itself goes into GPU_ARGS, in apptainer_gpu_args.
 apptainer_gpu_binds() {
     [ -z "$APT_GPU_WSL" ] || { apptainer_bind /dev/dxg /dev/dxg rw; apptainer_bind /usr/lib/wsl /usr/lib/wsl ro; }
 }
@@ -7983,7 +7978,7 @@ apptainer_nest_probe() {
     # same container. The launch's own check of the filter is made under the
     # session's ordinary one, before this one is swapped in, and a nested
     # file that says nothing (`{}`) is no filter to Apptainer: the namespace
-    # then works too, and a session was started with no filter at all.
+    # then works too, and the session would have no filter at all.
     out=$(apptainer_container exec "${APT_SESSION_FLAGS[@]}" "${APT_MOUNT_ARGS[@]}" "$APT_SIF" \
             sh -c 'sed -n "s/^Seccomp:[[:space:]]*/seccomp=/p" /proc/self/status; exec unshare -Urpfm --mount-proc true' 2>&1) || rc=$?
     file="$(apptainer_state_dir)/seccomp-nested-$(host_arch).json"
@@ -8151,15 +8146,14 @@ apptainer_session() {
     apptainer_session_flags
 
     APT_PIDFILE="$APT_SESS/session.pid"
-    # From here Ctrl-C belongs to whatever is running in the session. A
+    # From here Ctrl-C belongs to whatever is running in the session: a
     # launcher that died of it would take the proxy away from a session that
-    # took the interrupt and carried on. bash already waits for the command
-    # in its foreground before it acts on an interrupt, and ignores SIGQUIT,
-    # so this trap changes nothing that a test can show (one was written, and
-    # passes without it): it says what is meant, and does not lean on which
-    # bash this is. SIGTERM and SIGHUP are left alone on purpose: bash would
-    # run a trap for them only once the session had ended, and without one it
-    # ends now, through the EXIT trap, which ends the session first.
+    # took the interrupt and carried on. bash already waits for its
+    # foreground command before it acts on an interrupt, and ignores SIGQUIT;
+    # the trap says what is meant without leaning on which bash this is.
+    # SIGTERM and SIGHUP have no trap on purpose: bash would run one only
+    # once the session had ended, and without one it ends now, through the
+    # EXIT trap, which ends the session first.
     trap ':' INT QUIT
     set -- run "${APT_SESSION_FLAGS[@]}" \
         --workdir "$APT_SESS/work" --home "$APT_SESS/home:/home/agent" \
@@ -8275,14 +8269,14 @@ apptainer_delete_profile() {
     [ "$claim" -ne 1 ] || ldie "could not delete $dir — a session is still running under that profile"
     [ "$claim" -eq 0 ] || lwarn "whether a session is still running under $name cannot be told here (no file locks)"
     # A login kept elsewhere, by a link here (a home with a quota): the login
-    # is what the link leads to. Removed by its name alone, the link went, the
-    # profile was "deleted", and its account stayed where nothing names it.
+    # is what the link leads to. Removing the name alone takes the link, and
+    # leaves the account where nothing names it.
     led=''
     if [ -L "$dir" ]; then
         led=$(unset CDPATH; cd -- "$dir" 2>/dev/null && pwd -P) || led=''
         # A link whose far end cannot be entered (a session can close its
-        # own login directory): nobody can say where it leads. Taken for a
-        # plain directory, the link went and the login stayed, "deleted".
+        # own login directory): nobody can say where it leads. Removed as a
+        # plain directory, the link would go and the login stay.
         [ -n "$led" ] || ldie "could not delete $dir: it is a link, and where it leads cannot be read. The login is still there."
     fi
     if [ "$yes" != --yes ]; then
@@ -8774,11 +8768,11 @@ TMUX_FORWARD=(
 # A tmux pane does not inherit the shell that asked for it. It inherits the
 # tmux *server*, which keeps the environment of whichever shell started it,
 # perhaps hours ago and in another project. Left to that, a setting given here
-# never reached the session (SANDBOX_NO_GIT=1 still handed over the git
+# never reaches the session (SANDBOX_NO_GIT=1 still hands over the git
 # identity), and, worse, a setting from the launch that started the server
-# stuck to every session after it: one SANDBOX_DOCKER=1 gave the docker socket
-# to sessions that had not asked. So nothing is left to inheritance. Empty
-# reads as unset everywhere, in the launcher and in docker's own three.
+# sticks to every session after it: one SANDBOX_DOCKER=1 gives the docker
+# socket to sessions that have not asked. So nothing is left to inheritance.
+# Empty reads as unset everywhere, in the launcher and in docker's own three.
 tmux_env_prefix() {
     local name
     for name in "${TMUX_FORWARD[@]}"; do
@@ -8793,11 +8787,10 @@ tmux_env_prefix() {
         fi
         printf ' %s=%q' "$name" "${!name:-}"
     done
-    # Under Apptainer, where to find it as well. On a cluster `apptainer` is
-    # often a module's, on the PATH of the shell that loaded it and not on
-    # that of a tmux server started before: the launch had found it, said
-    # "started", and the pane's own launch then failed for want of it. Docker
-    # is left as it was: its pane is v1.8.1's.
+    # Under Apptainer the pane gets this shell's PATH as well. On a cluster
+    # `apptainer` is often a module's, on the PATH of the shell that loaded
+    # it and not on that of a tmux server started before. Docker's pane is
+    # left as v1.8.1 has it.
     [ "$RUNTIME" != apptainer ] || printf ' PATH=%q' "$PATH"
 }
 
@@ -8945,7 +8938,7 @@ doctor_host_mounts() {
         fi
         reason=$(host_mount_check "$mode" "$src")
         # And what the Apptainer runtime refuses besides: a path that takes
-        # in the sandbox's own files. Doctor said such a mount went ahead.
+        # in the sandbox's own files.
         if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then reason=$(apptainer_mount_refusal "$src"); fi
         if [ -n "$reason" ]; then
             printf '  %s    %s REFUSED — %s\n' "$label" "$given" "$reason"
@@ -9170,7 +9163,7 @@ doctor_tail() {
 
     # Availability only — the credential itself is never printed.
     # With SANDBOX_NO_GIT set a launch passes neither identity nor credential,
-    # and doctor went on listing both as though it would.
+    # so neither is listed.
     if [ -n "${SANDBOX_NO_GIT:-}" ]; then
         printf '  git                 switched off for this launch (SANDBOX_NO_GIT): no identity and no credential is passed\n'
     elif ! have git; then
@@ -9509,9 +9502,8 @@ profile_login_status() {
 # By the manifest's own record of the Dockerfile, where it has one, and not
 # by src_dir=: that names where the last run put its files, and a run for the
 # Apptainer runtime with another --src-dir moves it and leaves Docker's
-# Dockerfile where it was. Every launch after a Codex release then said "no
-# Dockerfile". An install that is Apptainer's alone records no Dockerfile,
-# and src_dir= is what there is to go by.
+# Dockerfile where it was. An install that is Apptainer's alone records no
+# Dockerfile, and src_dir= is what there is to go by.
 codex_src_dir() {
     local manifest line src='' dockerfile=''
     if [ -n "${CODEX_SANDBOX_SRC:-}" ]; then printf '%s' "$CODEX_SANDBOX_SRC"; return; fi
@@ -9526,8 +9518,8 @@ codex_src_dir() {
     fi
     # Only a path that begins at the root. v1.8.1's installer recorded
     # --src-dir as it was typed, and a relative one is whatever has that name
-    # under the project: after a Codex release the image was built from the
-    # project's own src/Dockerfile.
+    # under the project: the image would be built from the project's own
+    # src/Dockerfile.
     case "$dockerfile" in
         /*/Dockerfile) printf '%s' "${dockerfile%/Dockerfile}"; return ;;
     esac
@@ -10125,30 +10117,7 @@ function ownAddresses(interfaces) {
 // addresses: a docker bridge with no container on it, an empty libvirt
 // bridge, a cluster's service addresses on a dummy interface. A service
 // listening on every address answers at each of those. So the kernel is
-// asked as well, the only way it can be without privilege or a file whose
-// format is its own: a datagram socket is pointed at the address (nothing
-// is sent) and the kernel says which address it would send from. To one of
-// the machine's own it sends from that same address, whatever state the
-// interface is in, and to anywhere else from one that is not the
-// destination.
-//
-// Nearly. A route to one of the machine's own addresses can name another of
-// them to send from: every second address an interface has in one subnet is
-// such a one, and so is a whole range made local with `src`. So an answer of
-// "from elsewhere" is asked a second way: a socket is bound to the address,
-// which the kernel allows only for the machine's own. A machine can be set
-// to allow it for any (ip_nonlocal_bind, for a failover pair). There that
-// says nothing, which is found by trying it with an address that is nobody's,
-// and the first answer stands.
-//
-// And an answer of "from loopback" is the machine's own whatever the
-// destination: nothing sent from ::1 or 127.0.0.1 leaves the machine. That
-// is what the kernel says of a whole IPv6 range routed to the machine
-// (`ip -6 route add local ...`), which it will not let a socket be bound in.
-//
-// cb gets 'own', 'other', or 'unknown' when the kernel's answer could not
-// be had, which callers treat as a refusal: the agent in the session can
-// make this process run out of descriptors, and must gain nothing by it.
+// asked as well, without privilege: see routesToSelf.
 const NO_ROUTE = { ENETUNREACH: 1, EHOSTUNREACH: 1, EADDRNOTAVAIL: 1, EAFNOSUPPORT: 1, EACCES: 1 };
 
 const NOBODYS = { 4: '192.0.2.1', 6: '2001:db8:0:0:0:0:0:1' };   // set aside for documentation
@@ -10175,15 +10144,11 @@ function canBind(family, address, cb) {
     }
 }
 
-// A third question, for IPv6 alone, when the first two have said "not this
-// machine's": is the address inside a route the kernel calls local? A range
-// routed to the machine (`ip -6 route add local ...`) answers the first
-// question "from ::1" only while the machine has no other IPv6 address to
-// send from; once it has a global one the kernel names that, and no socket
-// can be bound in the range either. The kernel's own list of IPv6 routes is
-// one line a route, in a form that has not changed: destination, prefix
-// length, and in the ninth place its flags, of which 0x80000000 is "local".
-// 'yes', 'no', or 'unknown' when the list is there and cannot be read.
+// Whether an IPv6 address is inside a route the kernel calls local. The
+// kernel's own list of IPv6 routes is one line a route, in a form that has
+// not changed: destination, prefix length, and in the ninth place its
+// flags, of which 0x80000000 is "local". 'yes', 'no', or 'unknown' when the
+// list is there and cannot be read.
 const RTF_LOCAL = 0x80000000;
 function localRoute6(a, read) {
     let text;
@@ -10207,13 +10172,32 @@ function localRoute6(a, read) {
     return 'no';
 }
 
+// Is this address the machine's own? Three questions, in this order:
+//   1. Which address would the kernel send from (routeAnswer)? A datagram
+//      socket is pointed at the address, nothing is sent, and the kernel
+//      names the source. The destination itself, whatever state its
+//      interface is in, or loopback (nothing sent from ::1 or 127.0.0.1
+//      leaves the machine): the machine's own. Another address: go on.
+//   2. Can a socket be bound to it (canBind)? The kernel allows that for
+//      the machine's own alone, so yes is the machine's own: a second
+//      address in one subnet, or a range made local with `src`, whose route
+//      names another address to send from. No: go on. And where a machine
+//      allows it for any address (ip_nonlocal_bind, found by trying one
+//      that is nobody's), yes says nothing: go on.
+//   3. For IPv6, is it inside a route the kernel calls local (localRoute6)?
+//      A range routed to the machine (`ip -6 route add local ...`) answers
+//      the first "another address" once the machine has a global one, and
+//      no socket can be bound in it. Yes is the machine's own. No, and every
+//      IPv4 address that comes this far, is elsewhere.
+// cb gets 'own', 'other', or 'unknown' when an answer could not be had,
+// which callers treat as a refusal: the agent in the session can make this
+// process run out of descriptors, and must gain nothing by it.
 function routesToSelf(address, cb) {
     routeAnswer(address, (answer) => {
         if (answer !== 'other') return cb(answer);
         const a = parseAddress(address);
         const text = formatAddress(a);
-        // "Elsewhere", by the first two questions: for IPv6 the third is
-        // asked before that is believed.
+        // "Elsewhere", by the first two questions: the third.
         const elsewhere = () => {
             if (a.family !== 6) return cb('other');
             const local = localRoute6(a);
@@ -10250,8 +10234,8 @@ function routeAnswer(address, cb) {
         sock.on('error', failed);
         // The discard port. No datagram is sent: connect() on a datagram
         // socket only has the kernel choose a route.
-        // An error comes to this callback and not to the 'error' event. Left
-        // unread, every failure looked like "from elsewhere".
+        // An error comes to this callback and not to the 'error' event:
+        // unread, every failure would look like "from elsewhere".
         sock.connect(9, want, (err) => {
             if (err) return failed(err);
             let from = null;
@@ -10268,9 +10252,9 @@ function routeAnswer(address, cb) {
 
 // The order a name's addresses are tried in: IPv4 before IPv6, each kind in
 // the order the resolver gave. They are tried one after another, each for
-// CONNECT_TIMEOUT_MS, and a machine that has an IPv6 address and no IPv6
-// way out (a filtered one is common on a cluster) made every connection to a
-// name with both kinds wait out the first. A Docker container's bridge is
+// CONNECT_TIMEOUT_MS, and on a machine that has an IPv6 address and no IPv6
+// way out (a filtered one is common on a cluster) a connection to a name
+// with both kinds would wait out the first. A Docker container's bridge is
 // IPv4 alone and never meets this. All of them have been judged by then.
 function v4First(addresses) {
     return addresses.filter((x) => !x.includes(':')).concat(addresses.filter((x) => x.includes(':')));
@@ -10618,12 +10602,12 @@ function main() {
     //
     // Opened without blocking, and then simply read, a few times a second.
     // A fifo that no process has open for writing reads as end of file, and
-    // that is the whole test. Two other ways were tried and are not used:
+    // that is the whole test. Not either of two other ways:
     //   - a plain open waits for a writer, and if the launcher is already
     //     gone that wait never ends
     //   - waiting to be told the fifo has closed depends on the kernel
     //     saying so, which Linux does not do for a fifo that never had a
-    //     writer, and which did not arrive at all on macOS
+    //     writer, and macOS does not do at all
     if (args.lifeline) {
         let fd;
         try {
@@ -10938,7 +10922,8 @@ print_next_steps() {
     say "  $REPO_URL"
 }
 
-# In braces, so that no cut of this line is a command: a download that ended
-# after `main` ran a plain install with the caller's arguments dropped, and
-# `--uninstall` became an install. A group that is not closed runs nothing.
+# In braces, so that no cut of this line is a command: a download that ends
+# after `main` would run a plain install with the caller's arguments dropped,
+# and `--uninstall` would be an install. A group that is not closed runs
+# nothing.
 { main "$@"; }

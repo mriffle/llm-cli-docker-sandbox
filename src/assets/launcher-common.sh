@@ -155,9 +155,9 @@ ensure_docker_and_image() {
     ensure_profile_volume
 }
 
-# Each way Docker can be missing ends the launch, as it always has. What is
-# new is said after the error and changes nothing about it: that Apptainer is
-# on this machine, where it is. The launch never turns to it.
+# Each way Docker can be missing ends the launch. What is said after the
+# error changes nothing about it: that Apptainer is on this machine, where it
+# is. The launch never turns to it.
 require_image() {
     if ! have docker; then
         lwarn "docker is not installed or not on PATH — see $REPO_URL"
@@ -220,10 +220,9 @@ host_workdir() {
 # A physical path with one slash at its head. POSIX leaves a path that begins
 # with exactly two to the implementation, and bash keeps them: after
 # `cd //usr`, `pwd -P` says //usr. No refusal's pattern matches that
-# spelling, so "/$HOME" was mounted writable where $HOME is refused, //usr
-# was mirrored where /usr falls back, and //usr/share was a second identity
-# for the project at /usr/share. Every path that is judged or mounted comes
-# through here.
+# spelling: "/$HOME" would be mounted writable where $HOME is refused, and
+# //usr/share would be a second identity for the project at /usr/share.
+# Every path that is judged or mounted comes through here.
 one_root() {
     local p=$1
     while :; do
@@ -406,7 +405,7 @@ git_url_host() {
     url=${url#*@}
     [ -n "$url" ] || return 1
     # The URL is the project's to write, and its host is printed: with a
-    # newline in it, the rest came out as a line in this launcher's own voice.
+    # newline in it, the rest would be a line in this launcher's own voice.
     # No host has a control character or a space in it.
     case "$url" in *[[:cntrl:][:space:]]*) return 1 ;; esac
     printf '%s' "$url"
@@ -421,7 +420,7 @@ shown() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'; }
 # git runs what credential.helper and core.askPass name, and takes them from
 # the repository it is started in as readily as from the user's own files. The
 # project's .git/config is the session's to write: asked from the project, git
-# ran a command that a session had left there, on the host, as the user. So
+# runs a command that a session has left there, on the host, as the user. So
 # it is asked from the root directory, where the project's settings do not
 # reach.
 #
@@ -435,15 +434,15 @@ shown() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'; }
 #
 # One setting is taken from the repository too: credential.<url>.username. It
 # is how somebody with two accounts on one host says which of them a project
-# belongs to, and it runs nothing. Left out, the helper answered with the other
-# account's token and nobody was told. It is asked for by the host's URL, as
+# belongs to, and it runs nothing. Left out, the helper answers with the other
+# account's token and nobody is told. It is asked for by the host's URL, as
 # git itself looks it up, and goes into the request.
 #
 # And one more, which is not a helper but the lack of one: a helper setting
 # with an empty value. That is how a repository says "no credential helper
 # here", by clearing the list before it, and it runs nothing either. Left out,
-# a repository that had said so was given the token of the user's own helper,
-# where v1.8.1 found none. It is handed over under its own key and in its own
+# a repository that says so is given the token of the user's own helper, where
+# v1.8.1 forwarded none. It is handed over under its own key and in its own
 # place, and git does the matching of a URL in the key.
 git_host_fill() {
     local host=$1 scope entry n user
@@ -612,8 +611,8 @@ git_repo_note() {
 # A repository answers for itself: its origin's host, or nothing when that is
 # not https. A directory with no origin at all is taken to be an umbrella over
 # several clones, and the hosts come from the repositories directly below it.
-# Without that, --sandbox-git forwarded nothing from such a directory, and the
-# agent could push from none of the repositories it had been handed.
+# Without that, --sandbox-git forwards nothing from such a directory, and the
+# agent can push from none of the repositories it has been handed.
 #
 # One level, and only when there is no origin here: a repository's own remote
 # is never widened by whatever happens to be checked out underneath it.
@@ -1031,8 +1030,8 @@ daemon_has_apparmor() {
 # Covers every way this can fail at once — the seccomp file, a missing
 # /dev/fuse, an AppArmor profile that is not loaded or does not allow user
 # namespaces, a host with them switched off, and a /proc the kernel will not
-# mount. The last is why the probe goes as far as a PID namespace: stopping
-# at the user namespace passed on a host where --pid then failed.
+# mount. The last is why the probe goes as far as a PID namespace: one that
+# stops at the user namespace passes on a host where --pid then fails.
 nest_probe() {
     local out
     NEST_ERR=''
@@ -1176,12 +1175,12 @@ HOST_BINDS=()         # the mounts themselves, three entries each: source,
 # one mount. Files are allowed: a single CSV is a fair thing to share. Fails
 # for a path that is not there or cannot be entered.
 #
-# Physical to its last name. A file used to have only its directory resolved,
-# so a link to a file was judged by where the link is and mounted as what it
-# points at: docker and Apptainer both follow one. `notes.txt` in the project,
-# a link to a file under ~/.ssh, was "read-only: <project>/notes.txt", and a
-# link to ~/.bashrc got past the refusal that ~/.bashrc itself meets. The
-# project is the session's to write, so the link may be its doing. There is no
+# Physical to its last name: a file's own links are followed, not only its
+# directory's. Otherwise a link to a file is judged by where the link is and
+# mounted as what it points at, since docker and Apptainer both follow one:
+# `notes.txt` in the project, a link to a file under ~/.ssh, or a link to
+# ~/.bashrc that gets past the refusal ~/.bashrc itself meets. The project is
+# the session's to write, so the link may be its doing. There is no
 # `readlink -f` on BSD: one link at a time, each from its own directory, and
 # no more than a kernel would follow. A link to nothing is a path that is not
 # there (`-e` follows).
@@ -1363,7 +1362,7 @@ run_container() {
     # and every process orphaned inside the container (a backgrounded dev
     # server, a shell that exits before its child) is reparented to it on
     # exit. Neither Claude Code nor node reaps children it did not spawn, so
-    # each one stayed a zombie until the session ended.
+    # each one would stay a zombie until the session ended.
     exec docker run -it --rm --init \
         --name "$(container_name)" \
         -v "$src:$dst" \
@@ -1539,11 +1538,11 @@ TMUX_FORWARD=(
 # A tmux pane does not inherit the shell that asked for it. It inherits the
 # tmux *server*, which keeps the environment of whichever shell started it,
 # perhaps hours ago and in another project. Left to that, a setting given here
-# never reached the session (SANDBOX_NO_GIT=1 still handed over the git
+# never reaches the session (SANDBOX_NO_GIT=1 still hands over the git
 # identity), and, worse, a setting from the launch that started the server
-# stuck to every session after it: one SANDBOX_DOCKER=1 gave the docker socket
-# to sessions that had not asked. So nothing is left to inheritance. Empty
-# reads as unset everywhere, in the launcher and in docker's own three.
+# sticks to every session after it: one SANDBOX_DOCKER=1 gives the docker
+# socket to sessions that have not asked. So nothing is left to inheritance.
+# Empty reads as unset everywhere, in the launcher and in docker's own three.
 tmux_env_prefix() {
     local name
     for name in "${TMUX_FORWARD[@]}"; do
@@ -1558,11 +1557,10 @@ tmux_env_prefix() {
         fi
         printf ' %s=%q' "$name" "${!name:-}"
     done
-    # Under Apptainer, where to find it as well. On a cluster `apptainer` is
-    # often a module's, on the PATH of the shell that loaded it and not on
-    # that of a tmux server started before: the launch had found it, said
-    # "started", and the pane's own launch then failed for want of it. Docker
-    # is left as it was: its pane is v1.8.1's.
+    # Under Apptainer the pane gets this shell's PATH as well. On a cluster
+    # `apptainer` is often a module's, on the PATH of the shell that loaded
+    # it and not on that of a tmux server started before. Docker's pane is
+    # left as v1.8.1 has it.
     [ "$RUNTIME" != apptainer ] || printf ' PATH=%q' "$PATH"
 }
 
@@ -1710,7 +1708,7 @@ doctor_host_mounts() {
         fi
         reason=$(host_mount_check "$mode" "$src")
         # And what the Apptainer runtime refuses besides: a path that takes
-        # in the sandbox's own files. Doctor said such a mount went ahead.
+        # in the sandbox's own files.
         if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then reason=$(apptainer_mount_refusal "$src"); fi
         if [ -n "$reason" ]; then
             printf '  %s    %s REFUSED — %s\n' "$label" "$given" "$reason"
@@ -1935,7 +1933,7 @@ doctor_tail() {
 
     # Availability only — the credential itself is never printed.
     # With SANDBOX_NO_GIT set a launch passes neither identity nor credential,
-    # and doctor went on listing both as though it would.
+    # so neither is listed.
     if [ -n "${SANDBOX_NO_GIT:-}" ]; then
         printf '  git                 switched off for this launch (SANDBOX_NO_GIT): no identity and no credential is passed\n'
     elif ! have git; then

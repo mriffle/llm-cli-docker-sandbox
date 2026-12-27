@@ -40,9 +40,8 @@ profile_login_status() {
 # By the manifest's own record of the Dockerfile, where it has one, and not
 # by src_dir=: that names where the last run put its files, and a run for the
 # Apptainer runtime with another --src-dir moves it and leaves Docker's
-# Dockerfile where it was. Every launch after a Codex release then said "no
-# Dockerfile". An install that is Apptainer's alone records no Dockerfile,
-# and src_dir= is what there is to go by.
+# Dockerfile where it was. An install that is Apptainer's alone records no
+# Dockerfile, and src_dir= is what there is to go by.
 codex_src_dir() {
     local manifest line src='' dockerfile=''
     if [ -n "${CODEX_SANDBOX_SRC:-}" ]; then printf '%s' "$CODEX_SANDBOX_SRC"; return; fi
@@ -57,8 +56,8 @@ codex_src_dir() {
     fi
     # Only a path that begins at the root. v1.8.1's installer recorded
     # --src-dir as it was typed, and a relative one is whatever has that name
-    # under the project: after a Codex release the image was built from the
-    # project's own src/Dockerfile.
+    # under the project: the image would be built from the project's own
+    # src/Dockerfile.
     case "$dockerfile" in
         /*/Dockerfile) printf '%s' "${dockerfile%/Dockerfile}"; return ;;
     esac

@@ -57,7 +57,8 @@ print_next_steps() {
     say "  $REPO_URL"
 }
 
-# In braces, so that no cut of this line is a command: a download that ended
-# after `main` ran a plain install with the caller's arguments dropped, and
-# `--uninstall` became an install. A group that is not closed runs nothing.
+# In braces, so that no cut of this line is a command: a download that ends
+# after `main` would run a plain install with the caller's arguments dropped,
+# and `--uninstall` would be an install. A group that is not closed runs
+# nothing.
 { main "$@"; }

@@ -167,7 +167,7 @@ fi
 run_bats() {
     local label=$1 dir=$2
     if ! have bats; then skip "$label: bats not vendored (tools/fetch-tools.sh)"; return; fi
-    # Two guards, both learned the hard way:
+    # Two guards:
     #   </dev/null  — with stdin left as an inherited pipe, bats can finish every
     #                 test and then block instead of exiting.
     #   timeout     — and when it does block, an unguarded run wedges a CI job

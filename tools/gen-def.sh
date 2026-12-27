@@ -40,7 +40,7 @@
 # when `a` fails; in a shell script under `set -e` it does not. And a
 # subshell on the left of `||` runs with `-e` ignored whatever the body sets,
 # so the short form lets a `set -e; a; b` body run on past a failure and
-# reports the status of `b`. Measured: that builds a broken image and exits 0.
+# reports the status of `b`: a broken image, and exit 0.
 #
 # In the stub, four lines are replaced:
 #   # @from          the Bootstrap and From lines

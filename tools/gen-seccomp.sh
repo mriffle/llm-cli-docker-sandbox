@@ -29,10 +29,10 @@
 #       under the Apptainer runtime.
 #
 #   Both kinds refuse two requests of ioctl, which Docker's default allows
-#   whole: TIOCSTI and TIOCLINUX, which put input into a terminal. Docker
-#   gives a container a terminal of its own. An Apptainer session is on the
-#   user's, and what it left there would be read by their shell when it
-#   ended (see ioctl_rules below).
+#   whole: TIOCSTI and TIOCLINUX, which put input into a terminal. On the
+#   user's own terminal that input would be read by their shell once the
+#   session had ended. The launcher gives a session a terminal of its own,
+#   as Docker does; this is the second lock (see ioctl_rules below).
 #
 # The default profile moves with Docker (new system calls get added to its
 # allowlist), so re-run this when bumping MOBY_REF and commit the result:

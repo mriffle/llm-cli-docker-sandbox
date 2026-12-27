@@ -565,9 +565,9 @@ append_path_block() {
 #
 # PATH_NEEDS_RELOAD is set whenever the directory is missing from the PATH of
 # the shell running the installer — not merely when an rc file was edited this
-# time round. Those differ, and the difference is a real bug: installing the
-# second agent finds the marker already present, edits nothing, and used to say
-# nothing, leaving the launcher un-runnable with no explanation.
+# time round. Those differ: installing the second agent finds the marker
+# already present and edits nothing, and the launcher is still not runnable in
+# this shell.
 ensure_on_path() {
     local dir=$1 rc login_rc literal
     case "$dir" in
@@ -601,13 +601,11 @@ ensure_on_path() {
 }
 
 # The launcher that a typed name runs, when it is another file than the one
-# this installer keeps: prints its path, or fails. Somebody who installed with
-# --prefix under a release that did not remember it has upgraded into the
-# default directory since, and the first launcher is still where PATH finds it
-# first. Every upgrade after that said "Done", --check said "launcher current"
-# and "PATH ok", and what they typed was the old one, without a single fix of
-# the releases between. By the file and not by its name: a link to the
-# launcher from a directory earlier on PATH is the launcher.
+# this installer keeps: prints its path, or fails. An older launcher in a
+# directory earlier on PATH (from an install with --prefix, upgraded since
+# into the default directory) is what the user goes on running, whatever is
+# installed here. By the file and not by its name: a link to the launcher from
+# a directory earlier on PATH is the launcher.
 shadowing_launcher() {
     local found
     found=$(command -v "$LAUNCHER_NAME" 2>/dev/null) || return 1
@@ -621,8 +619,8 @@ shadowing_launcher_warn() {
     local other
     other=$(shadowing_launcher) || return 0
     blank
-    # Every line of it, with --quiet too: cut after the first, it named a
-    # file and said neither what was wrong with it nor what to do.
+    # Every line of it, with --quiet too: the first alone names a file, and
+    # says neither what is wrong with it nor what to do.
     warn "\`$LAUNCHER_NAME\` typed in this shell runs $other,"
     warn_more "  which is not the launcher this installer keeps up to date ($BIN_DIR/$LAUNCHER_NAME)."
     warn_more "  It comes first on your PATH. Remove it, or keep the launcher there instead:"
@@ -720,10 +718,9 @@ SANDBOX_BUILD_DIR=''
 SIF_NEW=''
 BUILD_BINDS=()
 APPTAINER_FOUND=''
-# A directory named on the command line, from the root. One given as
-# `--prefix bin` was recorded as typed, and since the next run reads it back
-# from the manifest, a re-run from another directory would have installed
-# into a `bin` there.
+# A directory named on the command line, from the root. The next run reads
+# it back from the manifest: recorded as typed, `--prefix bin` would be a
+# `bin` under whatever directory that run is started in.
 from_here() {
     case "$1" in
         /*|'') printf '%s' "$1" ;;
@@ -1255,8 +1252,7 @@ def_content() {
         return 0
     fi
     # With sed, and not ${ASSET_DEF/old/new}: bash 3.2 takes most of a minute
-    # over a pattern substitution in a text this size. No Linux host has that
-    # bash, but the suite runs on macOS, where two tests took nine minutes.
+    # over a pattern substitution in a text this size.
     text=$(printf '%s\n' "$ASSET_DEF" | sed 's/^    export WITH_APPTAINER=""$/    export WITH_APPTAINER="1"/')
     [ "$text" != "$ASSET_DEF" ] || die "the definition file has no WITH_APPTAINER line to turn on (this installer is broken)"
     printf '%s' "$text"
@@ -1269,12 +1265,10 @@ def_base_image() { printf '%s\n' "$ASSET_DEF" | sed -n 's/^From: //p' | head -1;
 file_mode() { stat -L -c '%a' "$1" 2>/dev/null || stat -L -f '%Lp' "$1" 2>/dev/null; }
 
 # Whether a mode is a private directory's: everything for its owner, nothing
-# for anybody else. The bits in front of those three say nothing about who can
-# get in: a directory made under a project space is given the set-group-ID
-# bit (2700), chmod leaves that bit where it is, and compared with "700" such
-# a directory was "open to other users" at every run and never closed. The
-# mode is the directory's own, through a link to it: a state directory that
-# is a link to scratch space was "mode 777" the same way.
+# for anybody else. A bit in front of those three says nothing about who can
+# get in: a directory made under a project space has the set-group-ID bit
+# (2700), and chmod leaves it there. The mode is read through a link
+# (file_mode), since a link's own is 777 whatever it leads to.
 mode_private() { case "$1" in 700|[0-7]700) return 0 ;; *) return 1 ;; esac; }
 
 # A directory nobody else can read. A login is a file in one of these, and
@@ -1385,8 +1379,9 @@ build_begin() {
     dir=$(build_dir_path)
     { [ -d "$base" ] && [ -w "$base" ]; } || die "cannot build in $base: not a writable directory (SANDBOX_APPTAINER_TMPDIR names another)"
     # --bind, which gives the build's steps a /tmp of their own below, splits
-    # its value at a colon and a comma. Said before anything is made: after,
-    # the directory was left behind as a lock nobody held.
+    # its value at a colon and a comma. Said before anything is made: the
+    # directory is the lock, and one refused after it was made would be left
+    # behind with nobody holding it.
     case "$dir" in
         *[,:]*) die "cannot build in $dir: Apptainer cannot be given a path with a comma or a colon in it (SANDBOX_APPTAINER_TMPDIR names another local directory)" ;;
     esac
@@ -1413,10 +1408,10 @@ build_begin() {
     # RUN step's /tmp is the build container's. `apptainer build` gives %post
     # the host's, and the steps download to fixed names there and run them
     # (/tmp/rustup-init.sh, /tmp/claude-install.sh): on a machine others
-    # share, two builds collided on those names, anybody could stop every
-    # build by making them first, and where the kernel does not protect a
-    # file in a sticky directory, whoever made one could change what was run
-    # as the user who was building.
+    # share, two builds collide on those names, anybody can stop every build
+    # by making them first, and where the kernel does not protect a file in
+    # a sticky directory, whoever made one can change what is run as the
+    # user who is building.
     mkdir "$dir/post" "$dir/post/tmp" "$dir/post/var-tmp" || die "cannot create $dir/post"
     BUILD_BINDS=(--bind "$dir/post/tmp:/tmp" --bind "$dir/post/var-tmp:/var/tmp")
     SANDBOX_BUILD_DIR=$dir
@@ -1629,8 +1624,8 @@ protections_check() {
     # Off the network: nothing connects, and there is no route but loopback's.
     # Not "no interface but lo": where a tunnel module is loaded (sit, ipip,
     # ip_gre, ip6_tunnel), the kernel puts its idle device into every new
-    # network namespace, down and with no address, and a machine was refused
-    # for that with nothing its user could do about it. A count that is
+    # network namespace, down and with no address, and a machine refused for
+    # that leaves its user nothing to do about it. A count that is
     # missing from the answer is no answer, and no answer is not a pass. (A
     # route list the container could not read counts as empty: it is the
     # connection that was tried, above all, that says there is no way out.)
@@ -1799,13 +1794,13 @@ apptainer_setup() {
     agent_apptainer_post_build
 }
 
-# A run for Apptainer alone leaves Docker's half as it found it (D15, D17),
-# and still says "upgrading from v1.8.1" and "is at v1.9.0", which is true of
-# the launcher and the manifest and not of Docker's Dockerfile and image. So
-# where there is a Docker half, and what was last installed of it is not this
-# release's, that is said, with the command that upgrades it. By the manifest's
-# own record of the Dockerfile it wrote: one the user has edited since is still
-# this release's.
+# A run for Apptainer alone leaves Docker's half as it found it: a run sets
+# up only the runtime it was asked for. It still says "upgrading from" and
+# "is at", which is true of the launcher and the manifest and not of Docker's
+# Dockerfile and image. So where there is a Docker half, and what was last
+# installed of it is not this release's, that is said, with the command that
+# upgrades it. By the manifest's own record of the Dockerfile it wrote: one
+# the user has edited since is still this release's.
 docker_half_note() {
     wants_docker && return 0
     manifest_has_runtime docker || return 0
@@ -1814,12 +1809,12 @@ docker_half_note() {
     say "  To bring that up to v$INSTALLER_VERSION too:  curl -fsSL $RAW_BASE/install/$AGENT.sh | bash"
 }
 
-# The same the other way round. A run that names no runtime is for Docker
-# (D15), also on an install that was Apptainer's alone: Docker is then set up
-# from nothing and the run closes as an upgrade, with nothing to say that
-# Docker is new here, or that the Apptainer image was not touched (D17) when
-# it is an earlier release's. HAD_DOCKER and HAD_APPTAINER are what the
-# manifest named before this run.
+# The same the other way round. A run that names no runtime is for Docker,
+# also on an install that was Apptainer's alone: Docker is then set up from
+# nothing and the run closes as an upgrade. This says that Docker is new
+# here, and that the Apptainer image was not touched when it is an earlier
+# release's. HAD_DOCKER and HAD_APPTAINER are what the manifest named before
+# this run.
 apptainer_half_note() {
     local def want
     wants_docker || return 0
@@ -1840,8 +1835,8 @@ apptainer_half_note() {
 
 # The launcher as the next steps print it. A launch that names no runtime
 # uses Docker, so where this run set up Apptainer alone the commands carry the
-# runtime: printed bare they were Docker's, and failed on the machine they
-# were printed for.
+# runtime: printed bare they would be Docker's, and fail on the machine they
+# are printed for.
 launch_cmd() {
     if wants_docker; then printf '%s' "$LAUNCHER_NAME"
     else printf '%s --sandbox-runtime=apptainer' "$LAUNCHER_NAME"
@@ -1908,8 +1903,8 @@ do_install() {
         agent_post_build
         # Written down now when Apptainer's half is still to come. That half
         # can fail (the image is built here), and what Docker has by then is
-        # an install: without a manifest --check called it "not installed"
-        # and --uninstall found nothing to remove.
+        # an install: without a manifest --check would call it "not
+        # installed" and --uninstall would find nothing to remove.
         if wants_apptainer; then manifest_write docker; fi
     fi
     if wants_apptainer; then
@@ -1977,7 +1972,7 @@ do_check() {
     if [ -z "$has_docker" ]; then
         # Set up for Apptainer alone: there is no Dockerfile to report on.
         # Docker is reported all the same when it was named, as Apptainer is
-        # below: `--check --runtime docker` said nothing of it and ended 0.
+        # below.
         case "${RUNTIME:-}" in
             docker|all)
                 printf '  Docker runtime      %snot set up%s\n' "$C_YELLOW" "$C_RESET"; rc=1 ;;
@@ -2290,11 +2285,10 @@ no_login_dir() {
 
 # Take a directory of the sandbox's own away, and with it what it leads to
 # when it is a link. A login kept on scratch space, by a home with a quota, is
-# a link in the state directory: `rm -rf` of the name removed the link alone,
-# the output said "removed", the manifest went, and the credentials stayed at
-# the far end with nothing left that named them. 0 when nothing of it is left.
-# A link to the root or to something the home directory is in is no login,
-# and is left alone.
+# a link in the state directory: `rm -rf` of the name removes the link alone,
+# and the credentials stay at the far end with nothing left that names them.
+# 0 when nothing of it is left. A link to the root or to something the home
+# directory is in is no login, and is left alone.
 remove_through() {
     local path=$1 target
     ! link_unread "$path" || return 1
@@ -2358,7 +2352,7 @@ do_uninstall() {
     # Apptainer's files, where there are any, whatever the manifest says of
     # the runtime: a `--runtime all` whose Apptainer build failed has written
     # the definition file and the filters, and its manifest names Docker
-    # alone. They were left, and the directory they are in with them.
+    # alone.
     if manifest_has_runtime apptainer || apptainer_files_here; then apptainer_uninstall; fi
     agent_uninstall_extra
     if rmdir "$SRC_DIR" 2>/dev/null; then ok "removed $SRC_DIR"; fi
@@ -2404,7 +2398,7 @@ do_uninstall() {
         # home directory may have a space in it.
         for dir in $VOLUME_BASENAMES $STORE_BASENAMES $(profile_dirs); do
             # A link too, wherever it leads: one that cannot be followed is
-            # no directory to `-d`, and was passed over without a word.
+            # no directory to `-d`, and must not be passed over without a word.
             if [ -d "$state/$dir" ] || [ -L "$state/$dir" ]; then purge_dirs="$purge_dirs $dir"; fi
         done
         # And a profile whose link cannot be followed, which the list of
@@ -2424,9 +2418,9 @@ do_uninstall() {
             fi
             for dir in $purge_dirs; do
                 led=$(led_to "$state/$dir")
-                # Not through `say`: with --quiet the question was asked
-                # without the list, and what a link leads to was deleted
-                # without ever having been named.
+                # Not through `say`, which --quiet shuts: the question
+                # would be asked without the list, and what a link leads to
+                # deleted without ever having been named.
                 if link_unread "$state/$dir"; then
                     warn_more "    $state/$dir, a link that cannot be followed from here, which is left as it is"
                 elif [ -n "$led" ] && no_login_dir "$led"; then
@@ -2501,26 +2495,17 @@ do_uninstall() {
     fi
 }
 
-# Where an install that is already here put KEY (bin_dir, src_dir), or DEFAULT.
-# --prefix and --src-dir are given once, at the first install, and the upgrade
-# is the plain install command, the one --sandbox-upgrade runs too. Taken from
-# the defaults, an upgrade wrote the new launcher beside an old one that PATH
-# might find first, and, where a run set up the second runtime, moved src_dir=
-# away from the Dockerfile the launcher rebuilds Codex from.
+# remembered_dir VAR KEY DEFAULT: where an install that is already here put
+# KEY (bin_dir, src_dir), into VAR. --prefix and --src-dir are given once, at
+# the first install, and the upgrade is the plain install command, so it has
+# to go where the install went. In order: what the caller names, by flag
+# (parse_args, afterwards) or by variable, made absolute as a flag's value
+# is; then the manifest's directory; then DEFAULT.
 #
-# Only where it still is. v1.8.1 wrote both paths into every manifest, a
-# default install's too, and never read them back; they are absolute. After a
-# home directory had moved (a cluster's homes migrated, an account renamed),
-# the plain upgrade that v1.8.1 took in its stride wrote the launcher and the
-# Dockerfile under the old path, or stopped at "cannot create". A directory
-# that is gone is no place an install is: the default is used, and
-# gone_dirs_note says so. What the caller names, by flag or by variable, is
-# used as it is named.
-#
-# remembered_dir VAR KEY DEFAULT sets VAR, and VAR_GONE when the manifest's
-# directory was passed over. The caller's own variable is made absolute like a
-# flag's value: recorded as typed, a relative one was read back by the next
-# run from wherever that run happened to be.
+# The manifest's only while it is a directory. v1.8.1 wrote both paths into
+# every manifest, a default install's too, so after a home directory has
+# moved (a cluster's homes migrated, an account renamed) they name a place
+# that is gone: DEFAULT is used, VAR_GONE is set, and gone_dirs_note says so.
 remembered_dir() {
     local var=$1 key=$2 def=$3 v
     v=${!var:-}
@@ -2528,12 +2513,10 @@ remembered_dir() {
         v=$(from_here "$v")
     else
         v=$(manifest_get_or "$key" '')
-        # A name that does not begin at the root says nothing from here.
+        # A name that does not begin at the root says nothing from here:
         # v1.8.1 recorded --prefix and --src-dir as they were typed, and
-        # never read them back. Read back now, `src` would be whatever `src`
-        # is under the directory this run was started in: somebody's own
-        # src/Dockerfile was overwritten, and their launcher directory
-        # written into.
+        # `src` would be whatever `src` is under the directory this run is
+        # started in, somebody's own. VAR_REL is set, and DEFAULT is used.
         case "$v" in
             ''|/*) ;;
             *) printf -v "${var}_REL" '%s' "$v"; v='' ;;

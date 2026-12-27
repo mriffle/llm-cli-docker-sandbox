@@ -2,8 +2,8 @@
 #
 # apptainer-cluster-check.sh — find out what Apptainer can do on this machine.
 #
-# The sandbox is to get a second runtime, Apptainer, for machines where Docker
-# is not allowed. Its design (APPTAINER-PLAN.md) was measured on one WSL2
+# The sandbox has a second runtime, Apptainer, for machines where Docker is
+# not allowed. Its design (APPTAINER-PLAN.md) was measured on one WSL2
 # laptop. This script repeats those measurements wherever it is run, and
 # prints a report: a cluster node, a lab server, a CI runner.
 #
