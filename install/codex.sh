@@ -4437,7 +4437,8 @@ do_uninstall() {
         # And a profile whose link cannot be followed, which the list of
         # profiles, going by directories, does not have.
         for dir in "$state/$AGENT-profile-"*; do
-            [ -L "$dir" ] && [ ! -d "$dir" ] || continue
+            [ -L "$dir" ] || continue
+            [ ! -d "$dir" ] || continue
             dir=${dir##*/}
             case "$dir" in *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*) continue ;; esac
             purge_dirs="$purge_dirs $dir"
