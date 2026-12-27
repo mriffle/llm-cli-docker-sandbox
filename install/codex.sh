@@ -211,6 +211,21 @@ PROBE
 # One answer out of what a container said about itself.
 probe_field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -1 | tr -d '\r'; }
 
+# True when $1 is $2 or inside it: by name, or because a directory above $1 is
+# the same directory as $2 under another name. A home directory that is mounted
+# in two places, as a cluster's often is, has two names and neither is a link.
+path_within() {
+    local p=$1
+    case "$1" in "$2"|"$2"/*) return 0 ;; esac
+    [ "$2" != / ] || return 0
+    [ -d "$2" ] || return 1
+    while [ -n "$p" ]; do
+        [ ! "$p" -ef "$2" ] || return 0
+        case "$p" in */*) p=${p%/*} ;; *) p='' ;; esac
+    done
+    return 1
+}
+
 # ---- identity -------------------------------------------------------------
 
 host_uid() { printf '%s' "${SANDBOX_FAKE_UID:-$(id -u)}"; }
@@ -862,7 +877,7 @@ MODE=install
 # Set here, and by a flag or by this script afterwards: never taken from the
 # caller's environment. `RUNTIME` is a name other tools export, and one left
 # over from them would choose a runtime nobody named, which is the one thing
-# the installer never does. The other three are this script's own notes on a
+# the installer never does. The other two are this script's own notes on a
 # build in progress: the directory it wipes when it ends, and the file it
 # removes.
 RUNTIME=''
@@ -4283,9 +4298,6 @@ apptainer_login_in_use() {
     [ "$rc" -eq 1 ]
 }
 
-# What --uninstall removes of the Apptainer runtime: the image and what it
-# was built from. The directories that hold logins stay, as Docker's volumes
-# do, unless --purge.
 # Whether anything of this agent's Apptainer install is on disk: its
 # definition file, its image, or what a build left half made.
 apptainer_files_here() {
@@ -4297,6 +4309,9 @@ apptainer_files_here() {
     return 1
 }
 
+# What --uninstall removes of the Apptainer runtime: the image and what it
+# was built from. The directories that hold logins stay, as Docker's volumes
+# do, unless --purge.
 apptainer_uninstall() {
     local state sif def f other=''
     state=$(apptainer_state_dir); sif=$(sif_path)
@@ -4346,8 +4361,11 @@ no_login_dir() {
     local d p
     for d in "$HOME" "$(apptainer_state_dir)"; do
         p=$(unset CDPATH; cd -- "$d" 2>/dev/null && pwd -P) || p=$d
-        case "$p/" in "${1%/}"/*) return 0 ;; esac
-        [ ! "$p" -ef "$1" ] || return 0
+        # By the launcher's own rule, which knows the root and a directory
+        # that has two names. Written out here it was `"${1%/}"/*`, which
+        # bash from 4.2 on does not match when $1 is `/`: the one directory
+        # everything is in was the one this did not know.
+        ! path_within "$p" "$1" || return 0
     done
     return 1
 }
@@ -4956,6 +4974,21 @@ PROBE
 # One answer out of what a container said about itself.
 probe_field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -1 | tr -d '\r'; }
 
+# True when $1 is $2 or inside it: by name, or because a directory above $1 is
+# the same directory as $2 under another name. A home directory that is mounted
+# in two places, as a cluster's often is, has two names and neither is a link.
+path_within() {
+    local p=$1
+    case "$1" in "$2"|"$2"/*) return 0 ;; esac
+    [ "$2" != / ] || return 0
+    [ -d "$2" ] || return 1
+    while [ -n "$p" ]; do
+        [ ! "$p" -ef "$2" ] || return 0
+        case "$p" in */*) p=${p%/*} ;; *) p='' ;; esac
+    done
+    return 1
+}
+
 sandbox_user() {
     if [ -n "${SANDBOX_FAKE_USER:-}" ]; then printf '%s' "$SANDBOX_FAKE_USER"
     elif [ -n "${USER:-}" ]; then printf '%s' "$USER"
@@ -5352,6 +5385,34 @@ git_url_host() {
     printf '%s' "$url"
 }
 
+# The account a remote's URL names (https://work@host/...), or nothing. git
+# asks its helpers for that account, and so must the launcher: asked for the
+# host alone, a store answers with whichever account it has first, and a
+# session is handed another account's token. Decoded as git decodes it (an
+# address for a name is written me%40example.com), and without a password
+# that follows it. The URL is the project's to write, and the name goes into
+# the request on a line of its own: one with a control character in it is no
+# name.
+git_url_user() {
+    local url=$1 u
+    case "$url" in
+        https://*|http://*) ;;
+        *) return 0 ;;
+    esac
+    url=${url#*://}
+    url=${url%%/*}
+    case "$url" in *@*) ;; *) return 0 ;; esac
+    u=${url%%@*}
+    u=${u%%:*}
+    # A % that does not begin two hexadecimal digits is no escape, and what
+    # it would decode to is nobody's name.
+    case "$u" in *%|*%?|*%[!0-9A-Fa-f]*|*%?[!0-9A-Fa-f]*) return 0 ;; esac
+    u=${u//\\/\\\\}
+    u=$(printf '%b' "${u//%/\\x}" 2>/dev/null) || return 0
+    case "$u" in ''|*[[:cntrl:]]*) return 0 ;; esac
+    printf '%s' "$u"
+}
+
 # A value out of the project's git config, as it is shown on a terminal:
 # without its control characters. What the session is given is the value whole.
 shown() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'; }
@@ -5377,7 +5438,9 @@ shown() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'; }
 # is how somebody with two accounts on one host says which of them a project
 # belongs to, and it runs nothing. Left out, the helper answers with the other
 # account's token and nobody is told. It is asked for by the host's URL, as
-# git itself looks it up, and goes into the request.
+# git itself looks it up, and goes into the request. The other way of saying
+# it is in the remote's own URL (git_url_user), which git reads first: so
+# does this, for the origin of the directory the launch is made in.
 #
 # And one more, which is not a helper but the lack of one: a helper setting
 # with an empty value. That is how a repository says "no credential helper
@@ -5386,8 +5449,10 @@ shown() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'; }
 # v1.8.1 forwarded none. It is handed over under its own key and in its own
 # place, and git does the matching of a URL in the key.
 git_host_fill() {
-    local host=$1 scope entry n user
-    user=$(git config --get-urlmatch credential.username "https://$host" 2>/dev/null) || user=''
+    local host=$1 scope entry n user='' url
+    url=$(git config --get remote.origin.url 2>/dev/null) || url=''
+    if [ -n "$url" ] && [ "$(git_url_host "$url")" = "$host" ]; then user=$(git_url_user "$url"); fi
+    [ -n "$user" ] || user=$(git config --get-urlmatch credential.username "https://$host" 2>/dev/null) || user=''
     case "$user" in *'
 '*) user='' ;; esac
     (
@@ -6908,6 +6973,8 @@ set_state_dirs() { :; }
 # shellcheck disable=SC2317
 agent_apptainer_logins() { :; }
 # shellcheck disable=SC2317
+agent_apptainer_logins_refusal() { :; }
+# shellcheck disable=SC2317
 agent_apptainer_binds() { :; }
 # shellcheck disable=SC2317
 agent_apptainer_prepare() { :; }
@@ -6937,21 +7004,6 @@ ensure_login_dirs() {
 # Docker keeps images and volumes where no container can see them. Here they
 # are files in the user's home, and a mount that takes them in hands the
 # session the image it runs from, the filter it runs under and every login.
-
-# True when $1 is $2 or inside it: by name, or because a directory above $1 is
-# the same directory as $2 under another name. A home directory that is mounted
-# in two places, as a cluster's often is, has two names and neither is a link.
-path_within() {
-    local p=$1
-    case "$1" in "$2"|"$2"/*) return 0 ;; esac
-    [ "$2" != / ] || return 0
-    [ -d "$2" ] || return 1
-    while [ -n "$p" ]; do
-        [ ! "$p" -ef "$2" ] || return 0
-        case "$p" in */*) p=${p%/*} ;; *) p='' ;; esac
-    done
-    return 1
-}
 
 # The filesystems mounted somewhere below $1, one per line: a bind takes them
 # along.
@@ -7446,6 +7498,32 @@ session_parent() {
 
 session_base() {
     printf '%s/agent-sandbox-%s' "$(session_parent)" "$(id -u)"
+}
+
+# True when the filesystem the directory $1 is on is mounted noexec. A
+# session's home and /tmp are directories there, and nothing in them can be
+# run: what `npm install -g` and `cargo install` put under the home, a script
+# in /tmp. The deepest mount point that the directory is under decides.
+path_noexec() {
+    local p
+    p=$(unset CDPATH; cd -- "$1" 2>/dev/null && pwd -P) || return 1
+    awk -v p="$p" '
+        {
+            m = $5
+            gsub(/\\040/, " ", m)
+            if ((m == "/" || p == m || index(p, m "/") == 1) && length(m) >= best) { best = length(m); opts = $6 }
+        }
+        END { exit index("," opts ",", ",noexec,") ? 0 : 1 }' \
+        "${SANDBOX_FAKE_MOUNTINFO:-/proc/self/mountinfo}" 2>/dev/null
+}
+
+# Said at a launch and by doctor: the session still starts, since the agent
+# itself runs from the image, but much of what it does will fail oddly.
+session_noexec_note() {
+    path_noexec "$1" || return 1
+    printf '%s\n' "$1 is on a filesystem mounted noexec: nothing in a session's home or /tmp can be run" \
+        "  there (what npm and cargo install under the home, a script in /tmp)." \
+        "  SANDBOX_SESSION_DIR names another directory, on a local disk."
 }
 
 apptainer_remove_session() {
@@ -8125,7 +8203,7 @@ apptainer_nest_args() {
     if ! apptainer_nest_resolve; then
         if [ -n "$NEST_FILTER" ]; then
             lwarn "--sandbox-apptainer: $NEST_ERR"
-            ldie "  A session is not started without it. Reinstall with: $(launcher_cmd) --sandbox-upgrade --force"
+            ldie "  A session is not started without it. The file is put back by: $(launcher_cmd) --sandbox-upgrade"
         fi
         lwarn "--sandbox-apptainer: apptainer could not start a session that can run Apptainer:"
         lwarn "  ${NEST_ERR:-the probe container failed without saying why}"
@@ -8177,7 +8255,7 @@ apptainer_ns_check() {
             if [ "$(probe_field "$out" seccomp)" != 2 ]; then
                 lwarn "a container started with the system-call filter is not under it (Seccomp: $(probe_field "$out" seccomp))."
                 lwarn "  The filter's file may be damaged: $(apptainer_state_dir)/seccomp-$(host_arch).json"
-                ldie "  A session is not started without it. Reinstall with: $(launcher_cmd) --sandbox-upgrade --force"
+                ldie "  A session is not started without it. The file is put back by: $(launcher_cmd) --sandbox-upgrade"
             fi ;;
     esac
     shared=$(apptainer_ns_shared "$(probe_field "$out" pidns)" "$(probe_field "$out" ipcns)")
@@ -8199,11 +8277,14 @@ apptainer_ns_check() {
 
 # --- the session -------------------------------------------------------------
 apptainer_session() {
-    local src dst rc i
+    local src dst rc i why
     src=$(host_workdir)
     dst=$(container_workdir)
     apptainer_nest_precheck
     apptainer_session_begin
+    if why=$(session_noexec_note "$(session_parent)"); then
+        printf '%s\n' "$why" | sed 's/^/sandbox: /' >&2
+    fi
     apptainer_ns_check
     apptainer_login_hold
     apptainer_gpu_args
@@ -8462,7 +8543,7 @@ apptainer_doctor_why() {
 }
 
 apptainer_doctor() {
-    local v state sif built dir mode out field rc=0 names conf libexec kind profile free base host line
+    local v state sif built dir mode out field rc=0 names conf libexec kind profile free base host line why
     state=$(apptainer_state_dir); sif=$(sif_path)
     printf '  runtime             apptainer\n'
 
@@ -8561,6 +8642,13 @@ apptainer_doctor() {
         printf '  shared by logins    %s\n' "$SHARED_DIRS"
         printf '                      kept in %s, whichever login is used\n' "${STORE_DIR:-$state/$AGENT-shared}"
     fi
+    # What a launch looks at before it binds them, asked of the same function.
+    why=$(agent_apptainer_logins_refusal)
+    if [ -n "$why" ]; then
+        printf '                      REFUSED, and so is every launch under this login:\n'
+        printf '%s\n' "$why" | sed 's/^/                      /'
+        rc=1
+    fi
     names=$(apptainer_profile_names | grep -vx -- "${SANDBOX_PROFILE:-default}" | tr '\n' ' ')
     if [ -n "$names" ]; then
         printf '  other profiles      %s(--sandbox-profile NAME)\n' "$names"
@@ -8571,6 +8659,9 @@ apptainer_doctor() {
     base=$(session_base)
     free=$(df -Pk "$(session_parent)" 2>/dev/null | awk 'NR == 2 { printf "%d", $4 / 1048576 }')
     printf "  session files       %s (%s GB free) — a session's home and /tmp, removed when it ends\n" "$base" "${free:-?}"
+    if why=$(session_noexec_note "$(session_parent)"); then
+        printf '%s\n' "$why" | sed 's/^/                      /'
+    fi
 
     # From here on, containers. The same look the installer takes before it
     # sets anything up: is the filter on, is the container without

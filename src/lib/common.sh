@@ -708,7 +708,7 @@ MODE=install
 # Set here, and by a flag or by this script afterwards: never taken from the
 # caller's environment. `RUNTIME` is a name other tools export, and one left
 # over from them would choose a runtime nobody named, which is the one thing
-# the installer never does. The other three are this script's own notes on a
+# the installer never does. The other two are this script's own notes on a
 # build in progress: the directory it wipes when it ends, and the file it
 # removes.
 RUNTIME=''
@@ -2133,9 +2133,6 @@ apptainer_login_in_use() {
     [ "$rc" -eq 1 ]
 }
 
-# What --uninstall removes of the Apptainer runtime: the image and what it
-# was built from. The directories that hold logins stay, as Docker's volumes
-# do, unless --purge.
 # Whether anything of this agent's Apptainer install is on disk: its
 # definition file, its image, or what a build left half made.
 apptainer_files_here() {
@@ -2147,6 +2144,9 @@ apptainer_files_here() {
     return 1
 }
 
+# What --uninstall removes of the Apptainer runtime: the image and what it
+# was built from. The directories that hold logins stay, as Docker's volumes
+# do, unless --purge.
 apptainer_uninstall() {
     local state sif def f other=''
     state=$(apptainer_state_dir); sif=$(sif_path)
@@ -2196,8 +2196,11 @@ no_login_dir() {
     local d p
     for d in "$HOME" "$(apptainer_state_dir)"; do
         p=$(unset CDPATH; cd -- "$d" 2>/dev/null && pwd -P) || p=$d
-        case "$p/" in "${1%/}"/*) return 0 ;; esac
-        [ ! "$p" -ef "$1" ] || return 0
+        # By the launcher's own rule, which knows the root and a directory
+        # that has two names. Written out here it was `"${1%/}"/*`, which
+        # bash from 4.2 on does not match when $1 is `/`: the one directory
+        # everything is in was the one this did not know.
+        ! path_within "$p" "$1" || return 0
     done
     return 1
 }

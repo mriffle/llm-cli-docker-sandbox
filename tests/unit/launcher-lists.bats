@@ -360,6 +360,47 @@ real_git() {
     ! git_resolve_cred example.invalid || fail_with "got $GIT_CRED_USER:$GIT_CRED_TOKEN for an account that has none"
 }
 
+@test "git: the account a remote's own URL names is the one asked for, as git asks" {
+    real_git
+    git config --global credential.helper store
+    printf 'https://personal:first@example.invalid\nhttps://work:second@example.invalid\nhttps://me%%40corp.example:third@example.invalid\n' > "$HOME/.git-credentials"
+    git remote set-url origin https://work@example.invalid/x.git
+    # What git itself answers for that URL: the test stages what it says.
+    [ "$(printf 'url=https://work@example.invalid/x.git\n\n' | GIT_TERMINAL_PROMPT=0 git credential fill | sed -n 's/^password=//p')" = second ] \
+        || fail_with "git does not pick the account from the URL here; the test proves nothing"
+    git_resolve_cred example.invalid || fail_with "the store was not asked"
+    [ "$GIT_CRED_USER:$GIT_CRED_TOKEN" = work:second ] || fail_with "another account's token: $GIT_CRED_USER:$GIT_CRED_TOKEN"
+    # Before an account that a setting names, as git has it.
+    git config credential.https://example.invalid.username personal
+    git_resolve_cred example.invalid
+    [ "$GIT_CRED_USER:$GIT_CRED_TOKEN" = work:second ] || fail_with "the setting won over the URL: $GIT_CRED_USER:$GIT_CRED_TOKEN"
+    # A password in the URL is not part of the name.
+    git remote set-url origin https://work:hunter2@example.invalid/x.git
+    git_resolve_cred example.invalid
+    [ "$GIT_CRED_USER:$GIT_CRED_TOKEN" = work:second ] || fail_with "with a password in the URL: $GIT_CRED_USER:$GIT_CRED_TOKEN"
+    # An address for a name, written as a URL writes it.
+    git remote set-url origin 'https://me%40corp.example@example.invalid/x.git'
+    git_resolve_cred example.invalid
+    [ "$GIT_CRED_USER:$GIT_CRED_TOKEN" = 'me@corp.example:third' ] || fail_with "an encoded name: $GIT_CRED_USER:$GIT_CRED_TOKEN"
+    # A name with a line break in it is no name: nothing of it reaches the
+    # request, and the setting is what is left.
+    git remote set-url origin 'https://x%0ahost=other.invalid@example.invalid/x.git'
+    [ -z "$(git_url_user "$(git config --get remote.origin.url)")" ] || fail_with "a name with a line break in it was taken"
+    git_resolve_cred example.invalid
+    [ "$GIT_CRED_USER:$GIT_CRED_TOKEN" = personal:first ] || fail_with "after a name that is none: $GIT_CRED_USER:$GIT_CRED_TOKEN"
+    # The URL of one host says nothing about another.
+    git remote set-url origin https://work@example.invalid/x.git
+    ! git_resolve_cred other.invalid || fail_with "got $GIT_CRED_USER:$GIT_CRED_TOKEN for another host"
+    # And the parts by themselves.
+    [ "$(git_url_user https://ada@h.example/x)" = ada ]
+    [ -z "$(git_url_user https://h.example/x)" ]
+    [ -z "$(git_url_user git@h.example:x/y.git)" ]
+    [ -z "$(git_url_user 'https://@h.example/x')" ]
+    [ -z "$(git_url_user 'https://100%@h.example/x')" ]
+    [ -z "$(git_url_user 'https://a%zzb@h.example/x')" ]
+    [ "$(git_url_user 'https://a%2Fb@h.example/x')" = a/b ]
+}
+
 @test "apptainer: a directory is itself under another name, above and below" {
     # shellcheck disable=SC1091
     source "$REPO_ROOT/src/assets/launcher-apptainer.sh"

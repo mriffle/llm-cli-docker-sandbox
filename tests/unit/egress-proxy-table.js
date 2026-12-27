@@ -737,6 +737,18 @@ async function routeGroup() {
         });
         try { check('route: a bind that fails for no telling reason is no answer', await ask('198.51.100.7'), 'unknown'); }
         finally { dgram.createSocket = real; }
+        // A destination the kernel would send to from loopback is this
+        // machine, whatever its address and whatever a bind would say:
+        // nothing that leaves from 127.0.0.1 or ::1 leaves the machine.
+        for (const from of ['127.0.0.1', '::1']) {
+            dgram.createSocket = () => ({
+                on() {}, close() {}, address() { return { address: from }; },
+                connect(port, address, cb) { process.nextTick(cb); },
+                bind() { const e = new Error('no'); e.code = 'EADDRNOTAVAIL'; process.nextTick(() => this.failed && this.failed(e)); },
+            });
+            try { check('route: what would be sent to from ' + from + ' is this machine', await ask(from === '::1' ? '2001:db8:66::9' : '198.51.100.7'), 'own'); }
+            finally { dgram.createSocket = real; }
+        }
     }
     // The kernel's own list of IPv6 routes, read as text.
     {

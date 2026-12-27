@@ -254,19 +254,21 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
 @test "session: the session MANUAL.md starts by hand runs, and leaves nothing running" {
     [ "$(uname -m)" = x86_64 ] || skip "the manual's example names the amd64 filter"
     unset SANDBOX_RUNTIME
-    proxies() { ps -u "$(id -u)" -o pid= -o args= | sed -n 's/^ *\([0-9]*\) .*[e]gress-proxy.js --socket.*/\1/p'; }
-    local before; before=$(proxies)
     awk '/^# One session of Claude Code under Apptainer, by hand\.$/ { on = 1; print "#!/bin/bash" } on && /^```$/ { exit } on' \
         "$REPO_ROOT/MANUAL.md" > "$BATS_TEST_TMPDIR/byhand.sh"
     grep -q 'apptainer run' "$BATS_TEST_TMPDIR/byhand.sh" || fail_with "the script was not found in MANUAL.md"
-    run bash "$BATS_TEST_TMPDIR/byhand.sh" --version
+    # In a session of its own, so that what it leaves running can be told
+    # from everything else of the user's: counted by name, any other sandbox
+    # session or test run that started meanwhile failed this test.
+    run setsid --wait bash -c 'echo "$$" > "$1"; exec bash "$2" --version' _ "$BATS_TEST_TMPDIR/sid" "$BATS_TEST_TMPDIR/byhand.sh"
     assert_success
     assert_output_contains '(Claude Code)'
-    # Its proxy ends with it. A session of the user's own may be running
-    # meanwhile, so only a proxy that was not there before counts.
-    local i=0
-    while [ "$(proxies)" != "$before" ] && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
-    [ -z "$(printf '%s\n' "$(proxies)" | grep -v -x -F "$before")" ] || fail_with "the by-hand session left its proxy running"
+    local sid i=0
+    sid=$(cat "$BATS_TEST_TMPDIR/sid")
+    left() { ps -u "$(id -u)" -o sid= -o pid= -o args= | awk -v s="$sid" '$1 == s'; }
+    # Its proxy ends with it.
+    while [ -n "$(left)" ] && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+    [ -z "$(left)" ] || fail_with "the by-hand session left running: $(left)"
 }
 
 # ---------------------------------------------------------------------------

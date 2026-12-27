@@ -991,8 +991,9 @@ beside the one in the bash file:
   device in every new network namespace, down and with no address, and was
   refused with nothing its user could do. The question is what connects and
   what is routed: `route=none`, and no route in `/proc/net/route` or, off
-  `lo`, in `/proc/net/ipv6_route`. A count that could not be read is not a
-  pass.
+  `lo`, in `/proc/net/ipv6_route`. A count that is missing from the answer
+  is not a pass; a list the container could not read counts as empty, and
+  the connection that was tried is what stands behind it.
 - **The kernel answers "which address would you send from" with whatever it
   has.** A range routed to the machine answered "from `::1`" only while the
   machine had no other IPv6 address; with a global one the kernel names

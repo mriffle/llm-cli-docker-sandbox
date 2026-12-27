@@ -997,18 +997,22 @@ EOF
     # pipe next (a shell reading its script from it) took what was written.
     linux_only
     export FAKE_APPTAINER_SESSION_IDENT="$TESTDIR/ident" FAKE_APPTAINER_SESSION_COPY=1 FAKE_APPTAINER_SESSION_RC=7
-    ident() { stat -L -c '%d:%i' "/dev/fd/$1"; }
     local i=0 n rc
     while [ "$i" -lt 2000 ]; do echo "line $i"; i=$((i + 1)); done > "$TESTDIR/in"
+    : > "$TESTDIR/callers"
     # Three pipes of the caller's: its input, its output and its errors.
     { cat "$TESTDIR/in" | {
-        for n in 0 1 2; do printf '%s=%s\n' "$n" "$(ident "$n")"; done > "$TESTDIR/callers"
+        # Each is looked at under another number. Asked for inside $( ), 1
+        # is the substitution's own pipe and 2 whatever errors were sent to:
+        # the test compared the input alone, and a session handed the
+        # caller's own output pipe passed it.
+        for n in 0 1 2; do { printf '%s=' "$n"; stat -L -c '%d:%i' /dev/fd/7; } 7<&"$n" >> "$TESTDIR/callers"; done
         rc=0; bash "$LAUNCH" --sandbox-runtime=apptainer || rc=$?
         echo "$rc" > "$TESTDIR/rc"
       } | cat > "$TESTDIR/o"; } 2>&1 | cat > "$TESTDIR/e"
     [ "$(cat "$TESTDIR/rc")" -eq 7 ] || fail_with "status $(cat "$TESTDIR/rc"): $(cat "$TESTDIR/e")"
     # The check on the check: three different pipes went in.
-    [ "$(sort -u "$TESTDIR/callers" | wc -l)" -eq 3 ] && ! grep -q '=$' "$TESTDIR/callers" || fail_with "the test's own pipes: $(cat "$TESTDIR/callers")"
+    [ "$(cut -d= -f2 "$TESTDIR/callers" | sort -u | wc -l | tr -d ' ')" -eq 3 ] && ! grep -q '=$' "$TESTDIR/callers" || fail_with "the test's own pipes: $(cat "$TESTDIR/callers")"
     [ "$(wc -l < "$TESTDIR/ident")" -eq 3 ] || fail_with "the stand-in recorded: $(cat "$TESTDIR/ident")"
     for n in 0 1 2; do
         ! grep -qxF "$(grep "^$n=" "$TESTDIR/callers")" "$TESTDIR/ident" \
@@ -1017,6 +1021,23 @@ EOF
     cmp "$TESTDIR/in" "$TESTDIR/o"
     [ "$(grep -c '^seen$' "$TESTDIR/e")" -eq 2000 ] || fail_with "of its errors $(grep -c '^seen$' "$TESTDIR/e") lines arrived"
     no_session_left
+}
+
+@test "terminal: nothing of the caller's environment reaches apptainer at a terminal either" {
+    # Every other test of the environment goes through bats' run, which is no
+    # terminal: the path every interactive session takes cut nothing down as
+    # far as any test could tell, and a module system's APPTAINER_BIND would
+    # have bound a directory of the host's into the session.
+    export MODULE_SECRET=hunter2 APPTAINER_BIND=/etc APPTAINERENV_EVIL=1 SINGULARITY_BINDPATH=/home APPTAINER_NV=1
+    forget
+    at_terminal "bash '$LAUNCH' --sandbox-runtime=apptainer"
+    assert_success
+    split_invocations
+    local f="$TESTDIR/fullenv.$(session_n)" name
+    [ -s "$f" ] || fail_with "no record of the session's environment"
+    for name in MODULE_SECRET APPTAINER_BIND APPTAINERENV_EVIL SINGULARITY_BINDPATH APPTAINER_NV XDG_DATA_HOME GIT_CONFIG_GLOBAL; do
+        ! grep -qx "$name" "$f" || fail_with "$name reached the session's apptainer at a terminal"
+    done
 }
 
 @test "terminal: what copied the caller's input to a session is gone when the session is" {
@@ -1416,6 +1437,27 @@ $TESTDIR/elsewhere/secret" launch --sandbox-runtime=apptainer --sandbox-ro "$TES
     kill -TERM "$launcher"
     gone "$launcher" || fail_with "the launcher is still running 10 s after SIGTERM"
     ! kill -0 "$(cat "$TESTDIR/session.pid")" 2>/dev/null || fail_with "the session outlived its launcher"
+    no_session_left
+}
+
+@test "proxy: a launcher that is killed takes its session with it when its input is a pipe that stays open" {
+    linux_only
+    # What copies the caller's input to the session holds the lifeline and
+    # the locks unless it lets go of them, and with a pipe that never ends it
+    # never goes: the session outlived a killed launcher for as long as the
+    # caller's pipe stayed open. The other tests of a killed launcher give it
+    # a file or nothing to read, and the copier has gone by then.
+    export FAKE_APPTAINER_SESSION_SLEEP=30 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
+    mkfifo "$TESTDIR/feed"
+    # Held open for writing here, so that the copier never sees its end.
+    exec 4<> "$TESTDIR/feed"
+    bash -c "exec bash '$LAUNCH' --sandbox-runtime=apptainer > /dev/null 2>&1" < "$TESTDIR/feed" 3>&- 4>&- &
+    local launcher=$! i=0
+    wait_for "$TESTDIR/session.pid"
+    kill -KILL "$launcher"
+    gone "$(cat "$TESTDIR/session.pid")" || { exec 4>&-; fail_with "the session outlived its launcher"; }
+    exec 4>&-
+    while [ -n "$(ls -A "$BASE")" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     no_session_left
 }
 
@@ -1875,6 +1917,40 @@ EOF
     [ "$mode" = 700 ] || fail_with "a session's home was kept in a directory of mode $mode"
 }
 
+@test "session: a directory for sessions' files on a filesystem mounted noexec is said, by a launch and by doctor" {
+    # A session's home and /tmp are directories there: nothing that npm or
+    # cargo installs under the home could be run, and nothing said why. A
+    # noexec /tmp is ordinary hardening on a shared machine.
+    local info="$TESTDIR/mountinfo" parent
+    parent=$(cd "$SANDBOX_SESSION_DIR" && pwd -P)
+    {
+        cat "$SANDBOX_FAKE_MOUNTINFO"
+        printf '60 28 0:50 / %s rw,nosuid,nodev,noexec,relatime shared:40 - tmpfs tmpfs rw\n' "$parent"
+    } > "$info"
+    SANDBOX_FAKE_MOUNTINFO="$info" launch --sandbox-runtime=apptainer
+    assert_success
+    assert_output_contains "sandbox: $SANDBOX_SESSION_DIR is on a filesystem mounted noexec: nothing in a session's home or /tmp can be run"
+    assert_output_contains 'sandbox:   SANDBOX_SESSION_DIR names another directory, on a local disk.'
+    [ -n "$(session_n)" ] || fail_with "the session was not started"
+    SANDBOX_FAKE_MOUNTINFO="$info" launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains "                      $SANDBOX_SESSION_DIR is on a filesystem mounted noexec"
+    # A mount of that kind somewhere else, and one above that a nearer mount
+    # hides, say nothing.
+    {
+        cat "$SANDBOX_FAKE_MOUNTINFO"
+        # The nearer one is listed first: it is the deepest mount that
+        # decides, not the last in the list.
+        printf '61 60 0:51 / %s rw,relatime shared:41 - tmpfs tmpfs rw\n' "$parent"
+        printf '60 28 0:50 / %s rw,noexec shared:40 - tmpfs tmpfs rw\n' "${parent%/*}"
+        printf '62 28 0:52 / %s-other rw,noexec shared:42 - tmpfs tmpfs rw\n' "$parent"
+    } > "$info"
+    SANDBOX_FAKE_MOUNTINFO="$info" launch --sandbox-runtime=apptainer
+    assert_success
+    refute_output_contains 'noexec'
+    launch --sandbox-runtime=apptainer
+    refute_output_contains 'noexec'
+}
+
 @test "session: a directory for sessions' files on a filesystem without locks is refused with its reason, and nothing is left there" {
     command -v flock >/dev/null 2>&1 || skip "no flock here"
     # Any failure of flock was taken for "a sweep has it": five tries, then
@@ -2030,6 +2106,12 @@ EOF
         assert_output_contains "sandbox: $where is a link or a file, and has to be a directory"
         assert_output_contains "    rm '$where'"
         refute_session
+        # Doctor asks the same function, and does not end 0 for a login that
+        # no launch can use.
+        launch --sandbox-runtime=apptainer --sandbox-doctor
+        assert_status 1
+        assert_output_contains '                      REFUSED, and so is every launch under this login:'
+        assert_output_contains "$where is a link or a file, and has to be a directory"
         launch --sandbox-runtime=apptainer --sandbox-profile work
         if [ "$where" = "$STATE/claude-shared/plans" ]; then
             assert_status 1
@@ -2055,10 +2137,17 @@ EOF
     no_session_left
     launch --sandbox-runtime=apptainer
     assert_success
+    launch --sandbox-runtime=apptainer --sandbox-doctor
+    refute_output_contains 'REFUSED, and so is every launch'
 }
 
 @test "profile: a login directory open to others is closed again, out loud" {
     chmod 755 "$STATE/claude-config"
+    # Doctor says so, changes nothing, and does not end as though all were well.
+    SANDBOX_FAKE_UNAME_S=Linux launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains "$STATE/claude-config OPEN TO OTHER USERS (mode 755) — the next launch closes it"
+    [ "$status" -ne 0 ] || fail_with "doctor ended 0 for a login that others can read"
+    assert_file_mode 755 "$STATE/claude-config"
     launch --sandbox-runtime=apptainer
     assert_success
     assert_output_contains "$STATE/claude-config was open to other users (mode 755); it is private again"
@@ -2419,7 +2508,8 @@ EOF
     # Without the flag, the session's own filter and no fuse.
     launch --sandbox-runtime=apptainer
     grep -q '^seccomp:/.*/seccomp\.json$' "$TESTDIR/argv.$(session_n)"
-    ! grep -q fuse "$TESTDIR/argv.$(session_n)"
+    # By the mount itself: "fuse" alone is in any path with "refused" in it.
+    ! grep -q 'destination=/dev/fuse' "$TESTDIR/argv.$(session_n)"
 }
 
 @test "nested: an image without Apptainer, a machine without /dev/fuse, and one that will not nest are each refused" {

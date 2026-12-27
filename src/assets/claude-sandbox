@@ -131,14 +131,36 @@ set_state_dirs() {
 # login's directory, where the shared one is mounted over it, a session can
 # have left anything.
 shared_dir() {
-    local d=$1
-    if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then
-        lwarn "$d is a link or a file, and has to be a directory: what every"
-        lwarn "  login shares ($SHARED_DIRS) is mounted there, and a session"
-        lwarn "  is never started through a link. Remove it and launch again:"
-        ldie "    rm '$d'"
+    local d=$1 why
+    why=$(shared_dir_refusal "$d")
+    if [ -n "$why" ]; then
+        printf '%s\n' "$why" | sed 's/^/sandbox: /' >&2
+        exit 1
     fi
     [ -d "$d" ] || mkdir "$d" 2>/dev/null || ldie "cannot create $d"
+}
+
+# Why a launch cannot use what is at the place of a shared directory, a line
+# of text a line, or nothing. One function for the launch, which stops with
+# it, and for doctor, which prints it.
+shared_dir_refusal() {
+    local d=$1
+    if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then
+        printf '%s\n' "$d is a link or a file, and has to be a directory: what every" \
+            "  login shares ($SHARED_DIRS) is mounted there, and a session" \
+            "  is never started through a link. Remove it and launch again:" \
+            "    rm '$d'"
+    fi
+}
+
+# The first of them that a launch under this login would stop for.
+agent_apptainer_logins_refusal() {
+    local dir why
+    for dir in $SHARED_DIRS; do
+        why=$(shared_dir_refusal "$STORE_DIR/$dir")
+        [ -n "$why" ] || why=$(shared_dir_refusal "$CONFIG_DIR/$dir")
+        [ -z "$why" ] || { printf '%s\n' "$why"; return 0; }
+    done
 }
 
 # The store and its four directories, and a place in the login for each to

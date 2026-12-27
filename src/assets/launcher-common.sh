@@ -405,6 +405,34 @@ git_url_host() {
     printf '%s' "$url"
 }
 
+# The account a remote's URL names (https://work@host/...), or nothing. git
+# asks its helpers for that account, and so must the launcher: asked for the
+# host alone, a store answers with whichever account it has first, and a
+# session is handed another account's token. Decoded as git decodes it (an
+# address for a name is written me%40example.com), and without a password
+# that follows it. The URL is the project's to write, and the name goes into
+# the request on a line of its own: one with a control character in it is no
+# name.
+git_url_user() {
+    local url=$1 u
+    case "$url" in
+        https://*|http://*) ;;
+        *) return 0 ;;
+    esac
+    url=${url#*://}
+    url=${url%%/*}
+    case "$url" in *@*) ;; *) return 0 ;; esac
+    u=${url%%@*}
+    u=${u%%:*}
+    # A % that does not begin two hexadecimal digits is no escape, and what
+    # it would decode to is nobody's name.
+    case "$u" in *%|*%?|*%[!0-9A-Fa-f]*|*%?[!0-9A-Fa-f]*) return 0 ;; esac
+    u=${u//\\/\\\\}
+    u=$(printf '%b' "${u//%/\\x}" 2>/dev/null) || return 0
+    case "$u" in ''|*[[:cntrl:]]*) return 0 ;; esac
+    printf '%s' "$u"
+}
+
 # A value out of the project's git config, as it is shown on a terminal:
 # without its control characters. What the session is given is the value whole.
 shown() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'; }
@@ -430,7 +458,9 @@ shown() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'; }
 # is how somebody with two accounts on one host says which of them a project
 # belongs to, and it runs nothing. Left out, the helper answers with the other
 # account's token and nobody is told. It is asked for by the host's URL, as
-# git itself looks it up, and goes into the request.
+# git itself looks it up, and goes into the request. The other way of saying
+# it is in the remote's own URL (git_url_user), which git reads first: so
+# does this, for the origin of the directory the launch is made in.
 #
 # And one more, which is not a helper but the lack of one: a helper setting
 # with an empty value. That is how a repository says "no credential helper
@@ -439,8 +469,10 @@ shown() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'; }
 # v1.8.1 forwarded none. It is handed over under its own key and in its own
 # place, and git does the matching of a URL in the key.
 git_host_fill() {
-    local host=$1 scope entry n user
-    user=$(git config --get-urlmatch credential.username "https://$host" 2>/dev/null) || user=''
+    local host=$1 scope entry n user='' url
+    url=$(git config --get remote.origin.url 2>/dev/null) || url=''
+    if [ -n "$url" ] && [ "$(git_url_host "$url")" = "$host" ]; then user=$(git_url_user "$url"); fi
+    [ -n "$user" ] || user=$(git config --get-urlmatch credential.username "https://$host" 2>/dev/null) || user=''
     case "$user" in *'
 '*) user='' ;; esac
     (

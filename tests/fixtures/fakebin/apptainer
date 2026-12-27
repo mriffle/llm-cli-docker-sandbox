@@ -543,9 +543,10 @@ exec|run)
             printf 'files:%s\n' "$_files" > "$FAKE_APPTAINER_SESSION_FILES"
         fi
         if [ -n "${FAKE_APPTAINER_SESSION_IDENT:-}" ]; then
+            : > "$FAKE_APPTAINER_SESSION_IDENT"
             for _n in 0 1 2; do
-                printf '%s=%s\n' "$_n" "$(stat -L -c '%d:%i' "/dev/fd/$_n" 2>/dev/null)"
-            done > "$FAKE_APPTAINER_SESSION_IDENT"
+                { printf '%s=' "$_n"; stat -L -c '%d:%i' /dev/fd/7; } 7<&"$_n" >> "$FAKE_APPTAINER_SESSION_IDENT"
+            done
         fi
         if [ -n "${FAKE_APPTAINER_SESSION_COPY:-}" ]; then
             while IFS= read -r _line; do printf '%s\n' "$_line"; printf 'seen\n' >&2; done

@@ -80,7 +80,7 @@ setting() { grep "^$2=" "$1"; }
 # in. A rule that is still written twice is compared as before.
 
 SHARED="$REPO_ROOT/src/lib/shared.sh"
-SHARED_FUNCTIONS='profile_valid host_arch sif_path sidecar_get apptainer_version singularity_version path_mode mode_private apptainer_probe_script probe_field'
+SHARED_FUNCTIONS='profile_valid host_arch sif_path sidecar_get apptainer_version singularity_version path_mode mode_private apptainer_probe_script probe_field path_within'
 SHARED_SETTINGS='APPTAINER_MIN APPTAINER_FLAGS'
 
 # Every file under src/ that defines the shell function, or sets the
@@ -148,6 +148,19 @@ defined_in() {
     assert_success
     got=${output%%|*}
     [ "$got" = "$want" ] || fail_with "the file defines [ $got], and is said to define [ $want]"
+    # And by its text, since a word of the shell's own (set +e, umask, export)
+    # runs with no program to hand and leaves nothing to see: outside its
+    # functions the file has comments, blank lines and the two settings.
+    local stray
+    stray=$(awk '
+        /^[A-Za-z_][A-Za-z0-9_]*\(\) \{.*\}$/ { next }
+        /^[A-Za-z_][A-Za-z0-9_]*\(\) \{$/ { inside = 1; next }
+        inside { if ($0 == "}") inside = 0; next }
+        /^[[:space:]]*(#.*)?$/ { next }
+        /^APPTAINER_MIN=[0-9.]+$/ { next }
+        /^APPTAINER_FLAGS=\(.*\)$/ { next }
+        { print NR ": " $0 }' "$SHARED")
+    [ -z "$stray" ] || fail_with "src/lib/shared.sh has something outside its functions that is no definition: $stray"
     case "$output" in
         *"|1.2|--containall --no-eval --no-privs --no-mount bind-paths,hostfs") ;;
         *) fail_with "the two settings are not what a container is started with: $output" ;;

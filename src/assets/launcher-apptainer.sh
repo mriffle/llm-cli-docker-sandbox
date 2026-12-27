@@ -217,6 +217,8 @@ set_state_dirs() { :; }
 # shellcheck disable=SC2317
 agent_apptainer_logins() { :; }
 # shellcheck disable=SC2317
+agent_apptainer_logins_refusal() { :; }
+# shellcheck disable=SC2317
 agent_apptainer_binds() { :; }
 # shellcheck disable=SC2317
 agent_apptainer_prepare() { :; }
@@ -246,21 +248,6 @@ ensure_login_dirs() {
 # Docker keeps images and volumes where no container can see them. Here they
 # are files in the user's home, and a mount that takes them in hands the
 # session the image it runs from, the filter it runs under and every login.
-
-# True when $1 is $2 or inside it: by name, or because a directory above $1 is
-# the same directory as $2 under another name. A home directory that is mounted
-# in two places, as a cluster's often is, has two names and neither is a link.
-path_within() {
-    local p=$1
-    case "$1" in "$2"|"$2"/*) return 0 ;; esac
-    [ "$2" != / ] || return 0
-    [ -d "$2" ] || return 1
-    while [ -n "$p" ]; do
-        [ ! "$p" -ef "$2" ] || return 0
-        case "$p" in */*) p=${p%/*} ;; *) p='' ;; esac
-    done
-    return 1
-}
 
 # The filesystems mounted somewhere below $1, one per line: a bind takes them
 # along.
@@ -755,6 +742,32 @@ session_parent() {
 
 session_base() {
     printf '%s/agent-sandbox-%s' "$(session_parent)" "$(id -u)"
+}
+
+# True when the filesystem the directory $1 is on is mounted noexec. A
+# session's home and /tmp are directories there, and nothing in them can be
+# run: what `npm install -g` and `cargo install` put under the home, a script
+# in /tmp. The deepest mount point that the directory is under decides.
+path_noexec() {
+    local p
+    p=$(unset CDPATH; cd -- "$1" 2>/dev/null && pwd -P) || return 1
+    awk -v p="$p" '
+        {
+            m = $5
+            gsub(/\\040/, " ", m)
+            if ((m == "/" || p == m || index(p, m "/") == 1) && length(m) >= best) { best = length(m); opts = $6 }
+        }
+        END { exit index("," opts ",", ",noexec,") ? 0 : 1 }' \
+        "${SANDBOX_FAKE_MOUNTINFO:-/proc/self/mountinfo}" 2>/dev/null
+}
+
+# Said at a launch and by doctor: the session still starts, since the agent
+# itself runs from the image, but much of what it does will fail oddly.
+session_noexec_note() {
+    path_noexec "$1" || return 1
+    printf '%s\n' "$1 is on a filesystem mounted noexec: nothing in a session's home or /tmp can be run" \
+        "  there (what npm and cargo install under the home, a script in /tmp)." \
+        "  SANDBOX_SESSION_DIR names another directory, on a local disk."
 }
 
 apptainer_remove_session() {
@@ -1434,7 +1447,7 @@ apptainer_nest_args() {
     if ! apptainer_nest_resolve; then
         if [ -n "$NEST_FILTER" ]; then
             lwarn "--sandbox-apptainer: $NEST_ERR"
-            ldie "  A session is not started without it. Reinstall with: $(launcher_cmd) --sandbox-upgrade --force"
+            ldie "  A session is not started without it. The file is put back by: $(launcher_cmd) --sandbox-upgrade"
         fi
         lwarn "--sandbox-apptainer: apptainer could not start a session that can run Apptainer:"
         lwarn "  ${NEST_ERR:-the probe container failed without saying why}"
@@ -1486,7 +1499,7 @@ apptainer_ns_check() {
             if [ "$(probe_field "$out" seccomp)" != 2 ]; then
                 lwarn "a container started with the system-call filter is not under it (Seccomp: $(probe_field "$out" seccomp))."
                 lwarn "  The filter's file may be damaged: $(apptainer_state_dir)/seccomp-$(host_arch).json"
-                ldie "  A session is not started without it. Reinstall with: $(launcher_cmd) --sandbox-upgrade --force"
+                ldie "  A session is not started without it. The file is put back by: $(launcher_cmd) --sandbox-upgrade"
             fi ;;
     esac
     shared=$(apptainer_ns_shared "$(probe_field "$out" pidns)" "$(probe_field "$out" ipcns)")
@@ -1508,11 +1521,14 @@ apptainer_ns_check() {
 
 # --- the session -------------------------------------------------------------
 apptainer_session() {
-    local src dst rc i
+    local src dst rc i why
     src=$(host_workdir)
     dst=$(container_workdir)
     apptainer_nest_precheck
     apptainer_session_begin
+    if why=$(session_noexec_note "$(session_parent)"); then
+        printf '%s\n' "$why" | sed 's/^/sandbox: /' >&2
+    fi
     apptainer_ns_check
     apptainer_login_hold
     apptainer_gpu_args
@@ -1771,7 +1787,7 @@ apptainer_doctor_why() {
 }
 
 apptainer_doctor() {
-    local v state sif built dir mode out field rc=0 names conf libexec kind profile free base host line
+    local v state sif built dir mode out field rc=0 names conf libexec kind profile free base host line why
     state=$(apptainer_state_dir); sif=$(sif_path)
     printf '  runtime             apptainer\n'
 
@@ -1870,6 +1886,13 @@ apptainer_doctor() {
         printf '  shared by logins    %s\n' "$SHARED_DIRS"
         printf '                      kept in %s, whichever login is used\n' "${STORE_DIR:-$state/$AGENT-shared}"
     fi
+    # What a launch looks at before it binds them, asked of the same function.
+    why=$(agent_apptainer_logins_refusal)
+    if [ -n "$why" ]; then
+        printf '                      REFUSED, and so is every launch under this login:\n'
+        printf '%s\n' "$why" | sed 's/^/                      /'
+        rc=1
+    fi
     names=$(apptainer_profile_names | grep -vx -- "${SANDBOX_PROFILE:-default}" | tr '\n' ' ')
     if [ -n "$names" ]; then
         printf '  other profiles      %s(--sandbox-profile NAME)\n' "$names"
@@ -1880,6 +1903,9 @@ apptainer_doctor() {
     base=$(session_base)
     free=$(df -Pk "$(session_parent)" 2>/dev/null | awk 'NR == 2 { printf "%d", $4 / 1048576 }')
     printf "  session files       %s (%s GB free) — a session's home and /tmp, removed when it ends\n" "$base" "${free:-?}"
+    if why=$(session_noexec_note "$(session_parent)"); then
+        printf '%s\n' "$why" | sed 's/^/                      /'
+    fi
 
     # From here on, containers. The same look the installer takes before it
     # sets anything up: is the filter on, is the container without

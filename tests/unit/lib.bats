@@ -26,6 +26,21 @@ setup() {
 }
 teardown() { common_teardown; }
 
+@test "no_login_dir: the root, the home directory and anything above it are no login, whatever links to them" {
+    # The guard on what --purge deletes through a login's link. A purge of a
+    # link to / is not something to try: the guard is asked by itself.
+    apptainer_state_dir() { printf '%s/.local/share/agent-sandbox/apptainer' "$HOME"; }
+    mkdir -p "$HOME/.local/share/agent-sandbox/apptainer" "$TESTDIR/scratch/login"
+    local home; home=$(cd "$HOME" && pwd -P)
+    no_login_dir / || fail_with "the root is not known for what it is"
+    no_login_dir "$home" || fail_with "the home directory"
+    no_login_dir "${home%/*}" || fail_with "the directory the home directory is in"
+    no_login_dir "$home/.local/share/agent-sandbox/apptainer" || fail_with "the directory the logins are kept in"
+    no_login_dir "$home/.local" || fail_with "a directory above the one the logins are kept in"
+    ! no_login_dir "$(cd "$TESTDIR/scratch/login" && pwd -P)" || fail_with "a login kept elsewhere is taken for no login"
+    ! no_login_dir "$home/.local/share/agent-sandbox/apptainer/claude-config" || fail_with "a login in its usual place"
+}
+
 @test "version_gt: basic ordering" {
     version_gt 1.2.0 1.1.9
     version_gt 2.0.0 1.99.99
