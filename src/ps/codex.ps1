@@ -23,6 +23,9 @@ param(
     [string]$Runtime
 )
 
+# Whether -Runtime was given at all, for one that was given as nothing. Read
+# here, where the parameters above were bound.
+$script:RuntimeGiven     = [bool]($PSBoundParameters -and $PSBoundParameters.ContainsKey('Runtime'))
 $script:InstallerVersion = '@@VERSION@@'
 $script:RawBase          = '@@RAW_BASE@@'
 $script:RepoUrl          = '@@REPO_URL@@'
@@ -140,7 +143,7 @@ function Show-NextSteps {
 function Invoke-Main {
     if ($Help)    { Show-Usage; Stop-Installer 0 }
     if ($Version) { Write-Host $script:InstallerVersion; Stop-Installer 0 }
-    Assert-Runtime $Runtime
+    Assert-Runtime $Runtime $script:RuntimeGiven
 
     $script:Force      = [bool]$Force
     $script:Yes        = [bool]$Yes

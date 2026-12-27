@@ -1583,7 +1583,18 @@ function Invoke-Upgrade {
         if ($fits.Count -eq 0) { $fits = @($takesValue.Keys | Where-Object { $_ -like "$name*" }) }
         if ($fits.Count -ne 1) { Stop-Launcher "--sandbox-upgrade: -$name is not an option of the installer" }
         $name = $fits[0]
-        if ($m.Groups[2].Success) { $named[$name] = $m.Groups[2].Value }
+        # -Name:Value is one word where the words are as typed, and two in a
+        # PowerShell window, which hands over "-Name:" and then the value.
+        $value = $null
+        if ($m.Groups[2].Success -and $m.Groups[2].Value -ne '') { $value = $m.Groups[2].Value }
+        elseif ($m.Groups[2].Success -and $i + 1 -lt $Passthrough.Count) { $value = $Passthrough[++$i] }
+        elseif ($m.Groups[2].Success) { Stop-Launcher "--sandbox-upgrade: -$name needs a value" }
+        if ($null -ne $value) {
+            if ($takesValue[$name]) { $named[$name] = $value }
+            elseif ($value -match '^\$?true$') { $named[$name] = $true }
+            elseif ($value -match '^\$?false$') { }
+            else { Stop-Launcher "--sandbox-upgrade: -$name is on or off, and `"$value`" is neither" }
+        }
         elseif (-not $takesValue[$name]) { $named[$name] = $true }
         elseif ($i + 1 -lt $Passthrough.Count) { $named[$name] = $Passthrough[++$i] }
         else { Stop-Launcher "--sandbox-upgrade: -$name needs a value" }
@@ -1750,6 +1761,41 @@ function Get-RuntimeRefusal {
     return @()
 }
 
+# The launcher's words as they were typed, where PowerShell was started to
+# run this file (`pwsh -File`, which is what the .cmd shim does for cmd.exe).
+#
+# PowerShell reads what follows the file as it would read parameters, and a
+# word that begins with a dash and has a colon in it is a name and a value to
+# it: `--sandbox-ro=C:\data`, which is the form the help gives, arrived as
+# `--sandbox-ro=C` and `\data`, and an agent's `--mcp-config=https://...`
+# reached docker as two words. The process's own argument list has them
+# whole, so that is read instead: everything after this file's name.
+#
+# Only there. A launcher typed in a PowerShell window, or started from a
+# script with `&`, was given its words by PowerShell's own reading of that
+# line, and the process's argument list is somebody else's. The two are told
+# apart by what is at the bottom of the call stack: this file itself, when
+# PowerShell was started to run it.
+function Get-TypedWords {
+    param([object[]]$Given)
+    $self = $PSCommandPath
+    $bottom = @(Get-PSCallStack)[-1]
+    if ($self -and $bottom -and $bottom.ScriptName -eq $self) {
+        $line = [Environment]::GetCommandLineArgs()
+        $how = [StringComparison]::Ordinal
+        if ($IsWindows) { $how = [StringComparison]::OrdinalIgnoreCase }
+        for ($i = 1; $i -lt $line.Count; $i++) {
+            $full = ''
+            try { $full = [System.IO.Path]::GetFullPath($line[$i], [Environment]::CurrentDirectory) } catch { $full = '' }
+            if ($full -and [string]::Equals($full, [System.IO.Path]::GetFullPath($self), $how)) {
+                for ($j = $i + 1; $j -lt $line.Count; $j++) { $line[$j] }
+                return
+            }
+        }
+    }
+    foreach ($word in $Given) { $word }
+}
+
 function Invoke-LauncherMain {
     Assert-PowerShell
     # The window this runs in may have either of these set otherwise. The
@@ -1758,7 +1804,7 @@ function Invoke-LauncherMain {
     # image".
     $PSNativeCommandArgumentPassing = 'Standard'
     $PSNativeCommandUseErrorActionPreference = $false
-    $rest = @($args)
+    $rest = @(Get-TypedWords $args)
     # Consumed before the dispatch below, so the flags compose in any order and
     # still only count at the front: the loop stops at the first argument that
     # is not one of them, and everything after reaches the agent untouched.

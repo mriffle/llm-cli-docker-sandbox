@@ -9,12 +9,14 @@ rem and $PATH: has `where` itself do the same.
 set "NoDefaultCurrentDirectoryInExePath=1"
 set "SANDBOX_PS1=%~dp0codex-sandbox.ps1"
 where $PATH:pwsh >nul 2>nul
-if %ERRORLEVEL%==0 (
-  pwsh -NoProfile -ExecutionPolicy Bypass -File "%SANDBOX_PS1%" %*
-) else (
-  >&2 echo sandbox: codex-sandbox needs PowerShell 7.3 or later, and there is no pwsh on PATH.
-  >&2 echo sandbox:   Install it with:  winget install --id Microsoft.PowerShell --source winget
-  >&2 echo sandbox:   then run codex-sandbox again, in a new terminal.
-  exit /b 1
-)
+if errorlevel 1 goto nopwsh
+rem What was typed is on a line of its own, outside every pair of parentheses:
+rem inside one, a closing parenthesis in an argument (--allowedTools Bash(git))
+rem ended the block, and what came after it was run as a command of its own.
+pwsh -NoProfile -ExecutionPolicy Bypass -File "%SANDBOX_PS1%" %*
 exit /b %ERRORLEVEL%
+:nopwsh
+>&2 echo sandbox: codex-sandbox needs PowerShell 7.3 or later, and there is no pwsh on PATH.
+>&2 echo sandbox:   Install it with:  winget install --id Microsoft.PowerShell --source winget
+>&2 echo sandbox:   then run codex-sandbox again, in a new terminal.
+exit /b 1

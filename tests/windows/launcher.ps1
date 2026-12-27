@@ -319,6 +319,39 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
     }
     Write-Host 'launch: a hostile name, the helper and quoted arguments reach docker whole'
 
+    # Through the shim, from cmd.exe, which is how the launcher is started
+    # there. Two kinds of word did not arrive. One that begins with a dash and
+    # has a colon in it was cut at the colon: PowerShell reads what follows
+    # -File as it would read parameters, and --add-dir=C:\x was a name and a
+    # value to it. And a closing parenthesis ended the block the shim ran
+    # pwsh in: the launcher ran with what came before it, and the shim then
+    # said there was no pwsh, and lost the launcher's own exit code.
+    $env:PATH = (Split-Path -Parent $engine) + ';' + $path
+    Clear-Record
+    $typed = ' -p --mcp-config=https://x.example/m.json Bash(git:*) ' + (Q '--add-dir=C:\some dir') + ' -x:y'
+    $r = Invoke-Child $cmdExe ('/d /s /c "' + (Q (Join-Path $work 'claude-sandbox.cmd')) + $typed + '"') '' $proj
+    if ($r.Code -ne 7 -or $r.Text -notmatch 'the session ran' -or $r.Text -match 'needs PowerShell') { $env:PATH = $path; throw "a launch through the shim (exit $($r.Code)): $($r.Text)" }
+    $rec = Get-Record
+    $end = @('arg claude', 'arg -p', 'arg --mcp-config=https://x.example/m.json', 'arg Bash(git:*)', 'arg --add-dir=C:\some dir', 'arg -x:y')
+    if (($rec[-6..-1] -join '|') -cne ($end -join '|')) { $env:PATH = $path; throw "through the shim, the end of the session's arguments: $($rec[-8..-1] -join ' | ')" }
+    # A parenthesis alone, where nothing is started: the version, the
+    # launcher's own exit code, and not a word about a missing pwsh.
+    $r = Invoke-Child $cmdExe ('/d /s /c "' + (Q (Join-Path $work 'codex-sandbox.cmd')) + ' --sandbox-version Bash(git)"') '' $proj
+    if ($r.Code -ne 0 -or $r.Text.Trim() -ne $want) { $env:PATH = $path; throw "the shim with a parenthesis in what was typed (exit $($r.Code)): $($r.Text)" }
+    # And a refusal's exit code comes back through it.
+    $r = Invoke-Child $cmdExe ('/d /s /c "' + (Q (Join-Path $work 'claude-sandbox.cmd')) + ' --sandbox-delete-profile"') '' $proj
+    $env:PATH = $path
+    if ($r.Code -ne 1 -or $r.Text -notmatch '--sandbox-delete-profile needs a name' -or $r.Text -match 'needs PowerShell') { throw "a refusal through the shim (exit $($r.Code)): $($r.Text)" }
+    Write-Host 'shim: a colon and a parenthesis in what was typed reach the launcher, and its exit code comes back'
+
+    # Started as a file by PowerShell itself, the same words, each quoted.
+    Clear-Record
+    $r = Start-Launcher $claude @('-p', '--mcp-config=https://x.example/m.json', '--add-dir=C:\some dir', '-x:y')
+    if ($r.Code -ne 7) { throw "a launch with a dash and a colon in one word (exit $($r.Code)): $($r.Text)" }
+    $rec = Get-Record
+    if (($rec[-4..-1] -join '|') -cne 'arg -p|arg --mcp-config=https://x.example/m.json|arg --add-dir=C:\some dir|arg -x:y') { throw "started as a file, the end of the session's arguments: $($rec[-6..-1] -join ' | ')" }
+    Write-Host 'launch: a word with a dash and a colon in it arrives whole'
+
     # The same, typed in a window that has asked for the old way of passing
     # arguments: the launcher runs in that session, and sets its own.
     Clear-Record

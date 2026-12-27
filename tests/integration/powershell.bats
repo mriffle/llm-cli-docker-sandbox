@@ -2948,3 +2948,168 @@ EOF
     ps_old_git_refuses 'a helper of the repository'
     [ ! -e "$TESTDIR/ran" ] || fail_with "the repository's helper was run"
 }
+
+# --- the fifth review, round 4 ---------------------------------------------
+
+@test "ps launcher: started as a file, it takes its words as they were typed, a dash and a colon in one word too" {
+    # What follows -File is read by PowerShell as it would read parameters,
+    # and a word that begins with a dash and has a colon in it was a name and
+    # a value to it. --sandbox-ro=C:\data, the form the help gives, arrived as
+    # --sandbox-ro=C and \data; an agent's --mcp-config=https://... reached
+    # docker as two words. -File is what the .cmd shim starts the launcher with.
+    ps_ro_setup
+    SANDBOX_FAKE_PATH_EXISTS=1 SANDBOX_FAKE_PWD='C:\Users\mike\proj' \
+        run "$PWSH" -NoProfile -File "$LAUNCHER" '--sandbox-ro=D:\data' -p --mcp-config=https://x.example/m.json '--add-dir=C:\other dir' -x:y '' 'a b'
+    assert_success
+    grep -qxF -- 'D:\data:/mnt/d/data:ro' "$FAKE_DOCKER_ARGV" || fail_with "the mount: $(grep -n 'data' "$FAKE_DOCKER_ARGV")"
+    [ "$(tail -n 6 "$FAKE_DOCKER_ARGV" | tr '\n' '|')" = '-p|--mcp-config=https://x.example/m.json|--add-dir=C:\other dir|-x:y||a b|' ] \
+        || fail_with "the end of the session's arguments: $(tail -n 8 "$FAKE_DOCKER_ARGV" | tr '\n' '|')"
+
+    # A launcher that is not what PowerShell was started to run is given its
+    # words by whoever ran it, and the process's own are somebody else's: here
+    # a script that names the launcher among its own words, and runs it with
+    # others.
+    printf '& $args[0] --resume "from the script"\n' > "$TESTDIR/wrap.ps1"
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -File "$TESTDIR/wrap.ps1" "$LAUNCHER" not-these -x:y
+    assert_success
+    [ "$(tail -n 2 "$FAKE_DOCKER_ARGV" | tr '\n' '|')" = '--resume|from the script|' ] \
+        || fail_with "run from a script, the end of the session's arguments: $(tail -n 4 "$FAKE_DOCKER_ARGV" | tr '\n' '|')"
+    ps_argv_lacks 'not-these'
+    # And typed, as in a window: PowerShell's own reading of the line.
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -Command "& '$LAUNCHER' --resume 'typed here' '--add-dir=C:\\x'"
+    assert_success
+    [ "$(tail -n 3 "$FAKE_DOCKER_ARGV" | tr '\n' '|')" = '--resume|typed here|--add-dir=C:\x|' ] \
+        || fail_with "typed, the end of the session's arguments: $(tail -n 4 "$FAKE_DOCKER_ARGV" | tr '\n' '|')"
+}
+
+@test "ps: -Runtime with nothing for a name is refused, and installs nothing" {
+    # Taken for "no runtime was named", it installed; the other installer
+    # refuses --runtime= .
+    ps_install claude -Runtime ''
+    assert_status 64
+    assert_output_contains 'error: -Runtime needs a name: docker'
+    assert_output_contains '-Runtime takes docker'
+    assert_file_missing "$LAUNCHER"
+    assert_file_missing "$MANIFEST"
+    refute_docker_ran 'docker build'
+    # Not named at all is Docker, as it was.
+    ps_install claude
+    assert_success
+    assert_file_exists "$LAUNCHER"
+}
+
+@test "ps: a directory the manifest remembers and that is gone is not installed into: the usual one is, and said" {
+    # Every manifest has bin_dir and src_dir, a default install's too, as
+    # whole paths. After an account was renamed or a profile moved, the plain
+    # upgrade wrote the launcher under the path that used to be.
+    ps_install claude
+    assert_success
+    sed -e "s|^bin_dir=.*|bin_dir=$TESTDIR/was/bin|" -e "s|^src_dir=.*|src_dir=$TESTDIR/was/claude-sandbox|" "$MANIFEST" > "$MANIFEST.new"
+    mv "$MANIFEST.new" "$MANIFEST"
+    rm -f "$LAUNCHER" "$DF"
+    ps_install claude
+    assert_success
+    assert_output_contains "warning: the last install went to $TESTDIR/was/bin, which is no longer there: $HOME/bin is used"
+    assert_output_contains "warning: the last install went to $TESTDIR/was/claude-sandbox, which is no longer there: $HOME/claude-sandbox is used"
+    assert_file_exists "$LAUNCHER"
+    assert_file_exists "$DF"
+    [ ! -e "$TESTDIR/was" ] || fail_with "something was made at the path that used to be: $(find "$TESTDIR/was")"
+    grep -qxF "bin_dir=$HOME/bin" "$MANIFEST" || fail_with "the manifest says: $(grep bin_dir "$MANIFEST")"
+    # One that is still there is used, and nothing is said of it.
+    mkdir -p "$TESTDIR/still/bin"
+    sed "s|^bin_dir=.*|bin_dir=$TESTDIR/still/bin|" "$MANIFEST" > "$MANIFEST.new"
+    mv "$MANIFEST.new" "$MANIFEST"
+    ps_install claude
+    assert_success
+    refute_output_contains 'no longer there'
+    assert_file_exists "$TESTDIR/still/bin/claude-sandbox.ps1"
+    # And one that is given is used as given, there or not.
+    ps_install claude -Prefix "$TESTDIR/new/bin"
+    assert_success
+    refute_output_contains 'no longer there'
+    assert_file_exists "$TESTDIR/new/bin/claude-sandbox.ps1"
+}
+
+# A docker that says, on its errors, an empty line and then the reason, as the
+# real one does before "Run 'docker run --help'". $1: a pattern for the whole
+# command line it answers so, as a case statement takes one (a space quoted);
+# $2: the reason; $3: its exit status. Everything else goes to the stand-in.
+ps_docker_blank_line() {
+    mkdir -p "$TESTDIR/dbin"
+    cat > "$TESTDIR/dbin/docker" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+    $1) printf '\n%s\n' "$2" >&2; exit $3 ;;
+esac
+exec "$REPO_ROOT/tests/fixtures/fakebin/docker" "\$@"
+EOF
+    chmod 755 "$TESTDIR/dbin/docker"
+    PATH="$TESTDIR/dbin:$PATH"
+}
+
+@test "ps launcher: a profile that cannot be deleted shows docker's reason, and no name of an exception" {
+    # An empty line on a program's errors comes through as an error record
+    # whose text, taken with "\$_", is the name of an exception.
+    ps_profile_setup
+    docker volume create claude-profile-work-testuser >/dev/null
+    ps_docker_blank_line "'volume rm '*" 'Error response from daemon: remove claude-profile-work-testuser: volume is in use - [0123456789ab]' 1
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-delete-profile work --yes
+    assert_failure
+    assert_output_contains 'Error response from daemon: remove claude-profile-work-testuser: volume is in use'
+    assert_output_contains 'could not delete claude-profile-work-testuser'
+    refute_output_contains 'RemoteException'
+}
+
+@test "ps launcher: a shared store that cannot be prepared shows docker's reason, and no name of an exception" {
+    ps_profile_setup
+    ps_docker_blank_line "*'mkdir -p projects'*" 'mkdir: cannot create directory: Permission denied' 1
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-profile work
+    assert_failure
+    assert_output_contains 'mkdir: cannot create directory: Permission denied'
+    assert_output_contains 'could not prepare the shared project store'
+    refute_output_contains 'RemoteException'
+}
+
+@test "ps launcher: the listing of logins takes an empty line from the agent for an empty line, for Claude Code and for Codex" {
+    ps_profile_setup
+    ps_install codex
+    ps_docker_blank_line "*'claude auth status'*|*'codex login status'*" 'Not logged in' 1
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-list-profiles
+    assert_success
+    assert_output_contains '                 not logged in'
+    refute_output_contains 'RemoteException'
+    run "$PWSH" -NoProfile -File "$HOME/bin/codex-sandbox.ps1" --sandbox-list-profiles
+    assert_success
+    assert_output_contains '                 not logged in'
+    refute_output_contains 'RemoteException'
+}
+
+@test "ps launcher: --sandbox-upgrade takes -Name:Value as a window hands it over, and as it was typed" {
+    # In a PowerShell window the launcher is given "-SrcDir:" and then the
+    # value, as two words. The colon form was read only where the value was
+    # still joined to it, and here "the value is not an option of the installer".
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    export SANDBOX_FAKE_INSTALLER="$REPO_ROOT/install/claude.ps1"
+    run "$PWSH" -NoProfile -Command "& '$LAUNCHER' --sandbox-upgrade -NoPathEdit -SrcDir:'$TESTDIR/src one' -Force"
+    assert_success
+    assert_file_exists "$TESTDIR/src one/Dockerfile"
+    # Joined, as it arrives where the words are as typed.
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-upgrade -NoPathEdit "-SrcDir:$TESTDIR/src two"
+    assert_success
+    assert_file_exists "$TESTDIR/src two/Dockerfile"
+    # A switch that is given a value: on, off, and neither.
+    : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -Command "& '$LAUNCHER' --sandbox-upgrade -Check:\$true"
+    assert_output_contains 'Claude Code sandbox — status'
+    refute_docker_ran 'docker build'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-upgrade -NoPathEdit -Force:maybe
+    assert_status 1
+    assert_output_contains '--sandbox-upgrade: -Force is on or off, and "maybe" is neither'
+    # And a name with its colon and nothing after it still needs its value.
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-upgrade -NoPathEdit -Prefix:
+    assert_status 1
+    assert_output_contains '--sandbox-upgrade: -Prefix needs a value'
+}

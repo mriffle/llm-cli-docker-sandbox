@@ -450,11 +450,23 @@ function Test-Installed { Test-Path -LiteralPath (Get-ManifestPath) -PathType Le
 # One that is given is made whole against the directory it was typed in.
 # Recorded as typed, `-Prefix bin` meant another directory to every later run
 # that was started somewhere else.
+#
+# One that is remembered is used only while it is still there. Every manifest
+# has both lines, a default install's too, as whole paths: after an account
+# was renamed or a profile moved, the plain upgrade wrote the launcher under
+# the path that used to be, where nothing looks, or failed where that path
+# could no longer be made. v1.8.1 did not read the lines back and went to the
+# usual place, which is what is used then, and said. (For -Check and
+# -Uninstall too, which look where an install would go.)
 function Get-InstallDir {
     param([string]$Given, [string]$Key, [string]$Default)
     if ($Given) { return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Given) }
     $recorded = Get-ManifestValue $Key ''
-    if ($recorded) { return $recorded }
+    if (-not $recorded) { return $Default }
+    if (Test-Path -LiteralPath $recorded -PathType Container) { return $recorded }
+    if ($recorded -ne $Default) {
+        Warn "the last install went to $recorded, which is no longer there: $Default is used"
+    }
     return $Default
 }
 
@@ -618,7 +630,15 @@ function Install-AssetIfAbsent {
 # "A parameter cannot be found that matches parameter name 'Runtime'", which
 # reads like a broken installer.
 function Assert-Runtime {
-    param([string]$Name)
+    param([string]$Name, [bool]$Given)
+    # -Runtime '' is a runtime that was named, and names none: taken for "none
+    # was named", it installed, where the other installer refuses --runtime=.
+    if ($Given -and -not $Name) {
+        Oops '-Runtime needs a name: docker'
+        Say '-Runtime takes docker, which is the only runtime on native Windows.'
+        Say '(apptainer and all are for the bash installer, on Linux or under WSL2.)'
+        Stop-Installer 64
+    }
     if (-not $Name -or $Name -ceq 'docker') { return }
     if ($Name -ceq 'apptainer' -or $Name -ceq 'all') {
         Oops "The Apptainer runtime needs Linux or WSL2: -Runtime $Name cannot be used from PowerShell."
