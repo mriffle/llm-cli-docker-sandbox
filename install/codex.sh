@@ -778,10 +778,10 @@ parse_args() {
             --without-apptainer) WITH_APPTAINER=0 ;;
             --version|-V)   MODE=version ;;
             --help|-h)      MODE=help ;;
-            --prefix)       shift; [ $# -gt 0 ] || die "--prefix needs a directory"; BIN_DIR=$(from_here "$1"); BIN_DIR_GONE='' ;;
-            --prefix=*)     BIN_DIR=$(from_here "${1#*=}"); BIN_DIR_GONE='' ;;
-            --src-dir)      shift; [ $# -gt 0 ] || die "--src-dir needs a directory"; SRC_DIR=$(from_here "$1"); SRC_DIR_GONE='' ;;
-            --src-dir=*)    SRC_DIR=${1#*=}; SRC_DIR=$(from_here "$SRC_DIR"); SRC_DIR_GONE='' ;;
+            --prefix)       shift; [ $# -gt 0 ] || die "--prefix needs a directory"; BIN_DIR=$(from_here "$1"); BIN_DIR_GONE=''; BIN_DIR_REL='' ;;
+            --prefix=*)     BIN_DIR=$(from_here "${1#*=}"); BIN_DIR_GONE=''; BIN_DIR_REL='' ;;
+            --src-dir)      shift; [ $# -gt 0 ] || die "--src-dir needs a directory"; SRC_DIR=$(from_here "$1"); SRC_DIR_GONE=''; SRC_DIR_REL='' ;;
+            --src-dir=*)    SRC_DIR=${1#*=}; SRC_DIR=$(from_here "$SRC_DIR"); SRC_DIR_GONE=''; SRC_DIR_REL='' ;;
             # An empty name is a mistake (an unset variable, say), and must
             # not pass for "no runtime named".
             --runtime)      shift; [ -n "${1:-}" ] || die "--runtime needs docker, apptainer or all"; RUNTIME=$1 ;;
@@ -4291,13 +4291,14 @@ led_to() {
     ( unset CDPATH; cd -- "$1" 2>/dev/null && pwd -P ) || true
 }
 
-# True for a link that leads to something which is there and cannot be
-# entered, so that nobody can say where it leads: a directory its owner has
-# closed (a session can do that to its own login, `chmod 000`), or what is
-# no directory. Taken for a plain directory, `rm -rf` of the name removed
-# the link, and the login it led to was "removed" and still there.
+# True for a link that cannot be followed to a directory from here, so that
+# nobody can say where it leads: to a directory its owner has closed (a
+# session can do that to its own login, `chmod 000`), to one below a
+# directory that is closed, to scratch space that is not mounted on this
+# machine, or to what is no directory. `rm -rf` of the name removes the link
+# alone, and whatever login it led to is still there.
 link_unread() {
-    [ -L "$1" ] && [ -e "$1" ] && [ -z "$(led_to "$1")" ]
+    [ -L "$1" ] && [ -z "$(led_to "$1")" ]
 }
 
 # True for a directory that the home directory is, or is in: the root, the
@@ -4429,7 +4430,17 @@ do_uninstall() {
         # Under Apptainer a login is a directory. Names only, not paths: a
         # home directory may have a space in it.
         for dir in $VOLUME_BASENAMES $STORE_BASENAMES $(profile_dirs); do
-            [ ! -d "$state/$dir" ] || purge_dirs="$purge_dirs $dir"
+            # A link too, wherever it leads: one that cannot be followed is
+            # no directory to `-d`, and was passed over without a word.
+            if [ -d "$state/$dir" ] || [ -L "$state/$dir" ]; then purge_dirs="$purge_dirs $dir"; fi
+        done
+        # And a profile whose link cannot be followed, which the list of
+        # profiles, going by directories, does not have.
+        for dir in "$state/$AGENT-profile-"*; do
+            [ -L "$dir" ] && [ ! -d "$dir" ] || continue
+            dir=${dir##*/}
+            case "$dir" in *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*) continue ;; esac
+            purge_dirs="$purge_dirs $dir"
         done
         if [ -n "$purge_dirs" ]; then
             if manifest_has_runtime apptainer; then
@@ -4443,7 +4454,7 @@ do_uninstall() {
                 # without the list, and what a link leads to was deleted
                 # without ever having been named.
                 if link_unread "$state/$dir"; then
-                    warn_more "    $state/$dir, a link to a directory that cannot be read, which is left as it is"
+                    warn_more "    $state/$dir, a link that cannot be followed from here, which is left as it is"
                 elif [ -n "$led" ] && no_login_dir "$led"; then
                     warn_more "    $state/$dir, a link to $led, which is no login and is left as it is"
                 elif [ -n "$led" ]; then
@@ -4476,7 +4487,7 @@ do_uninstall() {
                     continue ;;
                 esac
                 if link_unread "$state/$dir"; then
-                    warn "left $state/$dir as it is: it is a link, and where it leads cannot be read — what is there is still there"
+                    warn "left $state/$dir as it is: it is a link that cannot be followed from here — what it leads to is still there"
                     continue
                 fi
                 led=$(led_to "$state/$dir")
@@ -4577,19 +4588,18 @@ gone_dirs_note() {
     return 0
 }
 
-# The path the manifest has under KEY, when it is one that can be gone back
-# to: one that begins at the root. Otherwise DEFAULT. A relative one is from
-# v1.8.1 (above), and removing it would remove whatever has that name under
-# the directory `--uninstall` was started in.
+# The path the manifest has under KEY, for `--uninstall` to remove: DEFAULT
+# where the manifest has no such key, and nothing where what it has is not a
+# path that begins at the root. A relative one is from v1.8.1 (above):
+# removing it would remove whatever has that name under the directory
+# `--uninstall` was started in, and the default place is not where that
+# install put anything either. A key with nothing after it is nothing, as it
+# always was: an install that is Apptainer's alone has `dockerfile=`.
 manifest_abs_or() {
     local v
     v=$(manifest_get_or "$1" "$2")
-    # A key that is there with nothing after it stays nothing, as it always
-    # did: an install that is Apptainer's alone has `dockerfile=`, and a
-    # Dockerfile somebody keeps in the source directory is not removed for it.
     case "$v" in
-        ''|/*) printf '%s' "$v" ;;
-        *)     printf '%s' "$2" ;;
+        /*) printf '%s' "$v" ;;
     esac
 }
 
@@ -7961,7 +7971,7 @@ apptainer_nest_precheck() {
 
 # NEST_FILTER is set when what failed is the filter and not the namespace.
 apptainer_nest_probe() {
-    local out rc=0 under
+    local out rc=0 under file last
     NEST_ERR=''; NEST_FILTER=''
     session_env_reset
     APT_BINDS=()
@@ -7975,21 +7985,26 @@ apptainer_nest_probe() {
     # then works too, and a session was started with no filter at all.
     out=$(apptainer_container exec "${APT_SESSION_FLAGS[@]}" "${APT_MOUNT_ARGS[@]}" "$APT_SIF" \
             sh -c 'sed -n "s/^Seccomp:[[:space:]]*/seccomp=/p" /proc/self/status; exec unshare -Urpfm --mount-proc true' 2>&1) || rc=$?
-    under=$(probe_field "$out" seccomp)
+    file="$(apptainer_state_dir)/seccomp-nested-$(host_arch).json"
+    last=$(printf '%s\n' "$out" | grep -v -e '^[[:space:]]*$' -e '^INFO:' -e '^seccomp=' | tail -1)
     case "$out" in
-        *seccomp=*)
-            if [ "$under" != 2 ]; then
-                NEST_FILTER=1
-                NEST_ERR="a container started with the filter for nested containers is not under it (Seccomp: $under); the file may be damaged: $(apptainer_state_dir)/seccomp-nested-$(host_arch).json"
-                return 1
-            fi ;;
+        *seccomp=*) ;;
+        *)  # The container never got to its first command: it was not
+            # started. That is not a namespace that was refused, which comes
+            # after the answer, and with this filter named the file is the
+            # first thing to look at (one that is not JSON, or is empty).
+            NEST_FILTER=1
+            NEST_ERR="a container could not be started under the filter for nested containers (${last:-apptainer said nothing}); the file is $file"
+            return 1 ;;
     esac
-    if [ "$rc" -eq 0 ]; then
-        # No answer about the filter is not a pass.
-        [ "$under" = 2 ] || { NEST_FILTER=1; NEST_ERR="a container could not be asked whether it is under the filter for nested containers"; return 1; }
-        return 0
+    under=$(probe_field "$out" seccomp)
+    if [ "$under" != 2 ]; then
+        NEST_FILTER=1
+        NEST_ERR="a container started with the filter for nested containers is not under it (Seccomp: $under); the file may be damaged: $file"
+        return 1
     fi
-    NEST_ERR=$(printf '%s\n' "$out" | grep -v -e '^[[:space:]]*$' -e '^INFO:' -e '^seccomp=' | tail -1)
+    [ "$rc" -ne 0 ] || return 0
+    NEST_ERR=$last
     return 1
 }
 
@@ -7998,9 +8013,10 @@ apptainer_nest_probe() {
 apptainer_nest_resolve() {
     local nested normal="$APT_SESS/seccomp.json"
     nested="$(apptainer_state_dir)/seccomp-nested-$(host_arch).json"
-    NEST_ERR=''; NEST_FILTER=''
+    NEST_ERR=''
     if ! cp "$nested" "$APT_SESS/seccomp-nested.json" 2>/dev/null; then
-        NEST_ERR="cannot read $nested"
+        NEST_FILTER=1
+        NEST_ERR="the filter for nested containers cannot be read: $nested"
         return 1
     fi
     APT_SECCOMP="$APT_SESS/seccomp-nested.json"

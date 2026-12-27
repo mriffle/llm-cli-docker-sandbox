@@ -979,7 +979,16 @@ EOF
     run "$LAUNCH" --sandbox-apptainer
     local launch_status=$status launch_output=$output
     run "$LAUNCH" --sandbox-doctor
+    local doctor_status=$status doctor_output=$output
+    # And one that is no filter file at all: Apptainer starts nothing, which
+    # is the file's fault and not a machine that will not nest.
+    echo 'not json' > "$f"
+    run "$LAUNCH" --sandbox-doctor
     cp "$E2E_TMP/nested.keep" "$f"
+    assert_status 1
+    assert_output_contains '  nested containers   UNAVAILABLE (a container could not be started under the filter for nested containers ('
+    refute_output_contains 'are user namespaces switched off'
+    status=$doctor_status output=$doctor_output
     assert_status 1
     assert_output_contains '  nested containers   UNAVAILABLE (a container started with the filter for nested containers is not under it (Seccomp: 0);'
     status=$launch_status output=$launch_output

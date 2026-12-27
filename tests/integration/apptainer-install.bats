@@ -1487,11 +1487,69 @@ runtime is named:
     chmod 000 "$TESTDIR/scratch/login"
     FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes
     chmod 700 "$TESTDIR/scratch/login"
-    assert_output_contains "    $(STATE)/claude-config, a link to a directory that cannot be read, which is left as it is"
-    assert_output_contains "left $(STATE)/claude-config as it is: it is a link, and where it leads cannot be read"
+    assert_output_contains "    $(STATE)/claude-config, a link that cannot be followed from here, which is left as it is"
+    assert_output_contains "left $(STATE)/claude-config as it is: it is a link that cannot be followed from here"
     refute_output_contains "removed $(STATE)/claude-config"
     [ -L "$(STATE)/claude-config" ] || fail_with "the link went, and with it the only name the login had"
     [ -f "$TESTDIR/scratch/login/.credentials.json" ] || fail_with "the login went"
+}
+
+@test "--purge names a login whose link leads nowhere that can be seen from here, and leaves it" {
+    [ "$(id -u)" -ne 0 ] || skip "root reads everything"
+    # Scratch space that is not mounted on this machine, or a directory below
+    # one that is closed: no directory to `-d`, so the name was not in the
+    # list and nothing was said of it, while the manifest went.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    mkdir -p "$TESTDIR/closed/login" "$(STATE)"
+    echo token > "$TESTDIR/closed/login/.credentials.json"
+    rmdir "$(STATE)/claude-config"
+    ln -s "$TESTDIR/closed/login" "$(STATE)/claude-config"
+    ln -s "$TESTDIR/not-mounted/work" "$(STATE)/claude-profile-work"
+    chmod 000 "$TESTDIR/closed"
+    run bash -c 'printf "y\n" | FAKE_APPTAINER=1 bash "$1" --uninstall --purge --quiet' _ "$(installer claude)"
+    chmod 700 "$TESTDIR/closed"
+    assert_output_contains "    $(STATE)/claude-config, a link that cannot be followed from here, which is left as it is"
+    assert_output_contains "    $(STATE)/claude-profile-work, a link that cannot be followed from here, which is left as it is"
+    # The other two forms of the list are shown under --quiet as well.
+    assert_output_contains "    $(STATE)/claude-local"
+    refute_output_contains "removed $(STATE)/claude-config"
+    [ -L "$(STATE)/claude-config" ] && [ -L "$(STATE)/claude-profile-work" ] || fail_with "a link went: $(ls -la "$(STATE)")"
+    [ -f "$TESTDIR/closed/login/.credentials.json" ] || fail_with "the login went"
+}
+
+@test "--purge with --quiet lists a link that is no login, and volumes an earlier install left" {
+    # Docker's volumes from an install that was uninstalled without --purge,
+    # then Apptainer set up: the list of them, and of a link to the home
+    # directory, went through the door --quiet shuts.
+    run_install claude
+    assert_success
+    run_install claude --uninstall
+    assert_success
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    rmdir "$(STATE)/claude-local" 2>/dev/null || rm -rf "$(STATE)/claude-local"
+    ln -s "$HOME" "$(STATE)/claude-local"
+    run bash -c 'printf "n\n" | FAKE_APPTAINER=1 bash "$1" --uninstall --purge --quiet' _ "$(installer claude)"
+    assert_output_contains '    claude-config-testuser'
+    assert_output_contains "    $(STATE)/claude-local, a link to $(cd "$HOME" && pwd -P), which is no login and is left as it is"
+    assert_output_contains "    $(STATE)/claude-config"
+}
+
+@test "codex: --uninstall leaves Codex's directory when it is a link that cannot be followed, and does not say removed" {
+    [ "$(id -u)" -ne 0 ] || skip "root reads everything"
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    assert_success
+    mkdir -p "$TESTDIR/far/codex" "$(STATE)"
+    : > "$TESTDIR/far/codex/keep"
+    rm -rf "$(STATE)/codex-bin"
+    ln -s "$TESTDIR/far/codex" "$(STATE)/codex-bin"
+    chmod 000 "$TESTDIR/far/codex"
+    FAKE_APPTAINER=1 run_install codex --uninstall
+    chmod 700 "$TESTDIR/far/codex"
+    [ -f "$TESTDIR/far/codex/keep" ] || fail_with "what the link led to went"
+    [ -L "$(STATE)/codex-bin" ] || fail_with "the link went, and what it led to is still there with nothing to name it"
+    refute_output_contains "removed $(STATE)/codex-bin"
 }
 
 @test "--purge does not say a login is removed when what its link leads to could not be" {

@@ -286,6 +286,12 @@ exec|run)
             [ -z "${FAKE_APPTAINER_NO_SECCOMP:-}" ] || fatal "container creation failed: seccomp requested but not enabled, seccomp library is missing or too old"
             # Read on the host, before any container exists; never skipped.
             [ -r "$profile" ] || fatal "container creation failed: open $profile: no such file or directory"
+            # And parsed there: one that is empty or is not JSON starts
+            # nothing. (`{}` is JSON, and starts a container with no filter.)
+            case "$(tr -d ' \n\t' < "$profile" | cut -c1)" in
+                '{') ;;
+                *) fatal "decoding seccomp profile failed: invalid character or unexpected end of JSON input" ;;
+            esac
             ;;
     esac
 
@@ -399,7 +405,8 @@ exec|run)
             case "${profile##*/}" in
                 *nested*) [ -z "${FAKE_APPTAINER_NO_USERNS:-}" ] && exit 0 ;;
             esac
-            printf 'unshare: unshare failed: Operation not permitted\n' >&2
+            # "silent": refused, and nothing said of it.
+            [ "${FAKE_APPTAINER_NO_USERNS:-}" = silent ] || printf 'unshare: unshare failed: Operation not permitted\n' >&2
             exit 1 ;;
         'claude auth status --text')
             if [ -n "${FAKE_APPTAINER_AUX_TTY:-}" ]; then

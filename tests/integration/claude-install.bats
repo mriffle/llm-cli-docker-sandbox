@@ -732,6 +732,42 @@ make_v2_installer() {
     assert_file_missing "$(MANIFEST)"
 }
 
+@test "a directory that is given is not said to have been recorded by a relative name" {
+    # The same command again, from the same place: the note said the name
+    # "names no place from here" and that the old place "is left", directly
+    # above the line that updated the launcher there.
+    local old="$REPO_ROOT/tests/fixtures/v1.8.1/claude.sh"
+    mkdir -p "$TESTDIR/first"
+    cd "$TESTDIR/first"
+    run bash "$old" --no-path-edit --prefix tools --src-dir src
+    assert_success
+    run bash "$(installer claude)" --no-path-edit --prefix tools --src-dir src
+    assert_success
+    refute_output_contains 'relative name'
+    grep -q 'git_host_fill' "$TESTDIR/first/tools/claude-sandbox" || fail_with "the launcher where it was asked for was not replaced"
+    run bash "$(installer claude)" --uninstall --prefix tools --src-dir src
+    assert_success
+    refute_output_contains 'relative name'
+    assert_file_missing "$TESTDIR/first/tools/claude-sandbox"
+}
+
+@test "--uninstall of an install recorded by a relative name removes nothing from the usual places either" {
+    # Nothing of that install is in them: a Dockerfile somebody wrote there,
+    # and a program of that name, are theirs. v1.8.1 left both.
+    local old="$REPO_ROOT/tests/fixtures/v1.8.1/claude.sh"
+    mkdir -p "$TESTDIR/first" "$TESTDIR/other" "$HOME/claude-sandbox" "$HOME/.local/bin"
+    cd "$TESTDIR/first"
+    run bash "$old" --no-path-edit --prefix tools --src-dir src
+    assert_success
+    printf 'FROM mine\n' > "$HOME/claude-sandbox/Dockerfile"
+    printf 'mine\n' > "$HOME/.local/bin/claude-sandbox"
+    cd "$TESTDIR/other"
+    run bash "$(installer claude)" --uninstall
+    assert_success
+    [ "$(cat "$HOME/claude-sandbox/Dockerfile")" = 'FROM mine' ] || fail_with "a Dockerfile that is not the installer's was removed"
+    [ "$(cat "$HOME/.local/bin/claude-sandbox")" = mine ] || fail_with "a program that is not the installer's was removed"
+}
+
 @test "--check and --uninstall find what is in a home directory that has moved" {
     local old="$REPO_ROOT/tests/fixtures/v1.8.1/claude.sh" was="$TESTDIR/home-before"
     mkdir -p "$was"

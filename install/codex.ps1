@@ -1044,7 +1044,9 @@ function Invoke-Uninstall {
         $purgeVols = @($script:VolumeBasenames | ForEach-Object { "$_-$(Get-VolumeUser)" })
         if (Test-HaveCommand 'docker') { $purgeVols += @(Get-ProfileVolumes) }
         Warn "-Purge will delete these volumes, including your $script:AgentName login:"
-        foreach ($vol in $purgeVols) { Say "    $vol" }
+        # Not through Say, which -Quiet shuts: the question was then asked of
+        # nothing, and with -Yes the volumes went without being named.
+        foreach ($vol in $purgeVols) { [Console]::Error.WriteLine("    $vol") }
         if (Confirm-Action 'Delete them?') {
             foreach ($vol in $purgeVols) {
                 if (-not (Test-DockerVolume $vol)) { continue }

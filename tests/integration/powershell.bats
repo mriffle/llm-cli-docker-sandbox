@@ -3050,6 +3050,18 @@ EOF
     assert_docker_ran "$HOME/codex-sandbox"
 }
 
+@test "ps: -Uninstall -Purge -Quiet still names the volumes it is about to delete" {
+    # The names went through the door -Quiet shuts: the question was asked
+    # of nothing, and with -Yes the volumes went unnamed. In v1.8.1 too.
+    ps_install claude
+    assert_success
+    ps_install claude -Uninstall -Purge -Quiet -Yes
+    assert_success
+    assert_output_contains 'warning: -Purge will delete these volumes'
+    assert_output_contains '    claude-config-testuser'
+    assert_output_contains '    claude-local-testuser'
+}
+
 @test "ps: -Runtime with nothing for a name is refused, and installs nothing" {
     # Taken for "no runtime was named", it installed; the other installer
     # refuses --runtime= .

@@ -911,6 +911,11 @@ seam must never be a way past a refusal.
   unfiltered session, and doctor said "ok". The nesting probe asks for
   `Seccomp:` in the same container (`apptainer_nest_probe`, `NEST_FILTER`).
   When a protection has two forms, each form is checked where it is used.
+  And a damaged file has more forms than `{}`: one that is gone, empty or
+  not JSON starts no container at all, which was reported as a machine that
+  will not nest. A container that never answers was not started, and that
+  is the filter's failure; only one that answered and then could not make a
+  namespace is the machine's.
 - **`flock` fails for more than one reason.** 1 is "somebody else has it";
   anything else is a filesystem that gives no locks. The session lock took
   every failure for the first: five tries, "cannot create a session
@@ -1036,12 +1041,16 @@ seam must never be a way past a refusal.
 - **What comes before a question is not progress.** The list a purge shows
   went through `say`, which `--quiet` shuts, so `--purge --quiet` asked
   "Delete them?" of nothing, and then deleted what a login's link led to
-  without its ever having been named. Such lines go through `warn_more`.
-- **A link whose far end cannot be entered is not a plain directory.**
-  `led_to` answers nothing for it, and `rm -rf` of the name then takes the
-  link and leaves the login, "removed". A session can close its own login
-  directory (`chmod 000`). `link_unread` tells the case apart, and the purge
-  and `--sandbox-delete-profile` leave such a login and say so.
+  without its ever having been named. Such lines go through `warn_more`,
+  and in PowerShell straight to the error stream, not through `Say`.
+- **A link that cannot be followed is not a plain directory, and not
+  nothing.** `led_to` answers nothing for it, and `rm -rf` of the name then
+  takes the link and leaves the login, "removed". A session can close its
+  own login directory (`chmod 000`). And where the far end cannot even be
+  seen (below a closed directory, or on scratch space this machine does not
+  mount) it is no directory to `-d`: the purge's list passed it over without
+  a word. `link_unread` is every link that leads to no directory from here;
+  the purge and `--sandbox-delete-profile` leave such a login and say so.
 - **A manifest that remembers where the launcher is does not know what a
   typed name runs.** Somebody who installed with `--prefix` under a release
   that forgot it has since upgraded into the default directory, and has two

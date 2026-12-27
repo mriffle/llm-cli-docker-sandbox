@@ -2438,6 +2438,13 @@ EOF
     assert_output_contains '--sandbox-apptainer: apptainer could not start a session that can run Apptainer:'
     assert_output_contains 'unshare: unshare failed: Operation not permitted'
     refute_session
+    # A namespace refused without a word: the container's answer about its
+    # filter is not passed off as the reason.
+    FAKE_APPTAINER_NO_USERNS=silent SANDBOX_APPTAINER=1 launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'the probe container failed without saying why'
+    refute_output_contains 'seccomp='
+    refute_session
     no_session_left
 }
 
@@ -2463,6 +2470,36 @@ EOF
     # Without the flag, a session under the ordinary filter is as it was.
     launch --sandbox-runtime=apptainer
     assert_success
+}
+
+@test "nested: a filter for nested containers that is missing or is not a filter at all is said to be that, and not a machine that will not nest" {
+    # Only `{}` was known for a damaged file. One that is gone, empty or not
+    # JSON was refused too, but as "user namespaces may be switched off",
+    # and doctor ended 0 for it.
+    stage claude '' 1
+    local form
+    for form in gone empty words; do
+        case "$form" in
+            gone)  rm -f "$STATE/seccomp-nested-amd64.json" "$STATE/seccomp-nested-arm64.json" ;;
+            empty) : > "$STATE/seccomp-nested-amd64.json"; : > "$STATE/seccomp-nested-arm64.json" ;;
+            words) echo 'not json' > "$STATE/seccomp-nested-amd64.json"; echo 'not json' > "$STATE/seccomp-nested-arm64.json" ;;
+        esac
+        launch --sandbox-runtime=apptainer --sandbox-apptainer
+        assert_status 1
+        refute_output_contains 'User namespaces may be switched off'
+        assert_output_contains 'A session is not started without it.'
+        case "$form" in
+            gone) assert_output_contains '--sandbox-apptainer: the filter for nested containers cannot be read:' ;;
+            *)    assert_output_contains '--sandbox-apptainer: a container could not be started under the filter for nested containers (FATAL:   decoding seccomp profile failed'
+                  refute_output_contains 'seccomp=' ;;
+        esac
+        refute_session
+        launch --sandbox-runtime=apptainer --sandbox-doctor
+        assert_status 1
+        assert_output_contains '  nested containers   UNAVAILABLE ('
+        refute_output_contains 'are user namespaces switched off'
+    done
+    no_session_left
 }
 
 # ---------------------------------------------------------------------------

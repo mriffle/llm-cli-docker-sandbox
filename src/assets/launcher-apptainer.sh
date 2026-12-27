@@ -1422,7 +1422,7 @@ apptainer_nest_precheck() {
 
 # NEST_FILTER is set when what failed is the filter and not the namespace.
 apptainer_nest_probe() {
-    local out rc=0 under
+    local out rc=0 under file last
     NEST_ERR=''; NEST_FILTER=''
     session_env_reset
     APT_BINDS=()
@@ -1436,21 +1436,26 @@ apptainer_nest_probe() {
     # then works too, and a session was started with no filter at all.
     out=$(apptainer_container exec "${APT_SESSION_FLAGS[@]}" "${APT_MOUNT_ARGS[@]}" "$APT_SIF" \
             sh -c 'sed -n "s/^Seccomp:[[:space:]]*/seccomp=/p" /proc/self/status; exec unshare -Urpfm --mount-proc true' 2>&1) || rc=$?
-    under=$(probe_field "$out" seccomp)
+    file="$(apptainer_state_dir)/seccomp-nested-$(host_arch).json"
+    last=$(printf '%s\n' "$out" | grep -v -e '^[[:space:]]*$' -e '^INFO:' -e '^seccomp=' | tail -1)
     case "$out" in
-        *seccomp=*)
-            if [ "$under" != 2 ]; then
-                NEST_FILTER=1
-                NEST_ERR="a container started with the filter for nested containers is not under it (Seccomp: $under); the file may be damaged: $(apptainer_state_dir)/seccomp-nested-$(host_arch).json"
-                return 1
-            fi ;;
+        *seccomp=*) ;;
+        *)  # The container never got to its first command: it was not
+            # started. That is not a namespace that was refused, which comes
+            # after the answer, and with this filter named the file is the
+            # first thing to look at (one that is not JSON, or is empty).
+            NEST_FILTER=1
+            NEST_ERR="a container could not be started under the filter for nested containers (${last:-apptainer said nothing}); the file is $file"
+            return 1 ;;
     esac
-    if [ "$rc" -eq 0 ]; then
-        # No answer about the filter is not a pass.
-        [ "$under" = 2 ] || { NEST_FILTER=1; NEST_ERR="a container could not be asked whether it is under the filter for nested containers"; return 1; }
-        return 0
+    under=$(probe_field "$out" seccomp)
+    if [ "$under" != 2 ]; then
+        NEST_FILTER=1
+        NEST_ERR="a container started with the filter for nested containers is not under it (Seccomp: $under); the file may be damaged: $file"
+        return 1
     fi
-    NEST_ERR=$(printf '%s\n' "$out" | grep -v -e '^[[:space:]]*$' -e '^INFO:' -e '^seccomp=' | tail -1)
+    [ "$rc" -ne 0 ] || return 0
+    NEST_ERR=$last
     return 1
 }
 
@@ -1459,9 +1464,10 @@ apptainer_nest_probe() {
 apptainer_nest_resolve() {
     local nested normal="$APT_SESS/seccomp.json"
     nested="$(apptainer_state_dir)/seccomp-nested-$(host_arch).json"
-    NEST_ERR=''; NEST_FILTER=''
+    NEST_ERR=''
     if ! cp "$nested" "$APT_SESS/seccomp-nested.json" 2>/dev/null; then
-        NEST_ERR="cannot read $nested"
+        NEST_FILTER=1
+        NEST_ERR="the filter for nested containers cannot be read: $nested"
         return 1
     fi
     APT_SECCOMP="$APT_SESS/seccomp-nested.json"
