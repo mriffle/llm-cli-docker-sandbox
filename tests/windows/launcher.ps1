@@ -105,7 +105,7 @@ try {
     $env:GIT_CONFIG_GLOBAL = Join-Path $work 'gitconfig'
     $env:GIT_TERMINAL_PROMPT = '0'
     $env:FAKE_LOG = Join-Path $work 'record.txt'
-    foreach ($name in @('GH_TOKEN', 'GITHUB_TOKEN', 'SANDBOX_GIT', 'SANDBOX_PROFILE', 'SANDBOX_RUNTIME', 'SANDBOX_WORKDIR', 'GIT_DIR', 'GIT_WORK_TREE')) {
+    foreach ($name in @('GH_TOKEN', 'GITHUB_TOKEN', 'SANDBOX_GIT', 'SANDBOX_PROFILE', 'SANDBOX_RUNTIME', 'SANDBOX_WORKDIR', 'GIT_DIR', 'GIT_WORK_TREE', 'NoDefaultCurrentDirectoryInExePath')) {
         Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
     }
     [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
@@ -188,6 +188,33 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
     }
     Write-Host 'shim: says what is needed where there is no pwsh'
 
+    # From cmd.exe in a project that holds a pwsh.bat. cmd.exe looks for a
+    # program in the current directory before PATH, and `where` does too: the
+    # shim found the project's pwsh and ran it. It has both look on PATH
+    # alone, so here, with no pwsh on PATH, it says what is needed, and
+    # nothing the project holds is run.
+    $cmdExe = Join-Path $env:SystemRoot 'System32\cmd.exe'
+    $shimProj = Join-Path $work 'shimproj'
+    New-Item -ItemType Directory -Force -Path $shimProj | Out-Null
+    $ranPlanted = Join-Path $work 'planted-pwsh-ran'
+    foreach ($n in @('pwsh.bat', 'pwsh.cmd', 'where.bat')) {
+        [IO.File]::WriteAllText((Join-Path $shimProj $n), "@echo ran>>`"$ranPlanted`"`r`n@exit /b 0`r`n")
+    }
+    $env:PATH = Join-Path $env:SystemRoot 'System32'
+    foreach ($agent in @('claude', 'codex')) {
+        $r = Invoke-Child $cmdExe ('/d /c ' + (Q (Join-Path $work "$agent-sandbox.cmd")) + ' --sandbox-version') '' $shimProj
+        if (Test-Path -LiteralPath $ranPlanted) { $env:PATH = $path; throw "the $agent shim ran what the project holds under the name pwsh or where: $($r.Text)" }
+        if ($r.Code -ne 1 -or $r.Text -notmatch 'needs PowerShell 7\.3 or later') { $env:PATH = $path; throw "the $agent shim in a project with a pwsh.bat (exit $($r.Code)): $($r.Text)" }
+    }
+    # That it would have run: cmd.exe as it comes, asked for pwsh in that
+    # directory. Without this, the check above passes on a cmd.exe that never
+    # looks there.
+    $r = Invoke-Child $cmdExe '/d /c pwsh -NoProfile -Command exit' '' $shimProj
+    $env:PATH = $path
+    if (-not (Test-Path -LiteralPath $ranPlanted)) { throw "cmd.exe does not run a pwsh.bat in the current directory even as it comes: $($r.Text)" }
+    Remove-Item -LiteralPath $ranPlanted -Force
+    Write-Host 'shim: a pwsh.bat in the project is not run in place of PowerShell'
+
     if ($old) {
         # A current pwsh on this machine is pointed to; with none, the command
         # that installs one is given.
@@ -248,6 +275,13 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
         if ($r.Code -ne 0 -or $r.Text -notmatch '--sandbox-profile') { throw "$agent launcher: --sandbox-help failed (exit $($r.Code))" }
         Write-Host "$agent launcher: starts"
     }
+
+    # And with a pwsh on PATH, the shim starts that one from such a project.
+    $env:PATH = (Split-Path -Parent $engine) + ';' + (Join-Path $env:SystemRoot 'System32')
+    $r = Invoke-Child $cmdExe ('/d /c ' + (Q (Join-Path $work 'claude-sandbox.cmd')) + ' --sandbox-version') '' $shimProj
+    $env:PATH = $path
+    if ($r.Code -ne 0 -or $r.Text.Trim() -ne $want -or (Test-Path -LiteralPath $ranPlanted)) { throw "the shim in a project with a pwsh.bat, and a pwsh on PATH (exit $($r.Code)): $($r.Text)" }
+    Write-Host 'shim: starts the pwsh on PATH from a project that holds another'
 
     # A project whose own git settings are written to do harm: a name with a
     # quote in it, which once ended the argument and made options of the rest
@@ -412,6 +446,27 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
         if (Test-Path -LiteralPath $marker) { throw "at a drive's root, the helper the project names was run: $($r.Text) $($doc.Text)" }
         if ($r.Code -ne 7 -or $r.Text -notmatch 'no credential stored for example\.invalid') { throw "a launch at a drive's root (exit $($r.Code)): $($r.Text)" }
         Write-Host "git credential: nor is it for a project that is the root of a drive ($drive)"
+    }
+
+    # The project on a network share. PowerShell's name for such a directory
+    # is not the file system's (Microsoft.PowerShell.Core\FileSystem::\\server\...),
+    # and docker was handed PowerShell's. This machine's own drive, as the
+    # share Windows makes of it, stands in for one where the account may use it.
+    $uncProj = '\\localhost\' + $work.Substring(0, 1) + '$' + $work.Substring(2) + '\uncproj'
+    New-Item -ItemType Directory -Force -Path (Join-Path $work 'uncproj') | Out-Null
+    if ($work -notmatch '^[A-Za-z]:\\' -or -not (Test-Path -LiteralPath $uncProj)) {
+        Write-Host "note: this account cannot reach its drive as a share ($uncProj); a project on a share was not tried"
+    } else {
+        Clear-Record
+        $r = Invoke-Child $engine ('-NoProfile -ExecutionPolicy Bypass -Command ' + (Q "Set-Location -LiteralPath '$uncProj'; & '$claude'; exit `$LASTEXITCODE"))
+        if ($r.Code -ne 7 -or $r.Text -match 'cannot mirror') { throw "a launch from a share (exit $($r.Code)): $($r.Text)" }
+        $rec = Get-Record
+        $mount = @($rec | Where-Object { $_ -like 'arg *uncproj:*' })
+        if ($mount.Count -ne 1 -or $mount[0] -notmatch '^arg \\\\localhost\\[A-Za-z]\$\\.*\\uncproj:/mnt/unc/localhost/[A-Za-z]\$/.*/uncproj$' -or
+            @($rec | Where-Object { $_ -like '*FileSystem::*' }).Count -gt 0) {
+            throw "from a share, the project's mount was: $($mount -join ' | ')"
+        }
+        Write-Host 'launch: from a network share, docker is handed the share''s own path'
     }
 
     # A credential helper kept under a directory with an accented letter, and a

@@ -2,8 +2,13 @@
 rem Shim so `codex-sandbox` works from cmd.exe and never trips execution policy.
 rem Installed by the agent-sandbox installer (v@@VERSION@@).
 setlocal
+rem cmd.exe looks for a program in the current directory before PATH, and the
+rem current directory is the project: a pwsh.bat left there would be run in
+rem place of PowerShell. With this set it looks on PATH alone, for `where` too,
+rem and $PATH: has `where` itself do the same.
+set "NoDefaultCurrentDirectoryInExePath=1"
 set "SANDBOX_PS1=%~dp0codex-sandbox.ps1"
-where pwsh >nul 2>nul
+where $PATH:pwsh >nul 2>nul
 if %ERRORLEVEL%==0 (
   pwsh -NoProfile -ExecutionPolicy Bypass -File "%SANDBOX_PS1%" %*
 ) else (

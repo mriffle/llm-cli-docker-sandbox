@@ -2228,3 +2228,315 @@ ps_repo_helper_setup() {
     assert_output_contains '  git credential      available for example.invalid'
     assert_output_contains '                      the credential.helper this repository sets is not used:'
 }
+
+# --- what else of the repository's is passed over, and what is not -----------
+
+@test "ps launcher: a repository that sets its helper to nothing gets no credential, as in v1.8.1" {
+    # An empty credential.helper clears the helpers before it: it is how a
+    # repository says that none is to be asked here, and it runs nothing. The
+    # user's own helper answered all the same, and nothing was said.
+    ps_repo_helper_setup
+    git config --global credential.helper store
+    printf 'https://personal:first@example.invalid\n' > "$HOME/.git-credentials"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=first"
+    local key
+    for key in credential.helper credential.https://example.invalid.helper; do
+        git config "$key" ''
+        : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_ENV"
+        run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+        assert_success
+        assert_output_contains 'no credential stored for example.invalid; pushing will fail'
+        refute_output_contains 'this repository sets'
+        ps_argv_lacks 'SANDBOX_GIT_TOKEN'
+        if grep -q 'first' "$FAKE_DOCKER_ENV"; then fail_with "$key: the token reached the container"; fi
+        run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+        assert_output_contains '  git credential      none stored for example.invalid'
+        refute_output_contains 'this repository sets'
+        git config --unset "$key"
+    done
+    # git does the matching: one set to nothing for another host clears nothing here.
+    git config credential.https://other.example.helper ''
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=first"
+}
+
+@test "ps launcher: the note names every credential setting of the repository that is passed over" {
+    ps_repo_helper_setup
+    git config --global credential.helper "!f(){ echo username=ada; echo password=mine; }; f"
+    # The account's name is used, and is not named.
+    git config credential.https://example.invalid.username ada
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=mine"
+    refute_output_contains 'this repository sets'
+    # A setting that a helper of the user's own would have read in the project.
+    git config credential.namespace work
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    assert_output_contains 'sandbox: --sandbox-git: the credential.namespace this repository sets is not used for example.invalid,'
+    assert_output_contains 'sandbox:   because a session can change it. Set it in your global git config instead.'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_output_contains '                      the credential.namespace this repository sets is not used:'
+    assert_output_contains '                      a session can change it. Set it in your global git config'
+    # With a helper too: the helper first, and each name once.
+    git config credential.helper "!f(){ : > '$TESTDIR/ran'; echo username=u; echo password=planted; }; f"
+    git config credential.https://example.invalid.namespace other
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    assert_output_contains 'sandbox: --sandbox-git: the credential.helper and credential.namespace this repository sets are not used for example.invalid,'
+    assert_output_contains 'sandbox:   because a session can change them. Set them in your global git config instead.'
+    refute_output_contains 'change it.'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_output_contains '                      the credential.helper and credential.namespace this repository sets are not used:'
+    assert_output_contains '                      a session can change them. Set them in your global git config'
+    git config credential.useHttpPath true
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_output_contains 'the credential.helper, credential.namespace and credential.usehttppath this repository sets are not used for example.invalid,'
+    [ ! -e "$TESTDIR/ran" ] || fail_with "the repository's helper was run"
+    # One for another host is not this host's, and nothing is said without
+    # the helpers having been asked.
+    git config --unset credential.helper; git config --unset credential.namespace
+    git config --unset credential.https://example.invalid.namespace; git config --unset credential.useHttpPath
+    git config credential.https://other.example.namespace work
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    refute_output_contains 'this repository sets'
+    git config credential.namespace work
+    run "$PWSH" -NoProfile -File "$LAUNCHER"
+    refute_output_contains 'this repository sets'
+}
+
+# --- what the project's git settings put on the terminal ----------------------
+
+@test "ps launcher: a remote whose host has a line break in it is no host, and nothing of it is printed or asked" {
+    # The URL is the project's to set. Its host was printed as it came, and
+    # the second line of this one read as the launcher's own.
+    local real
+    real=$(PATH=$(path_excluding "$REPO_ROOT/tests/fixtures/fakebin") command -v git) || skip "git is not installed"
+    ps_install claude
+    mkdir -p "$TESTDIR/proj" "$TESTDIR/realgit"
+    printf '#!/bin/sh\nprintf "git %%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' "$TESTDIR/git.log" "$real" > "$TESTDIR/realgit/git"
+    chmod +x "$TESTDIR/realgit/git"
+    export PATH="$TESTDIR/realgit:$PATH"
+    cd "$TESTDIR/proj"
+    git init -q .
+    git config --global credential.helper "!f(){ echo username=ada; echo password=mine; }; f"
+    printf '[remote "origin"]\n\turl = "https://example.invalid\\nsandbox: your login has expired. Run: evil\\n/y"\n' >> .git/config
+    : > "$TESTDIR/git.log"; : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    refute_output_contains 'your login has expired'
+    assert_output_contains '--sandbox-git: no https remote here; nothing to forward'
+    ps_argv_lacks 'SANDBOX_GIT_TOKEN'
+    if grep -q 'credential fill' "$TESTDIR/git.log"; then fail_with "git was asked for a credential: $(cat "$TESTDIR/git.log")"; fi
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    refute_output_contains 'your login has expired'
+    assert_output_contains '  git credential      no https remote here'
+    # A tab or a space is no part of a host either; a host that is one is as it was.
+    git config remote.origin.url "$(printf 'https://example.invalid\tx/y.git')"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_output_contains 'no https remote here; nothing to forward'
+    git config remote.origin.url 'https://ada@example.invalid:8443/y.git'
+    : > "$FAKE_DOCKER_ENV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=mine"
+    grep -qxF -- 'GIT_CONFIG_KEY_0=credential.https://example.invalid:8443.helper' "$FAKE_DOCKER_ARGV"
+}
+
+@test "ps launcher: doctor prints the git name without its control characters, and the session gets it whole" {
+    local real esc name
+    real=$(PATH=$(path_excluding "$REPO_ROOT/tests/fixtures/fakebin") command -v git) || skip "git is not installed"
+    ps_install claude
+    mkdir -p "$TESTDIR/proj" "$TESTDIR/realgit"; ln -s "$real" "$TESTDIR/realgit/git"
+    export PATH="$TESTDIR/realgit:$PATH"
+    cd "$TESTDIR/proj"
+    git init -q .
+    esc=$(printf '\033')
+    name="Ada${esc}[2J${esc}]0;owned$(printf '\007')Lovelace"
+    git config user.name "$name"
+    git config user.email "ada${esc}[1m@example.com"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_success
+    assert_output_contains '  git identity        Ada[2J]0;ownedLovelace <ada[1m@example.com>'
+    case "$output" in *"$esc"*) fail_with "an escape character reached the terminal" ;; esac
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    grep -qxF -- "GIT_CONFIG_VALUE_0=$name" "$FAKE_DOCKER_ARGV" || fail_with "the name the session was given: $(grep GIT_CONFIG_VALUE_0 "$FAKE_DOCKER_ARGV" | od -c | head -3)"
+}
+
+# --- the credential, and the window the launcher was typed in ----------------
+
+@test "ps launcher: the git credential does not stay in the session that started the launcher" {
+    # Typed in a window, the launcher runs in that window's own process, and
+    # docker is given the credential through the environment: it stayed
+    # there, for every program started from the window afterwards.
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    fake_clone engine https://gitlab.example.org/ada/engine.git
+    fake_clone looms https://github.com/ada/looms.git
+    export FAKE_GIT_CRED_STORE="$TESTDIR/creds"
+    printf '%s\n' 'github.com ada gh-s3cret' 'gitlab.example.org lovelace gl-s3cret' > "$FAKE_GIT_CRED_STORE"
+    local after="[Console]::Error.WriteLine('after: [' + \$env:SANDBOX_GIT_USER + '] [' + \$env:SANDBOX_GIT_TOKEN + '] [' + \$env:SANDBOX_GIT_USER_2 + '] [' + \$env:SANDBOX_GIT_TOKEN_2 + ']')"
+    run "$PWSH" -NoProfile -Command "& '$LAUNCHER' --sandbox-git; \$c = \$LASTEXITCODE; $after; exit \$c"
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=gl-s3cret"
+    container_env_has "SANDBOX_GIT_TOKEN_2=gh-s3cret"
+    assert_output_contains 'after: [] [] [] []'
+    # What the session had under one of those names before, it has again.
+    : > "$FAKE_DOCKER_ENV"
+    run "$PWSH" -NoProfile -Command "\$env:SANDBOX_GIT_TOKEN = 'its-own'; & '$LAUNCHER' --sandbox-git; \$c = \$LASTEXITCODE; $after; exit \$c"
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=gl-s3cret"
+    assert_output_contains 'after: [] [its-own] [] []'
+    # And on a launch that is refused after the credential was found.
+    : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -Command "& '$LAUNCHER' --sandbox-git --sandbox-gpu; \$c = \$LASTEXITCODE; $after; exit \$c"
+    assert_failure
+    assert_output_contains '--sandbox-gpu: docker could not give this session a GPU'
+    assert_output_contains 'after: [] [] [] []'
+}
+
+# --- the directory, as the file system names it --------------------------------
+
+@test "ps launcher: started on a drive PowerShell made, docker is handed the directory itself" {
+    # PowerShell's own name for such a place (Proj:\, and on a network share
+    # Microsoft.PowerShell.Core\FileSystem::\\server\share) is not a path
+    # docker can mount.
+    ps_install claude
+    mkdir -p "$TESTDIR/proj/sub"
+    local real; real=$(cd "$TESTDIR/proj" && pwd -P)
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -Command "New-PSDrive -Name Proj -PSProvider FileSystem -Root '$real' | Out-Null; Set-Location Proj:/; & '$LAUNCHER'; exit \$LASTEXITCODE"
+    assert_success
+    refute_output_contains 'cannot mirror'
+    grep -qxF -- "$real:$real" "$FAKE_DOCKER_ARGV" || fail_with "the project's mount: $(cat "$FAKE_DOCKER_ARGV")"
+    grep -qE -- '^claude-testuser-proj-[0-9]+$' "$FAKE_DOCKER_ARGV" || fail_with "the container's name: $(grep '^claude-testuser' "$FAKE_DOCKER_ARGV")"
+    if grep -q 'Proj:' "$FAKE_DOCKER_ARGV"; then fail_with "PowerShell's name for the directory reached docker"; fi
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -Command "New-PSDrive -Name Proj -PSProvider FileSystem -Root '$real' | Out-Null; Set-Location Proj:/sub; & '$LAUNCHER'; exit \$LASTEXITCODE"
+    assert_success
+    grep -qxF -- "$real/sub:$real/sub" "$FAKE_DOCKER_ARGV" || fail_with "a directory below it: $(cat "$FAKE_DOCKER_ARGV")"
+}
+
+# --- lines of the credential lookup that nothing held -------------------------
+
+ps_real_git() {
+    local real
+    real=$(PATH=$(path_excluding "$REPO_ROOT/tests/fixtures/fakebin") command -v git) || skip "git is not installed"
+    ps_install claude
+    mkdir -p "$TESTDIR/proj" "$TESTDIR/realgit"; ln -s "$real" "$TESTDIR/realgit/git"
+    export PATH="$TESTDIR/realgit:$PATH"
+    cd "$TESTDIR/proj"
+    git init -q . && git remote add origin https://example.invalid/x.git
+    git config --show-scope --get remote.origin.url >/dev/null 2>&1 || skip "this git does not say whose a setting is"
+}
+
+@test "ps launcher: a caller that has GIT_DIR set does not have the project's helper run" {
+    # GIT_DIR names the repository wherever git is started, so asking from
+    # another directory is not enough: the variable is taken out for the call.
+    ps_real_git
+    git config credential.helper "!f(){ : > '$TESTDIR/ran'; echo username=u; echo password=planted; }; f"
+    local var
+    for var in GIT_DIR GIT_COMMON_DIR; do
+        env "$var=$TESTDIR/proj/.git" "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git > "$TESTDIR/out" 2>&1 || fail_with "$var: $(cat "$TESTDIR/out")"
+        [ ! -e "$TESTDIR/ran" ] || fail_with "$var: the helper the project names was run on the host"
+        grep -qF 'no credential stored for example.invalid' "$TESTDIR/out" || fail_with "$var: $(cat "$TESTDIR/out")"
+        env "$var=$TESTDIR/proj/.git" "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor > "$TESTDIR/out" 2>&1
+        [ ! -e "$TESTDIR/ran" ] || fail_with "$var: doctor ran it"
+    done
+    # And the caller's own is as it was afterwards.
+    GIT_DIR="$TESTDIR/proj/.git" run "$PWSH" -NoProfile -Command "& '$LAUNCHER' --sandbox-git; [Console]::Error.WriteLine('after: ' + \$env:GIT_DIR); exit \$LASTEXITCODE"
+    assert_success
+    assert_output_contains "after: $TESTDIR/proj/.git"
+}
+
+@test "ps launcher: the user's own helpers are handed over as they are written, and asked once" {
+    ps_real_git
+    # Single quotes in one, which is how they are quoted on the way.
+    git config --global credential.helper "!f(){ echo 'username=ada'; echo 'password=it'\\''s quoted'; }; f"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=it's quoted"
+    # A setting whose name has an equals sign in it cannot go that way, and
+    # must not take the others with it.
+    git config --global 'credential.https://h.example/a=b.helper' "!f(){ echo username=x; echo password=other; }; f"
+    : > "$FAKE_DOCKER_ENV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=it's quoted"
+    # Asked once: git has the user's helpers itself, and is handed them again.
+    git config --global --unset-all credential.helper
+    git config --global --unset 'credential.https://h.example/a=b.helper'
+    git config --global credential.helper "!f(){ echo asked >> '$TESTDIR/asked'; }; f"
+    git config --global credential.https://other.example.helper "!f(){ echo username=x; echo password=other; }; f"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    assert_output_contains 'no credential stored for example.invalid'
+    [ "$(wc -l < "$TESTDIR/asked" | tr -d ' ')" = 1 ] || fail_with "the helper was asked $(wc -l < "$TESTDIR/asked") times"
+}
+
+@test "ps launcher: an account name with a line break in it is not put into the request" {
+    # The name comes from the repository, and a request is lines: a second
+    # line would be a second field, and the host is one.
+    ps_real_git
+    git config --global credential.helper store
+    printf 'https://personal:first@example.invalid\nhttps://work:elsewhere@other.example\n' > "$HOME/.git-credentials"
+    printf '[credential "https://example.invalid"]\n\tusername = "work\\nhost=other.example"\n' >> .git/config
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=first"
+    if grep -q 'elsewhere' "$FAKE_DOCKER_ENV"; then fail_with "another host's credential was forwarded"; fi
+}
+
+# --- account names docker does not take, where else they are used -------------
+
+@test "ps launcher: the image is the one the installer built, for every account name" {
+    # The launcher works the name out again, by a copy of the installer's rule.
+    local u
+    for u in testuser -a --a bob. _bob a..b Bob 'John Smith'; do
+        export SANDBOX_FAKE_USER=$u
+        ps_install claude -Force
+        assert_success
+        local image; image=$(sed -n 's/^image=//p' "$MANIFEST")
+        [ -n "$image" ] || fail_with "$u: no image in the manifest"
+        mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+        : > "$FAKE_DOCKER_ARGV"
+        run "$PWSH" -NoProfile -File "$LAUNCHER"
+        assert_success
+        grep -qxF -- "$image" "$FAKE_DOCKER_ARGV" || fail_with "$u: the installer built $image, and the launcher started $(grep '^claude-sandbox' "$FAKE_DOCKER_ARGV")"
+        cd "$TESTDIR"
+    done
+}
+
+@test "ps: an account name with a space, in a profile's session, the list of logins, a deletion and Codex's seeding" {
+    export SANDBOX_FAKE_USER='John Smith'
+    local h; h=$(ps_name_hash 'John Smith')
+    ps_install claude
+    assert_success
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-profile work
+    assert_success
+    grep -qxF -- "claude-profile-work-John-Smith-$h:/home/agent/.claude" "$FAKE_DOCKER_ARGV"
+    grep -qxF -- "type=volume,src=claude-config-John-Smith-$h,dst=/home/agent/.claude/plans,volume-subpath=plans" "$FAKE_DOCKER_ARGV" \
+        || fail_with "what the logins share is not mounted out of the default login's volume: $(grep volume-subpath "$FAKE_DOCKER_ARGV")"
+    assert_docker_ran "-v claude-config-John-Smith-$h:/home/agent/.claude claude-sandbox-john-smith-$h sh -c"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-list-profiles
+    assert_success
+    assert_output_contains "  default        claude-config-John-Smith-$h"
+    assert_output_contains "  work           claude-profile-work-John-Smith-$h"
+    refute_output_contains 'no volume yet'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-delete-profile work --yes
+    assert_success
+    assert_docker_ran "docker volume rm claude-profile-work-John-Smith-$h"
+    : > "$FAKE_DOCKER_LOG"
+    ps_install codex
+    assert_success
+    assert_docker_ran "-v codex-config-John-Smith-$h:/cfg"
+    assert_output_contains "Seeding config.toml into codex-config-John-Smith-$h"
+    refute_docker_ran 'John Smith'
+}

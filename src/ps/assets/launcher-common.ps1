@@ -224,7 +224,7 @@ function Compare-SandboxVersion {
 
 # Docker demands [a-zA-Z0-9][a-zA-Z0-9_.-]* — project directories do not.
 function Get-ProjectSlug {
-    $leaf = Split-Path -Leaf (Get-Location).Path
+    $leaf = Split-Path -Leaf (Get-Location).ProviderPath
     if (-not $leaf) { $leaf = 'root' }
     return ($leaf -replace '[^a-zA-Z0-9_.-]', '-')
 }
@@ -238,9 +238,19 @@ function Get-ProjectSlug {
 # carries the full note; this is the same mechanism with Windows paths
 # translated.
 
+# The directory as the file system names it, which is what docker is handed.
+# PowerShell's own name for it is another thing on a network share
+# (Microsoft.PowerShell.Core\FileSystem::\\server\share\p) and on a drive made
+# with New-PSDrive (Proj:\): docker can use neither, and the project was
+# mounted from a path that is not one. At the top of such a drive the file
+# system's name ends in a separator, which is no part of the directory's name:
+# the path is what the agent knows the project by.
 function Get-HostWorkdir {
     if ($env:SANDBOX_FAKE_PWD) { return $env:SANDBOX_FAKE_PWD }
-    return (Get-Location).Path
+    $p = (Get-Location).ProviderPath.TrimEnd('\', '/')
+    if ($p -match '^[A-Za-z]:$') { $p += '\' }   # a bare drive root
+    if (-not $p) { $p = '/' }
+    return $p
 }
 
 # C:\Users\x\p -> /mnt/c/Users/x/p — the form WSL itself uses, so the same
@@ -394,7 +404,12 @@ function Get-GitUrlHost {
     if ($Url -notmatch '^https?://') { return '' }
     $rest = $Url -replace '^https?://', ''
     $hostPart = ($rest -split '/')[0]
-    return ($hostPart -replace '^.*@', '')
+    $h = ($hostPart -replace '^.*@', '')
+    # No host has white space or a control character in it. The URL is the
+    # project's to set, and the host is printed: one with a line break in it
+    # put a line of its own on the terminal, in this launcher's voice.
+    if ($h -match '[\s\p{Cc}]') { return '' }
+    return $h
 }
 
 # The hosts a credential could be forwarded for; the mirror of git_find_hosts
@@ -427,35 +442,57 @@ function Get-GitOriginHosts {
     return ,$found
 }
 
-# The credential settings git has here, of the scopes named, each as
-# "key`nvalue". The user's own are system, global and command; the
-# repository's are local and worktree. Nothing from a git that cannot say whose
-# a setting is.
+# The credential settings git has here, in the order git has them, each with
+# the scope git gives it: system, global and command are the user's own, local
+# and worktree the repository's. Value is $null for a setting with no value at
+# all. Nothing from a git that cannot say whose a setting is.
 function Get-GitCredentialSettings {
-    param([string[]]$Scopes)
     $text = (Invoke-Git { & git config --show-scope -z --get-regexp '^credential\.' 2>$null }) -join "`n"
     $fields = @($text -split "`0")
     for ($i = 0; $i + 1 -lt $fields.Count; $i += 2) {
-        if ($fields[$i] -cin $Scopes) { $fields[$i + 1] }
+        $entry = $fields[$i + 1]
+        $nl = $entry.IndexOf([char]10)
+        if ($nl -lt 0) { @{ Scope = $fields[$i]; Key = $entry; Value = $null } }
+        else { @{ Scope = $fields[$i]; Key = $entry.Substring(0, $nl); Value = $entry.Substring($nl + 1) } }
     }
 }
 
-# True when the repository sets a credential helper of its own that git would
-# have asked for this host: one for every host, or one under a URL that names
-# this one. Get-GitCredential passes such a helper over, and whoever set it on
-# purpose has to be told. The mirror of git_repo_helper in the shell launcher.
-function Test-GitRepoHelper {
+# The credential settings of the repository's own that Get-GitCredential passes
+# over and that git would have used for this host: each as credential.<name>,
+# once, the helper first. Whoever set one on purpose has to be told, or all
+# they see is another answer than before. A setting under a URL counts when
+# the URL names this host. Two are not passed over, and are not named: the
+# account's name (credential.<url>.username), and a helper set to nothing.
+# The shell launcher has the same rule, and the same words for it.
+function Get-GitRepoPassedOver {
     param([string]$GitHost)
-    foreach ($entry in @(Get-GitCredentialSettings @('local', 'worktree'))) {
-        $nl = $entry.IndexOf([char]10)
-        # An empty value clears the list, and is no helper.
-        if ($nl -lt 1 -or $nl + 1 -ge $entry.Length) { continue }
-        $key = $entry.Substring(0, $nl)
-        if ($key -ceq 'credential.helper') { return $true }
-        if ($key.StartsWith('credential.', [StringComparison]::Ordinal) -and $key.EndsWith('.helper', [StringComparison]::Ordinal) -and
-            $key.Contains($GitHost)) { return $true }
+    $helper = $false
+    $names = @()
+    foreach ($s in @(Get-GitCredentialSettings)) {
+        if ($s.Scope -cnotin @('local', 'worktree')) { continue }
+        $var = $s.Key.Substring($s.Key.LastIndexOf('.') + 1).ToLowerInvariant()
+        $url = ''
+        if ($s.Key.Length -gt 'credential.'.Length + $var.Length) {
+            $url = $s.Key.Substring('credential.'.Length, $s.Key.Length - 'credential.'.Length - $var.Length - 1)
+        }
+        if ($url -and -not $url.Contains($GitHost)) { continue }
+        if ($var -ceq 'username') { continue }
+        if ($var -ceq 'helper') {
+            if ($s.Value) { $helper = $true }
+            continue
+        }
+        if ($names -cnotcontains "credential.$var") { $names += "credential.$var" }
     }
-    return $false
+    if ($helper) { 'credential.helper' }
+    foreach ($name in $names) { $name }
+}
+
+# "credential.helper this repository sets is", or with more than one name,
+# "credential.helper and credential.namespace this repository sets are".
+function Get-GitPassedOverText {
+    param([string[]]$Names)
+    if ($Names.Count -eq 1) { return "$($Names[0]) this repository sets is" }
+    return (($Names[0..($Names.Count - 2)] -join ', ') + " and $($Names[-1]) this repository sets are")
 }
 
 # Said only when git's helpers were asked: a token from the environment or
@@ -463,9 +500,12 @@ function Test-GitRepoHelper {
 $script:GitHelpersAsked = $false
 function Write-GitRepoHelperNote {
     param([string]$GitHost)
-    if (-not $script:GitHelpersAsked -or -not (Test-GitRepoHelper $GitHost)) { return }
-    Write-Note "--sandbox-git: the credential.helper this repository sets is not used for $GitHost,"
-    Write-Note "  because a session can change it. Set it in your global git config instead."
+    if (-not $script:GitHelpersAsked) { return }
+    $names = @(Get-GitRepoPassedOver $GitHost)
+    if ($names.Count -eq 0) { return }
+    $it = if ($names.Count -gt 1) { 'them' } else { 'it' }
+    Write-Note "--sandbox-git: the $(Get-GitPassedOverText $names) not used for $GitHost,"
+    Write-Note "  because a session can change $it. Set $it in your global git config instead."
 }
 
 # Set a variable of this process's environment, or remove it when Value is
@@ -533,15 +573,21 @@ function Get-GitCredential {
         $user = (Invoke-Git { & git config --get-urlmatch credential.username "https://$GitHost" 2>$null } | Out-String).Trim()
         $ask = "protocol=https`nhost=$GitHost`n"
         if ($user -and $user -notmatch '[\r\n]') { $ask += "username=$user`n" }
-        # The empty value first, so that no helper is asked twice.
+        # The empty value first, so that no helper is asked twice. Then the
+        # user's own, and of the repository's only a helper set to nothing:
+        # that runs nothing, and is how a repository says that the helpers
+        # before it are not to be asked here. Left out, a repository that had
+        # said so was answered by the user's helper all the same.
         $params = @("'credential.helper='")
-        foreach ($entry in @(Get-GitCredentialSettings @('system', 'global', 'command'))) {
-            $nl = $entry.IndexOf([char]10)
-            if ($nl -lt 1) { continue }
-            $key = $entry.Substring(0, $nl)
+        foreach ($s in @(Get-GitCredentialSettings)) {
+            if ($null -eq $s.Value) { continue }
+            if ($s.Scope -cnotin @('system', 'global', 'command')) {
+                if ($s.Scope -cnotin @('local', 'worktree') -or $s.Value -ne '') { continue }
+                if (-not $s.Key.EndsWith('.helper', [StringComparison]::Ordinal)) { continue }
+            }
             # git splits this form at the first equals sign.
-            if ($key.Contains('=')) { continue }
-            $params += "'" + ($key + '=' + $entry.Substring($nl + 1)).Replace("'", "'\''") + "'"
+            if ($s.Key.Contains('=')) { continue }
+            $params += "'" + ($s.Key + '=' + $s.Value).Replace("'", "'\''") + "'"
         }
         if ($params.Count -gt 1) {
             if ($env:GIT_CONFIG_PARAMETERS) { $params = @($env:GIT_CONFIG_PARAMETERS) + $params }
@@ -563,6 +609,22 @@ function Get-GitCredential {
     }
     if ($p) { return @($u, $p) }
     return @()
+}
+
+# A credential is put into this process's environment for docker to copy, and
+# this process is the window the launcher's name was typed in: left there, the
+# token was in the environment of everything started from that window
+# afterwards. So what each variable held before is kept, and Clear-GitSecrets
+# puts it back when docker has returned.
+$script:GitSecrets = @{}
+function Set-GitSecret {
+    param([string]$Name, [string]$Value)
+    if (-not $script:GitSecrets.ContainsKey($Name)) { $script:GitSecrets[$Name] = [Environment]::GetEnvironmentVariable($Name) }
+    Set-ProcessVariable $Name $Value
+}
+function Clear-GitSecrets {
+    foreach ($name in @($script:GitSecrets.Keys)) { Set-ProcessVariable $name $script:GitSecrets[$name] }
+    $script:GitSecrets = @{}
 }
 
 function Get-GitEnvArgs {
@@ -608,8 +670,8 @@ function Get-GitEnvArgs {
             # environment it inherits. `-e NAME=value` would put the token
             # on docker's command line, which other users can read for as
             # long as the session runs.
-            Set-Item -Path "Env:SANDBOX_GIT_USER$sfx" -Value $cred[0]
-            Set-Item -Path "Env:SANDBOX_GIT_TOKEN$sfx" -Value $cred[1]
+            Set-GitSecret "SANDBOX_GIT_USER$sfx" $cred[0]
+            Set-GitSecret "SANDBOX_GIT_TOKEN$sfx" $cred[1]
             $envArgs += @('-e', "SANDBOX_GIT_USER$sfx", '-e', "SANDBOX_GIT_TOKEN$sfx")
             $envArgs += @('-e', "GIT_CONFIG_KEY_$n=credential.https://$gitHost.helper",
                           '-e', "GIT_CONFIG_VALUE_$n=$(Get-GitCredHelper $sfx)")
@@ -969,18 +1031,24 @@ function Invoke-Container {
     # --init puts docker-init (tini) at PID 1, so processes orphaned inside the
     # container are reaped. With the agent at PID 1 they stayed zombies, since
     # neither Claude Code nor node reaps children it did not spawn.
-    $dockerArgs = @(
-        'run', '-it', '--rm', '--init',
-        '--name', $name,
-        '-v', "$(Get-HostWorkdir):$workdir",
-        '-w', $workdir
-    ) + $MountArgs + @($script:HostMountArgs) + @(Get-GitEnvArgs) + @(Get-GpuArgs) + @(Get-NestArgs) + @(
-        '--cap-drop=ALL',
-        '--security-opt=no-new-privileges',
-        $Image, $AgentBin
-    ) + $Passthrough
-    & docker @dockerArgs
-    exit $LASTEXITCODE
+    # The finally is for the credential, on every way out of here: a refusal
+    # after it was found (the GPU, nesting) as well as docker's own return.
+    try {
+        $dockerArgs = @(
+            'run', '-it', '--rm', '--init',
+            '--name', $name,
+            '-v', "$(Get-HostWorkdir):$workdir",
+            '-w', $workdir
+        ) + $MountArgs + @($script:HostMountArgs) + @(Get-GitEnvArgs) + @(Get-GpuArgs) + @(Get-NestArgs) + @(
+            '--cap-drop=ALL',
+            '--security-opt=no-new-privileges',
+            $Image, $AgentBin
+        ) + $Passthrough
+        & docker @dockerArgs
+        exit $LASTEXITCODE
+    } finally {
+        Clear-GitSecrets
+    }
 }
 
 # Overridden by codex-sandbox.ps1, which has no self-updater to lean on.
@@ -1204,8 +1272,10 @@ function Show-Doctor {
         $n = Get-GitConfigValue 'user.name'
         $e = Get-GitConfigValue 'user.email'
         if ($n -or $e) {
-            $nn = if ($n) { $n } else { '?' }
-            $ee = if ($e) { $e } else { '?' }
+            # Printed without its control characters: both are the project's
+            # to set, and a terminal obeys what it is sent.
+            $nn = if ($n) { $n -replace '\p{Cc}', '' } else { '?' }
+            $ee = if ($e) { $e -replace '\p{Cc}', '' } else { '?' }
             Write-Host "  git identity        $nn <$ee>"
         } else {
             Write-Host "  git identity        NONE configured — commits will fail"
@@ -1225,9 +1295,12 @@ function Show-Doctor {
             } else {
                 Write-Host "  git credential      none stored for $gitHost$below"
             }
-            if ($script:GitHelpersAsked -and (Test-GitRepoHelper $gitHost)) {
-                Write-Host "                      the credential.helper this repository sets is not used:"
-                Write-Host "                      a session can change it. Set it in your global git config"
+            $passed = @()
+            if ($script:GitHelpersAsked) { $passed = @(Get-GitRepoPassedOver $gitHost) }
+            if ($passed.Count -gt 0) {
+                $it = if ($passed.Count -gt 1) { 'them' } else { 'it' }
+                Write-Host "                      the $(Get-GitPassedOverText $passed) not used:"
+                Write-Host "                      a session can change $it. Set $it in your global git config"
             }
         }
     }
