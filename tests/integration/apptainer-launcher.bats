@@ -2367,7 +2367,9 @@ EOF
     # One that is open is still closed.
     chmod 2750 "$STATE/claude-config"
     launch --sandbox-runtime=apptainer
-    assert_output_contains 'was open to other users (mode 2750); it is private again'
+    # (BSD's stat gives the three low digits alone.)
+    printf '%s\n' "$output" | grep -E -q 'was open to other users \(mode 2?750\); it is private again' \
+        || fail_with "a directory that is open to its group was not closed, or not said to be"
 }
 
 @test "doctor: each missing protection is named, and the report fails" {

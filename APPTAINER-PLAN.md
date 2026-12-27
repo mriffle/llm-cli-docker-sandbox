@@ -3809,7 +3809,9 @@ so put to him now:**
 52057402924). `macos` failed in one test of this round's own, which asked
 that doctor end with success after its look at a directory's mode: on a Mac,
 which has neither `script` nor `setsid`, doctor ends non-zero for that. The
-test asks for the line and not the status now.
+test asks for the line and not the status now. **At `8a42e14`** (run
+52060321750) the same test failed there once more, further down: it expected
+a mode of 2750 in a message, and BSD's `stat` gives the three low digits.
 
 ## 9. Testing
 
