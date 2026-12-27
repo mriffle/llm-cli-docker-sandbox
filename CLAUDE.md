@@ -717,6 +717,16 @@ seam must never be a way past a refusal.
   and on a drive made with `New-PSDrive` it is `Name:\...`: docker was
   handed that. `ProviderPath` is the path. The test of UNC paths had passed
   because `SANDBOX_FAKE_PWD` gave it a bare one.
+- **On Windows a link is not always a link to .NET.** `ln -s` in a Linux
+  container, on a bind mount of a Windows drive, makes a link of WSL's own
+  kind (reparse tag `0xA000001D`). .NET gives it no `LinkTarget`, so
+  `Resolve-LinkPath` took it for an ordinary file or directory, the refusals
+  judged its name, and docker's Linux side followed it: round 2's fix for
+  links did not hold for the one kind of link a session can make. Windows
+  cannot read where such a link leads, so it is refused. It is told from a
+  cloud folder's placeholders, which are reparse points too and must go on
+  working, by the name-surrogate bit of its tag (`Test-DeadLink`). The test
+  writes the reparse point itself, so it needs neither WSL nor docker.
 - **Windows PowerShell 5.1 reads a script without a byte order mark in the
   machine's old code page.** The launcher has dashes in its messages, and the
   last byte of one is a closing quote there: up to v1.8.1 the installed

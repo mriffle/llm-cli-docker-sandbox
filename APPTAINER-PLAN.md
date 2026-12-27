@@ -223,7 +223,13 @@
 > image build used the machine's shared `/tmp`, one legacy `ptrace` request
 > got past the filter, `localhost` did not resolve, and a link to a file
 > given to `--sandbox-ro` was judged by its name and mounted by its target.
-> Those are fixed too. Nothing is released.
+> Those are fixed too. **Round 3 came close**: for the Apptainer runtime, "no
+> way for a session to be given or reach anything on the host that it should
+> not", and one thing to fix first (a session outlived a launcher whose whole
+> process group was killed). For the rest, three: on Windows the fix for links
+> did not hold for a link a session makes, an old git could be handed the
+> wrong account's settings, and the manual's credential recipe ran a value
+> from the project. Fixed. Nothing is released.
 
 ---
 
@@ -880,6 +886,48 @@ implementer's:
     Apptainer. Under Docker its report is v1.8.1's.
   - **A destination the kernel would reach from loopback is the machine's
     own**, for the proxy.
+- **In the fifth review's third round (§8.9).** On the same footing:
+  - **The watcher is given its own process group with `set -m` around the
+    one command**, not with `setsid`: it is a function of the launcher's and
+    not a program.
+  - **A descriptor the caller closed is `/dev/null` for the session**, which
+    is what Apptainer would have put there.
+  - **A relative `SANDBOX_SESSION_DIR` is refused**; a relative `--prefix`,
+    `--src-dir`, `-Prefix` or `-SrcDir` is made absolute from where it was
+    typed. The first names where files are removed; the others were always
+    accepted.
+  - **A git too old to be handed settings is still asked where nothing would
+    be lost by it**: where the credential settings it has in the project
+    (account names apart) are the ones it has outside it. Otherwise nothing
+    is forwarded for that host and the launch says which git is needed:
+    2.31 for the bash launcher, which hands settings over in the
+    environment, and 2.26 for PowerShell, whose way of handing them over old
+    gits take and which only needs to be told whose a setting is. The two
+    launchers word it differently for that reason. It replaces "no
+    credential stored" for that host. A token from `GH_TOKEN` or `gh` is
+    still used first.
+  - **A launcher that `PATH` finds before the managed one is said, not
+    removed**: after the next steps of an install, and in `--check`, which
+    ends non-zero for it. The install's own status is unchanged.
+  - **One spelling of a physical path**: slashes at its head are collapsed
+    where `pwd -P` is read, not in what a test sets through its seam.
+  - **`--uninstall` removes Apptainer's files when they are on disk**,
+    whatever the manifest says of the runtime, as `--purge` looks for logins
+    under both.
+  - **A plain run on an install that was Apptainer's alone says so**: that
+    Docker is new here, the first time, and that the Apptainer image is as
+    it was when its definition file is not this release's.
+  - **On Windows a link that cannot be read is refused, not followed**: a
+    reparse point with no target that .NET can give and with the
+    name-surrogate bit in its tag, which a link made inside a Linux
+    container is. One without that bit (a cloud placeholder) is the file
+    itself and is kept. The tag is read with `FindFirstFileW`, compiled only
+    when such a part is met. A folder that is a mounted volume keeps its own
+    path.
+  - **A test that needs the suite to see no real launcher**: `common_setup`
+    takes from `PATH` any directory that holds a real `claude-sandbox` or
+    `codex-sandbox`, or the new warning would be in every installer test on
+    a machine where the sandbox is installed.
 
 ## 3. What was measured (evidence)
 
@@ -2399,6 +2447,33 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
     characters.
   - `SANDBOX_WORKDIR=/opt/`, `/opt//agent-sandbox` and the like are refused
     as `/opt` is (D33).
+- **From the fifth review's third round (§8.9):**
+  - **With a git older than 2.31 (2.26 on Windows), `--sandbox-git` forwards
+    nothing for a host where the project's credential settings differ from
+    the user's own**, and says so, with the version it needs; doctor
+    likewise. v1.8.1 asked from inside the project, which is what ran a
+    helper a session had left there. Where the settings are the same, which
+    is nearly everybody, nothing changes. Ubuntu 20.04's git is such a one.
+  - **A helper of the user's own that decides by the directory it is run in**
+    is asked from outside the project, so it answers as it would there. It
+    cannot be handed the project, and nothing can tell that a helper is of
+    that kind, so nothing is said at launch; the README says it. v1.8.1
+    asked from inside the project.
+  - An install or an upgrade ends with a warning when another launcher of
+    the same name comes first on `PATH`, and `--check` gains a line and ends
+    non-zero for it. Nothing is printed otherwise.
+  - `--sandbox-ro`/`--sandbox-rw` with a path that begins `//` is judged and
+    mounted as the path with one slash, and a project entered as `//path` is
+    the project at `/path`. v1.8.1 took the two for different places.
+  - A relative `--prefix` or `--src-dir` is recorded and printed as an
+    absolute path.
+  - Codex's launcher looks for its Dockerfile where the manifest's
+    `dockerfile=` line says. For an install made with one `--src-dir` that
+    is where it always looked.
+  - On Windows, a link made inside a Linux container, given to
+    `--sandbox-ro`/`--sandbox-rw` or lying on the way to the path given, is
+    refused, with the reason. v1.8.1 mounted what it pointed at. A directory
+    with `[` or `]` in its name is compared as it is written.
 - **From M2, and each held by a test that names it**
   (`tests/integration/docker-differences.bats`):
   - `--sandbox-help` has every line it had, in order, and more: two
@@ -3812,6 +3887,95 @@ which has neither `script` nor `setsid`, doctor ends non-zero for that. The
 test asks for the line and not the status now. **At `8a42e14`** (run
 52060321750) the same test failed there once more, further down: it expected
 a mode of 2750 in a message, and BSD's `stat` gives the three low digits.
+
+**CI at `892144e`**, with that corrected: all six jobs pass (run
+52062642636).
+
+#### Round 3, of the branch at `892144e`
+
+Two more reviewers that had seen none of it, briefed as before.
+
+**The verdicts.** For the Apptainer runtime: "I would release it once
+finding 1 is fixed", and "I found no way for a session to be given or reach
+anything on the host that it should not", after eleven site configurations
+tried through the launcher and 49 lines taken out one at a time. For the
+rest: "not quite", for the first three rows of the second table; on bash no
+regression for a Docker user beyond §5.10's list but for a git older than
+2.31, over 105 more scenarios side by side with v1.8.1.
+
+*The Apptainer runtime:*
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| **A session outlived its launcher when the launcher's whole process group was killed outright**: `timeout -s KILL`, `kill -9 %1`, and from reading a scheduler that ends a job by its group. What waits for the launcher to be gone (§8.6) was in that group and went with it; the session is in a session of its own. The manual, CLAUDE.md and §5.6 each promised otherwise. Docker is no better: a killed client leaves its container. | Run, in real sessions: the session still writing four seconds after. | The watcher has a process group of its own. Tested by killing a group, in both tiers. |
+| **All Claude logins share the directory the binary is in**, writable in every session, since Claude Code updates itself there. So a session under one login can leave something that the next session, under another, runs. By design since v1.8.0, under Docker too; the README's "profiles are kept apart" read as more than it is. | Run, with a script that prints a word. | The README says what profiles are a guard against and what they are not. Whether each login should have a binary directory of its own is the owner's. |
+| A launch with its output closed (`>&-`) failed before any session; a relative `SANDBOX_SESSION_DIR` was used as it was, relative to the project; a site that mounts no `/proc` in a container was told its namespaces are shared; doctor did not list `always use rocm`; Codex's wait for another install's lock held the lifeline. | Run, but the last, which was read. | Each corrected. |
+| **Seven lines of the launcher that no test held, and one of the proxy.** | Each taken out in a copy, and all three tiers run. | Each has a test that fails without it. |
+
+*Docker, the installers, PowerShell and the docs:*
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| **On Windows, round 2's fix for links did not hold for a link a session makes.** `ln -s` in a Linux container, on a mount of a Windows drive, makes a link of WSL's own kind, which .NET does not report as one: the path was judged by its name and docker followed it. | Run, on Windows, with a marker file. | Such a link is refused, with its reason: Windows cannot read where it leads. It is known by its reparse tag, so that a cloud folder's placeholders, which are reparse points too, go on working. |
+| **With a git older than 2.31, `--sandbox-git` could forward another account's token than v1.8.1 did**, with nothing said: such a git cannot be handed the user's settings as §8.6's fix hands them, so settings chosen by directory (`includeIf`) and a repository's "no helper here" were lost. Ubuntu 20.04's git is 2.25. | Run, with a stand-in for an old git in front of a current one; no real old git. | A git that cannot be handed settings is asked only where the project's credential settings are the same as the user's own; otherwise nothing is forwarded and the launch says which git is needed. |
+| **The manual's recipe for a credential by hand put a value from the project's git configuration through `eval`.** New with §8.7's account name; v1.8.1's recipe asked from inside the project, which was worse. | Run. | A `read` loop, as the launcher has; a test takes the recipe out of the manual and runs it. |
+| An upgrade did not notice an older launcher that `PATH` finds first, which is what somebody has who installed v1.8.1 with `--prefix` and upgraded it once: this release's fixes would not have reached them, and `--check` said all was current. In v1.8.1 too. | Run. | The install and `--check` name the launcher that a typed command runs when it is not the one they manage. |
+| A path with two slashes at its head got past every mount refusal (`--sandbox-rw //home/me`), and made a second identity for a project. In v1.8.1 too; the user types it. | Run. | One spelling of a physical path. |
+| In the installer: `--runtime apptainer --src-dir NEW` lost Docker's Dockerfile for Codex; after a failed `--runtime all`, `--uninstall` left Apptainer's files; a relative `--prefix` was remembered as typed; a plain run on an Apptainer-only install set Docker up and said nothing of it. | Run. | Each corrected. |
+| PowerShell did not answer as bash does for `SANDBOX_WORKDIR=//opt`, for a runtime name that is none under doctor, and read `[` in a directory's name as a pattern; a folder that is a mounted volume "did not exist" (new in round 2). | Run. | Each made to answer as bash does; a mounted volume keeps its folder's own path. |
+| Three behaviours of the bash side with no test. | Each undone in a copy. | Each has one. |
+
+**Set aside, with the reason:**
+
+- **A session left running longer than the machine keeps files in `/tmp`**
+  (ten days by `systemd-tmpfiles`' default) can lose its proxy's socket,
+  which is listed by the kernel under its name inside the container and so
+  is not spared. Shown as a mechanism, not waited for. The README says it
+  and names `SANDBOX_SESSION_DIR`; a lock on the directory, which newer
+  systemd honours, would be the cure.
+- **`always use rocm = yes`** is listed by doctor now and not refused with
+  `--sandbox-no-gpu` as `always use nv` is (D32): there is no AMD GPU to try
+  it on.
+- **busybox's `script`** has no `-e`, and the launcher takes any `script`
+  for util-linux's (from reading).
+- **`-Uninstall -Runtime docker`** uninstalls under PowerShell where bash
+  refuses a runtime with `--uninstall`: there is one runtime there.
+- **A second `--prefix`** leaves the rc file naming the first directory; a
+  profile name may not begin with `_`, which the help does not say. Both
+  v1.8.1's.
+
+**Put to the owner:**
+
+6. **Whether each Claude login should have its own copy of Claude Code**
+   (above). Today a login is a guard against mistakes; that would make it a
+   wall, at about 300 MB a login and a change to where a Docker user's
+   binary lives.
+
+**What was run after round 3's fixes** (the same machine):
+
+- `tools/test.sh build lint unit intg`, in a copy of the merged tree: the
+  build check and lint pass; 177 unit and 766 integration tests, 163 of them
+  the PowerShell file, all passing.
+- The Darwin sweep of the unit and integration tiers: 943 of 943.
+- `tools/test.sh e2e-apptainer`: 55 of 55 on Apptainer 1.4.5, the launcher
+  whose group is killed among them, by a signal to the group and by
+  `timeout -s KILL`. `tools/test.sh e2e`: 76 of 76 against real Docker.
+- The PowerShell file whole under pwsh 7.3.12, 7.4.6 and 7.6.11, and
+  `tests/windows/launcher.ps1` on real Windows under Windows PowerShell 5.1,
+  pwsh 7.3.12 and pwsh 7.6.11. The link of WSL's kind is written there
+  directly, as a reparse point; links made with a real `ln -s` from WSL were
+  tried by hand and are refused the same way.
+- **Each new test against the code without its line:** 13 runs for the
+  Apptainer runtime, the real-session one among them (it left the session
+  running, as the finding says); 18 for the Docker side, and the manual's
+  recipe as it was, where the planted command ran; 15 for PowerShell on
+  Linux and 3 on Windows. All failed.
+- **Not run:** a real git older than 2.31 (a stand-in that takes away what
+  such a git lacks, in front of a current one); a scheduler that kills by
+  group; a session after the ten days of `/tmp`'s cleaning; a real cloud
+  folder on Windows (a file with another mark that names no other place
+  stood in); a real docker on Windows; the owner's cluster; a logged-in
+  session.
 
 ## 9. Testing
 
