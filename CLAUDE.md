@@ -44,9 +44,10 @@ is how the launchers carry `src/assets/seccomp-nested.json`, and how
 `launcher-common.sh` takes in `src/assets/launcher-apptainer.sh`, which is
 the whole of what a launch does under the Apptainer runtime. Docker's
 functions are not edited to serve two runtimes: `ensure_runtime` and
-`start_session` choose, and each launcher supplies its own Apptainer hooks. That file is
-generated too: `tools/gen-seccomp.sh` derives it from Docker's default profile
-at a pinned moby tag. Re-run it when bumping the tag; never edit the JSON.
+`start_session` choose, and each launcher supplies its own Apptainer hooks.
+`seccomp-nested.json` is generated too: `tools/gen-seccomp.sh` derives it from
+Docker's default profile at a pinned moby tag. Re-run it when bumping the tag;
+never edit the JSON.
 
 The two Dockerfiles carry one more kind of comment, `# @docker-only: <reason>`.
 It is directly above a step that exists for Docker alone, and covers the
@@ -96,7 +97,9 @@ These are not style preferences. Each one has already broken the build.
 
 ## Tests
 
-Five tiers, `tools/test.sh [build|lint|unit|intg|e2e|e2e-apptainer]`:
+Six tiers, `tools/test.sh [build|lint|unit|intg|e2e|e2e-apptainer]`. `build`
+checks that `install/` is what a fresh build gives, and `lint` is shellcheck,
+the portability check and PSScriptAnalyzer. The other four:
 
 | Tier | What it drives |
 | --- | --- |
@@ -585,8 +588,14 @@ seam must never be a way past a refusal.
   `< prompt.txt >> run.log` a session wrote to the first and emptied the
   second, and one started from a script that bash was reading on its input
   added lines to that script, which ran on the host. The first version of
-  `apptainer_off_tty` piped terminals and let files through. `fd_passes` lets
-  through a pipe and `/dev/null`, and everything else is copied.
+  `apptainer_off_tty` piped terminals and let files through. The second let
+  the caller's pipes through, as being "no more when opened again than they
+  were", and that is wrong: a pipe's reading end opened again for writing is
+  its writing end, so `cat job.sh | bash` and a here-document were the same
+  hole. `fd_passes` lets through `/dev/null` and a closed descriptor, and
+  everything else is copied. What copies the session's input (`copy_in`) is
+  ended with the session, or it would take the next of the caller's input
+  from whatever the caller runs afterwards.
 - **An EXIT trap is not a promise.** SIGKILL has none, and a terminal that
   closes sends SIGHUP twice, from the kernel and from the shell in it: bash
   ends at once on the second, trap or no trap. A session that no longer hears
@@ -595,12 +604,24 @@ seam must never be a way past a refusal.
   launcher went. It works only while nobody else holds the lifeline's writing
   end, and every part of a pipeline and every `$( )` is a shell that inherits
   it: hence `6>&- 8>&- 9>&-` on the one and `let_go` in the other. And ending a session means SIGKILL when SIGTERM
-  is ignored.
+  is ignored. So is every program of the host's that the launcher starts once
+  the lifeline is open, and one of them is not the launcher's to vouch for:
+  `git credential fill` runs the user's own helper, and a helper that leaves
+  a process behind (the cache's daemon) held the lifeline and the login's
+  lock for as long as it lived. `git_session_env` is called without them.
 - **Read-only does not reach a mount under a mount.** Apptainer binds the
   host's `/sys` writable, and in it the control groups that are the user's
   own: `cgroup.kill` ended processes outside the container's PID namespace.
   Binding `/sys` over itself read-only leaves `/sys/fs/cgroup` as it was;
-  every filesystem under it is bound in turn (`apptainer_sys_args`).
+  every filesystem under it is bound in turn (`apptainer_sys_args`). The same
+  was true of `--sandbox-ro`, and was missed when `/sys` was fixed: a
+  filesystem mounted below the path was writable in the session, where
+  Docker's read-only bind is read-only all the way down. Each is bound in
+  turn there too (`apptainer_binds_below`), but for one that is below the
+  project or a `--sandbox-rw` path given inside the read-only one. What is
+  mounted there after the session has started arrives as it is on the host,
+  and nothing here can change that: an automounter's directory under the
+  path is said, and the README says the rest.
 - **git runs what the repository it is started in tells it to.** The launcher
   asked `git credential fill` from the project, whose `.git/config` a session
   writes, so a `credential.helper` or `core.askPass` left there ran on the
@@ -668,6 +689,24 @@ seam must never be a way past a refusal.
   or `gh` that resolves to a `.cmd` or `.bat` (`Assert-Programs`). pwsh on
   Linux has no such resolution, so only `tests/windows/launcher.ps1` shows
   this, on CI's Windows runner.
+- **cmd.exe looks in the current directory before `PATH`, and the current
+  directory is the project.** The `.cmd` shim ran `where pwsh` and `pwsh`
+  by bare name, so a `pwsh.bat` that a session had left in the project ran
+  on the host at the next launch from cmd.exe. In v1.8.1 too. The shim sets
+  `NoDefaultCurrentDirectoryInExePath` and asks `where $PATH:pwsh`. It
+  cannot help a name typed at cmd.exe itself (a planted `claude-sandbox.bat`
+  runs before the shim is found); `WINDOWS.md` says so. Only
+  `tests/windows/launcher.ps1` shows this.
+- **A `.ps1` typed in a window runs in that window's process.** The launcher
+  put the git credential into the environment for docker to read, and it was
+  still there afterwards, for everything started from that window. In v1.8.1
+  too. `Clear-GitSecrets` takes it out again in a `finally`, and puts back a
+  value the window had before.
+- **`(Get-Location).Path` is PowerShell's name for a directory, not the file
+  system's.** On a network share it begins `Microsoft.PowerShell.Core\FileSystem::`,
+  and on a drive made with `New-PSDrive` it is `Name:\...`: docker was
+  handed that. `ProviderPath` is the path. The test of UNC paths had passed
+  because `SANDBOX_FAKE_PWD` gave it a bare one.
 - **Windows PowerShell 5.1 reads a script without a byte order mark in the
   machine's old code page.** The launcher has dashes in its messages, and the
   last byte of one is a closing quote there: up to v1.8.1 the installed
@@ -741,6 +780,40 @@ seam must never be a way past a refusal.
   note when it could not. The source address alone is not enough: for a
   second address in one subnet the kernel's own route names the first one, so
   "sent from elsewhere" is checked again by binding a socket to the address.
+- **Passing over a repository's settings is not the same as git not seeing
+  them.** `git_host_fill` hands git the user's own credential settings and
+  leaves the repository's out. Two things went with them that are not
+  commands. A helper with an empty value is how a repository says "no helper
+  here": left out, the user's own helper answered, and a token was forwarded
+  where v1.8.1 forwarded none. It is handed over now, under its own key and
+  in its place, since an empty value runs nothing. And the user's own helper
+  may read a setting of the repository's for itself (Git Credential Manager
+  reads `credential.namespace`): asked from `/` it no longer finds it. That
+  cannot be handed over, since nobody knows what a helper does with a
+  setting, so every one that is passed over is named (`git_repo_passed`).
+  Both launchers.
+- **What the project's git config says is printed by the launcher, and a
+  session writes it.** The origin's host is in every message of
+  `--sandbox-git`, and with a newline in the URL the rest of it came out as a
+  line that began `sandbox:`. A host with a control character or a space in
+  it is no host (`git_url_host`), and doctor shows a name without its control
+  characters (`shown`). The session is still given the name whole.
+- **An `apptainer` is Apptainer when it says so.** The version was the first
+  number in what `apptainer --version` printed, so a link of that name to
+  SingularityCE passed the refusal D11 asks for. The line has to begin with
+  `apptainer`.
+- **A manifest written at the very end forgets what was done before a
+  failure.** `--runtime all` sets up Docker and then Apptainer, and the
+  Apptainer half builds an image, which can fail. The launcher, the Docker
+  image and both volumes were then there with no manifest: `--check` said
+  "not installed" and `--uninstall` found nothing. The manifest is written
+  after Docker's half as well (`manifest_write docker`).
+- **A test that starts a launcher with no runtime named is a Docker launch
+  on the machine it runs on.** The real-Apptainer tier has the real docker on
+  `PATH`, and an image is named for the user, not for the throwaway home: on
+  a developer's machine one such test would have started a container from
+  their own image on their own logins. It is given a `docker` that cannot
+  answer.
 - **Two empty strings are equal.** `[ "$latest" != "$current" ] || return`
   skipped the Codex install when the registry could not be reached and
   nothing was installed yet: both were empty. Test for "nothing installed"

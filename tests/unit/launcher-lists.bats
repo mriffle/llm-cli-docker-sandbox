@@ -398,3 +398,112 @@ real_git() {
     # Nothing of this stays in the launcher's own environment.
     [ -z "${GIT_CONFIG_COUNT:-}" ] || fail_with "GIT_CONFIG_COUNT was left set"
 }
+
+@test "git: a repository that clears the helpers gets no credential, as in v1.8.1" {
+    # `helper =` with nothing after it is how a repository says "no helper
+    # here". Passed over with the repository's other settings, it left the
+    # user's own helper to answer, and a token was forwarded where v1.8.1
+    # found none.
+    real_git
+    local v; v=$(git --version | sed 's/[^0-9]*\([0-9]*\.[0-9]*\).*/\1/')
+    ! version_gt 2.31 "$v" || skip "git $v cannot be handed settings in its environment"
+    git config --global credential.helper store
+    printf 'https://personal:first@example.invalid\n' > "$HOME/.git-credentials"
+    git_resolve_cred example.invalid || fail_with "the store was not asked"
+    git config credential.helper ''
+    # As git itself answers in the repository: nothing.
+    [ -z "$(printf 'protocol=https\nhost=example.invalid\n\n' | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | grep '^password=')" ] \
+        || fail_with "git itself finds a credential here; the test proves nothing"
+    ! git_resolve_cred example.invalid || fail_with "a token was found though the repository cleared the helpers: $GIT_CRED_TOKEN"
+    # It is no helper that was passed over: nothing to say.
+    ! git_repo_passed example.invalid || fail_with "a note about: ${GIT_REPO_PASSED[*]}"
+    # Under a URL it clears for that host alone, and git does the matching.
+    git config --unset credential.helper
+    git config credential.https://other.invalid.helper ''
+    git_resolve_cred example.invalid || fail_with "cleared for another host, and nothing answered for this one"
+    git config credential.https://example.invalid.helper ''
+    ! git_resolve_cred example.invalid || fail_with "cleared under the host's URL, and still answered: $GIT_CRED_TOKEN"
+    # A helper after the empty one is the repository's own, and is not run.
+    printf '#!/bin/sh\n: > "%s/ran"\n' "$TESTDIR" > "$TESTDIR/planted"; chmod 755 "$TESTDIR/planted"
+    git config --add credential.https://example.invalid.helper "!'$TESTDIR/planted'"
+    ! git_resolve_cred example.invalid || fail_with "answered: $GIT_CRED_TOKEN"
+    [ ! -e "$TESTDIR/ran" ] || fail_with "the repository's helper ran"
+    git_repo_passed example.invalid && [ "${GIT_REPO_PASSED[*]}" = credential.helper ] || fail_with "said: ${GIT_REPO_PASSED[*]-nothing}"
+}
+
+@test "git: a setting of the repository's that is passed over is named, whatever it is" {
+    # The user's own helper may read such a setting for itself (Git Credential
+    # Manager reads credential.namespace), and asked from outside the
+    # repository it no longer finds it: another token than v1.8.1 forwarded,
+    # and nothing said.
+    real_git
+    git config --global credential.helper "!f(){ echo username=ada; echo password=first; }; f"
+    GIT_CRED_ASKED=1
+    run git_repo_note example.invalid
+    [ -z "$output" ] || fail_with "said, with nothing set: $output"
+    # The account's name is used, so there is nothing to say about it.
+    git config credential.https://example.invalid.username ada
+    run git_repo_note example.invalid
+    [ -z "$output" ] || fail_with "said of the account's name: $output"
+    git config credential.namespace work
+    run git_repo_note example.invalid
+    [ "$output" = 'sandbox: --sandbox-git: the credential.namespace this repository sets is not used for example.invalid,
+sandbox:   because a session can change it. Set it in your global git config instead.' ] || fail_with "got: $output"
+    # With a helper, which comes first, and the rest in the order git has
+    # them; a second of one name is said once; and one under another host's
+    # URL is not this host's.
+    git config credential.helper "!true"
+    git config credential.https://example.invalid.useHttpPath true
+    git config credential.https://example.invalid/x.namespace other
+    git config credential.https://other.invalid.provider github
+    run git_repo_note example.invalid
+    [ "$output" = 'sandbox: --sandbox-git: the credential.helper, credential.usehttppath and credential.namespace this repository sets are not used for example.invalid,
+sandbox:   because a session can change them. Set them in your global git config instead.' ] || fail_with "got: $output"
+    # The user's own settings are theirs, and used.
+    git config --unset-all credential.helper; git config --unset credential.namespace
+    git config --unset credential.https://example.invalid.useHttpPath; git config --unset credential.https://example.invalid/x.namespace
+    git config --global credential.namespace mine
+    run git_repo_note example.invalid
+    [ -z "$output" ] || fail_with "said of the user's own setting: $output"
+    # And nothing is said when git's helpers were not asked at all.
+    git config credential.namespace work
+    GIT_CRED_ASKED=''
+    run git_repo_note example.invalid
+    [ -z "$output" ] || fail_with "said though no helper was asked: $output"
+}
+
+@test "git: a caller whose environment names the repository does not have its helper run" {
+    # GIT_DIR in the environment is where git looks, wherever it is started.
+    real_git
+    printf '#!/bin/sh\n: > "%s/ran"\necho username=u; echo password=planted\n' "$TESTDIR" > "$TESTDIR/planted"
+    chmod 755 "$TESTDIR/planted"
+    git config credential.helper "!'$TESTDIR/planted'"
+    export GIT_DIR="$TESTDIR/work/proj/.git" GIT_WORK_TREE="$TESTDIR/work/proj"
+    # As it would have been: with these set, git asked from / still asks here.
+    ( cd / && printf 'protocol=https\nhost=example.invalid\n\n' | GIT_TERMINAL_PROMPT=0 git credential fill >/dev/null 2>&1 ) || true
+    [ -e "$TESTDIR/ran" ] || fail_with "nothing planted here runs; the test proves nothing"
+    rm -f "$TESTDIR/ran"
+    ! git_resolve_cred example.invalid || fail_with "a credential came from the project: $GIT_CRED_TOKEN"
+    [ ! -e "$TESTDIR/ran" ] || fail_with "the project's helper ran on the host"
+    # The caller's own are as they were.
+    [ "$GIT_DIR" = "$TESTDIR/work/proj/.git" ] || fail_with "GIT_DIR was changed for the caller"
+}
+
+@test "git: a remote whose host has a newline, a space or an escape in it is no host" {
+    # The host is printed, and the URL is the project's to write: the rest of
+    # it came out as a line in the launcher's own voice.
+    ! git_url_host 'https://example.invalid
+sandbox: your login has expired/x.git' || fail_with "a newline"
+    ! git_url_host 'https://example.invalid sandbox/x.git' || fail_with "a space"
+    ! git_url_host "https://example$(printf '\033')[2Jinvalid/x.git" || fail_with "an escape"
+    [ "$(git_url_host 'https://ada@git.example.invalid:8443/x.git')" = git.example.invalid:8443 ]
+    [ "$(git_url_host 'https://[2001:db8::1]/x.git')" = '[2001:db8::1]' ]
+    real_git
+    git config remote.origin.url 'https://example.invalid
+sandbox: your login has expired. Run this/x.git'
+    git_find_hosts
+    [ "${#GIT_HOSTS[@]}" -eq 0 ] || fail_with "taken for a host: ${GIT_HOSTS[*]}"
+    # And a name, as doctor shows it.
+    [ "$(shown "Ada$(printf '\033')]0;title$(printf '\007') Lovelace
+second line")" = 'Ada]0;title Lovelacesecond line' ] || fail_with "got: $(shown "x$(printf '\033')y" | od -c | head -2)"
+}

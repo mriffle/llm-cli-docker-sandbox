@@ -167,7 +167,7 @@ agent_apptainer_prepare() {
 
     latest=''
     if have curl; then
-        latest=$(curl -fsSL --max-time 5 https://registry.npmjs.org/@openai/codex/latest 2>/dev/null \
+        latest=$(let_go; curl -fsSL --max-time 5 https://registry.npmjs.org/@openai/codex/latest 2>/dev/null \
             | { jq -r .version 2>/dev/null || grep -o '"version":"[^"]*"' | head -1 | cut -d'"' -f4; })
         latest=$(printf '%s' "$latest" | tr -d ' \r\n')
         # It becomes a directory name and an argument to npm.

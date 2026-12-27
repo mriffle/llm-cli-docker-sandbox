@@ -67,9 +67,11 @@ under Apptainer and not Docker, for a Linux machine where Docker is not
 allowed. It has to be set up first, by the installer's --runtime apptainer.
 Nothing picks it for you: a launch that names no runtime uses Docker, on
 every machine, and fails where Docker cannot be used. It keeps its own logins
-and memory, separate from Docker's. Every other flag here works under it but
---sandbox-docker. It is not --sandbox-apptainer, which lets the agent run
-Apptainer inside a session, under either runtime.
+and memory, separate from Docker's: a login there is a directory in your home
+and not a volume, and what Claude Code logins share needs no particular
+Docker. Every other flag here works under it but --sandbox-docker.
+It is not --sandbox-apptainer, which lets the agent run Apptainer inside a
+session, under either runtime.
 
 An Apptainer session has no network of its own. It reaches the internet
 through a proxy the launcher runs beside it, which carries https (anything

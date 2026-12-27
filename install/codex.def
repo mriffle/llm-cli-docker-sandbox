@@ -1,5 +1,6 @@
-# Apptainer image for the Codex CLI sandbox: what the Dockerfile beside this
-# file builds for Docker, for a machine where Docker is not allowed.
+# Apptainer image for the Codex CLI sandbox: what the sandbox's Dockerfile
+# builds for Docker, for a machine where Docker is not allowed. (Where Docker
+# is set up too, that Dockerfile is beside this file.)
 #
 # Managed by the agent-sandbox installer (v1.8.1). Re-running the
 # installer rewrites this file; local edits are backed up first.

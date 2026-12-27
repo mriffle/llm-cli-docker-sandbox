@@ -185,12 +185,14 @@ print_next_steps() {
     say "${C_BOLD}Next steps${C_RESET}"
     print_path_step
     say "  1. Log in once — device code, approve at chatgpt.com from any device:"
-    say "       cd ~/some-project && codex-sandbox login --device-auth"
+    local cmd
+    cmd=$(launch_cmd)
+    say "       cd ~/some-project && $cmd login --device-auth"
     say ""
     say "  2. Daily use, from any project directory (no flag needed — autonomy"
     say "     comes from config.toml):"
-    say "       codex-sandbox"
-    say "       codex-sandbox --sandbox-tmux      # survives SSH drops"
+    say "       $cmd"
+    say "       $cmd --sandbox-tmux      # survives SSH drops"
     say ""
     say "  codex-sandbox --sandbox-help    for the sandbox-specific flags"
     say "  $REPO_URL"

@@ -55,10 +55,16 @@
 #   FAKE_APPTAINER_SESSION_PIDFILE  file a session's process ID goes to
 #   FAKE_APPTAINER_SESSION_STUBBORN  non-empty: a session ignores SIGTERM,
 #                                 SIGHUP and SIGINT
+#   FAKE_APPTAINER_SAYS           the whole of what --version prints, for an
+#                                 `apptainer` that is another program
 #   FAKE_APPTAINER_SESSION_TTY    file: the terminal a session finds at its
 #                                 input, its output, its errors and /dev/tty
 #   FAKE_APPTAINER_SESSION_FILES  file: which of a session's descriptors 0, 1
 #                                 and 2 are files of the host's
+#   FAKE_APPTAINER_SESSION_IDENT  file: what each of a session's descriptors
+#                                 0, 1 and 2 is, as device:inode, so that a
+#                                 test can tell a pipe of its own from one
+#                                 the launcher made
 #   FAKE_APPTAINER_SESSION_COPY   non-empty: a session copies its input to its
 #                                 output, a line at a time, and says "seen"
 #                                 on its errors after each
@@ -124,6 +130,7 @@ cmd=${1:-}; shift || true
 
 case "$cmd" in
 --version|version)
+    if [ -n "${FAKE_APPTAINER_SAYS:-}" ]; then printf '%s\n' "$FAKE_APPTAINER_SAYS"; exit 0; fi
     printf 'apptainer version %s\n' "${FAKE_APPTAINER_VERSION:-1.4.5}"
     exit 0
     ;;
@@ -363,6 +370,11 @@ exec|run)
             _files=''
             for _n in 0 1 2; do [ ! -f "/dev/fd/$_n" ] || _files="$_files $_n"; done
             printf 'files:%s\n' "$_files" > "$FAKE_APPTAINER_SESSION_FILES"
+        fi
+        if [ -n "${FAKE_APPTAINER_SESSION_IDENT:-}" ]; then
+            for _n in 0 1 2; do
+                printf '%s=%s\n' "$_n" "$(stat -L -c '%d:%i' "/dev/fd/$_n" 2>/dev/null)"
+            done > "$FAKE_APPTAINER_SESSION_IDENT"
         fi
         if [ -n "${FAKE_APPTAINER_SESSION_COPY:-}" ]; then
             while IFS= read -r _line; do printf '%s\n' "$_line"; printf 'seen\n' >&2; done

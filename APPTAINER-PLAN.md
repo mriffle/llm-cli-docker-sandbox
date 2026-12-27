@@ -210,6 +210,14 @@
 > one and say how to get a current one, and what had been added for 5.1 is
 > gone. The same work fixed six smaller things, four of them in v1.8.1 too
 > (§8.8). Nothing is released.
+>
+> **Reviewed a fifth time (2026-12-26), the whole branch against v1.8.1, and
+> §8.9 is the record.** The owner's brief: review, fix what is significant,
+> and repeat with a reviewer who has seen none of it, until a round finds
+> nothing significant. The first round said not to release: a session could
+> write into a pipe the launcher was started with, and `--sandbox-ro` left a
+> filesystem mounted below the path writable. Both are fixed, with what else
+> the round found, in both launchers and the installers. Nothing is released.
 
 ---
 
@@ -753,6 +761,71 @@ implementer's:
   - **Four test seams are new**: `SANDBOX_FAKE_PSVERSION` and
     `SANDBOX_FAKE_PWSH` for the refusal, `SANDBOX_FAKE_SYSTEM_DIR` for where
     git is asked, `SANDBOX_FAKE_INSTALLER` for `--sandbox-upgrade`.
+- **In the fifth review (§8.9).** The owner said to fix what is significant
+  without asking, and to ask where a fix is a choice of his. These are how,
+  and are not his:
+  - **Nothing of the caller's is handed to a session but `/dev/null`**: a
+    pipe is copied through as a file is. What copies the session's input is
+    ended with the session, so that it does not go on to take input meant
+    for what the caller runs next. The copying reads ahead, as Docker's
+    client does.
+  - **Which filesystems below a `--sandbox-ro` path are made read-only.**
+    Each one that is mounted there at the start, but for one that is at or
+    below the project or a `--sandbox-rw` path given inside the read-only
+    one: the deepest path that was asked for decides. One that is mounted
+    later cannot be reached from here. A launch is not refused for that; it
+    says so when it sees an automounter's directory there, and the README
+    says the rest.
+  - **`setsid` is required wherever the launcher has a terminal**, for a
+    launch and for `--sandbox-list-profiles`. A refusal that is new, under
+    Apptainer only. Doctor already reported it as missing.
+  - **What `git credential fill` and `gh` are started with**: not the
+    lifeline, nor the two locks. Codex's version check likewise.
+  - **A repository's empty helper is handed to git under its own key**, in
+    its place among the user's settings, so that git matches a URL in the
+    key itself. In PowerShell a key with `=` in it is still left out, as
+    every such key is there.
+  - **The note of D39 names every credential setting that was passed over**,
+    not only a helper: `credential.<variable>`, each once, the helper first,
+    for a setting with no URL in its key or with one that contains the host.
+    One name gives D39's own two lines with that name in them; several give
+    "the A and B this repository sets are not used ... can change them. Set
+    them ...". The account's name and an empty helper are not named: they
+    are used. This widens what D39 says, and the owner may narrow it.
+  - **A remote whose host has a control character or white space in it is
+    no https remote.** Nothing is asked for it, and the message is the one
+    for a directory with none. Doctor shows a git name and address without
+    their control characters; the session is given them whole.
+  - **An `apptainer` is taken for Apptainer when its `--version` begins with
+    that name, or is a bare number.** One that names SingularityCE is
+    SingularityCE, whichever command it is under.
+  - **`--runtime all` writes the manifest twice**, after Docker's half with
+    Apptainer's lines as they were, and at the end.
+  - **`--uninstall --purge` looks for logins under both runtimes, whichever
+    the manifest names.** One runtime uninstalled without `--purge` and the
+    other set up afterwards left the first one's logins where nothing would
+    name them again. What the manifest's own runtime has is listed as it
+    was; what the other left is listed under a heading that says so, and
+    only what is there. It follows from D35 and is not part of it. With no
+    manifest at all `--uninstall --purge` still finds nothing to do: that is
+    v1.8.1's, and a question with the owner (§8.9).
+  - **The next steps carry `--sandbox-runtime=apptainer` only where
+    Apptainer alone was set up.** With Docker set up too they are v1.8.1's,
+    and the paragraph about Apptainer follows.
+  - **The installer's `--help` has one paragraph more, at its end**, saying
+    what `--src-dir`, `--no-build`, `--uninstall` and `--purge` do to
+    Apptainer's files. Every line of v1.8.1's help is as it was.
+  - **`--sandbox-upgrade --uninstall` under Apptainer hands the installer no
+    runtime.**
+  - **The `trap ':' INT QUIT` around a session is kept, and said to change
+    nothing**: bash waits for its foreground command before acting on an
+    interrupt, and ignores SIGQUIT. A test was written for it and passes
+    without the line.
+  - **On Windows:** the `.cmd` shims set `NoDefaultCurrentDirectoryInExePath`
+    for themselves, and so for the `pwsh` and the docker under them; the
+    git credential's variables are taken out of the window again when
+    docker has returned, and a value the window had before is put back; the
+    working directory is the file system's own path (`ProviderPath`).
 
 ## 3. What was measured (evidence)
 
@@ -1636,8 +1709,9 @@ existing tests.
   `apptainer`, or stops: a name that is neither is refused, and the message
   says whether the flag or the variable gave it.
 - **Two dispatchers, and Docker's functions as they were.** `ensure_runtime`
-  is `ensure_docker_and_image` or, under Apptainer, `require_sif`, the mount
-  check and the login directories. `start_session` is `pre_run_hook` and
+  is `ensure_docker_and_image` or, under Apptainer, `require_sif`, the
+  terminal check (`script` and `setsid`; §8.6, §8.9), the mount check and
+  the login directories. `start_session` is `pre_run_hook` and
   `run_container`, or `apptainer_session`. `tmux_launch` and `launcher_main`
   call those two. Listing and deleting logins, doctor and the upgrade branch
   on `RUNTIME` where they are called. Nothing Docker-only is reached under
@@ -1827,8 +1901,10 @@ the steps above.
    it is a link or somebody else's. In it a lock file `s.<host>.XXXXXXXX`,
    held on descriptor 8 for the launcher's life, and the directory of the
    same name with `.d`: `work/`, `home/`, `rt/sock/`, `rt/life.fifo`,
-   `proxy.log`, `seccomp.json`, `login`, `session.pid`. Stale ones are swept
-   first, by lock. The EXIT trap is set here.
+   `proxy.log`, `seccomp.json`, `session.pid`. Stale ones are swept
+   first, by lock. The EXIT trap is set here. What says which login a
+   session runs under is not among these: it is a lock beside the logins
+   (`apptainer_login_hold`, descriptor 6; §8.6), taken directly after.
 3. *The GPU* (`apptainer_gpu_args`) and *nesting* (`apptainer_nest_args`),
    each a container under the session's own options. No secret exists yet.
 4. *The proxy* (`apptainer_proxy_start`): the lifeline opened read-write on
@@ -2014,8 +2090,9 @@ up with it.
   a client sent is in a response.
 - **The log,** on stderr, one line a request: `CONNECT host:port -> address`,
   `REFUSED host:port address rule=<rule>`, `DNSFAIL`, `UPERR`. The rules are
-  `loopback`, `unspecified`, `link-local`, `multicast`, `reserved` and
-  `own-address`; the last adds that `--sandbox-host-services` allows it.
+  `loopback`, `unspecified`, `link-local`, `multicast`, `reserved`,
+  `metadata` (§8.6) and `own-address`; the last adds that
+  `--sandbox-host-services` allows it.
 - **A host is a name, an IPv4 address in any numeric form, or an IPv6
   address in brackets.** One whose last label is a number is an address or
   is refused (the rule browsers use), so `2130706433`, `0x7f.1` and
@@ -2128,7 +2205,9 @@ filter; for Codex, which Codex is installed; each login directory and its
 mode; the shared directories and other profiles; where a session's files go
 and how much room there is. Then, from containers: the filter, privileges
 and network of a container under a session's options (and, when one will
-not start, which option this Apptainer refuses); a request to the agent's
+not start, which option this Apptainer refuses); whether the host's `/sys`
+is read-only there (§8.6); whether `script` and `setsid` are here, which a
+session at a terminal is refused without (§8.6, §8.9); a request to the agent's
 own API host through the relay and the proxy; whether the host's own
 addresses are allowed for this launch; the GPU; nesting. It ends non-zero
 when a protection is missing. It does not say whether the account can build
@@ -2217,8 +2296,39 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
   - The installed launcher begins with a byte order mark, three bytes that
     v1.8.1's had not.
 - An error about Docker being unavailable gains a hint, **only on a machine
-  where Apptainer is present** (D15). Everywhere else, macOS and Windows
-  included, it is byte for byte today's.
+  where Apptainer is present** (D15), or SingularityCE, which is named as no
+  way out. Everywhere else, macOS and Windows included, it is byte for byte
+  today's.
+- **From the fifth review (§8.9):**
+  - `--sandbox-git` and doctor name every credential setting of the
+    repository's that they pass over, not only a helper: two lines, as for
+    D39. **For somebody whose own helper reads such a setting this is a
+    change**: Git Credential Manager reads `credential.namespace` and
+    others, v1.8.1 asked from inside the repository, where the helper found
+    them, and this release asks from outside, where it does not. The token
+    forwarded can then be another than v1.8.1 forwarded, and the note is
+    what says so. The setting belongs in the user's own git configuration.
+  - A repository that clears the helpers (`helper =`) is given no token, as
+    in v1.8.1. Nothing to notice: the branch had got this wrong, and no
+    release has.
+  - A remote whose host has a control character or white space in it is
+    "no https remote here". v1.8.1 printed the host, line break and all,
+    and asked git for it. Doctor's `git identity` line leaves control
+    characters out.
+  - The installer's `--help` has one paragraph more, at its end.
+  - `--uninstall --purge` of a Docker install also lists and deletes login
+    directories that an earlier install under Apptainer left on the machine.
+    Somebody who never set up Apptainer has none, and sees what v1.8.1 said
+    (a test compares the two).
+  - On Windows, from a network share or a drive made with `New-PSDrive`, the
+    project is mounted at its own path (`\\srv\share\p` at
+    `/mnt/unc/srv/share/p`). v1.8.1 handed docker PowerShell's name for the
+    directory, which is no path. On such a drive's root the container is
+    named for the directory, not `root`.
+  - On Windows, the `.cmd` shim no longer starts a `pwsh` that is found only
+    in the current directory, and after `--sandbox-git` the credential is no
+    longer left in the environment of the window that typed the launcher's
+    name.
 - **From M2, and each held by a test that names it**
   (`tests/integration/docker-differences.bats`):
   - `--sandbox-help` has every line it had, in order, and more: two
@@ -2312,7 +2422,7 @@ Rules 1 and 2 are the installer's, and M1's to test.
 | Control | Docker | Apptainer mode |
 |---|---|---|
 | Host home and secrets not mounted | not mounted | `--containall` (default exposure is unsafe) |
-| Host environment isolation | only `-e` | `env -i` allowlist + `--containall`, and `--no-eval` |
+| Host environment isolation | only `-e` | every variable but six un-exported (never `env -i`, which would put values on a command line; §10), exported functions too, plus `--containall` and `--no-eval` |
 | Capabilities, `no_new_privs` | `--cap-drop=ALL`, `no-new-privileges` | default 0 and 1, plus `--no-privs` |
 | PID 1 reaps orphans | `--init` | `appinit` (pid namespace) |
 | Network | bridge: no host loopback, open egress | `--network=none` + proxy: no host loopback, no abstract sockets, none of the host's own addresses unless allowed (stricter), TCP egress only through CONNECT, no UDP, no DNS |
@@ -2322,6 +2432,9 @@ Rules 1 and 2 are the installer's, and M1's to test.
 | Syscall filter | default seccomp profile | the same profile via `--security seccomp:` (Appendix B). `clone3` answers ENOSYS as under Docker, by a TRACE rule, and `ptrace` may not switch on seccomp events. 32-bit system calls kill the caller (stricter) |
 | The terminal | `-it`: a terminal of the container's own | a terminal of its own, made by `script`; none when input or output is redirected (§8.6). `ioctl` is refused `TIOCSTI` and `TIOCLINUX` besides (Appendix B, step 6; §8.5) |
 | `/sys` | read-only | read-only, every filesystem mounted under it too (§8.6) |
+| `/proc` | a few files masked (`/proc/keys`, `/proc/interrupts`, `/sys/firmware` and the like) | not masked: a session reads what the user's own account can read of them on the host (weaker; read-only; said in the README) |
+| A read-only mount (`--sandbox-ro`) | read-only all the way down, and what the host mounts below it later does not appear | read-only for every filesystem mounted below it at the start (§8.9); one mounted below it later arrives as it is on the host (weaker; said in the README, and at launch when an automounter is seen there) |
+| What the caller redirected | the client copies bytes | copied through pipes of the launcher's own, files and pipes alike: the session has no descriptor of the caller's (§8.7, §8.9) |
 | What logins share cannot be redirected | `volume-subpath`, which refuses a link | a store no session is given whole, bound into every session (§5.3) |
 | Privilege ceiling on escape | daemon is root: a daemon or kernel escape can be root | no root anywhere: an escape is the user's own UID and nothing more |
 
@@ -3377,6 +3490,141 @@ timing.
 51732098859).
 
 **Still the owner's:** what §8.5 lists about the translator and the proxy.
+
+### 8.9 The fifth review (2026-12-26)
+
+The owner's brief for this one was a loop: a model that has seen none of the
+earlier rounds reviews the whole branch against v1.8.1, what is significant is
+fixed, each fix with a test that fails without it, and then another such model
+reviews again, until a round finds nothing significant. Significant was
+defined: a way for a session to affect the host or reach what it should not; a
+regression against v1.8.1 that §5.10 does not list; anything that loses or
+mixes up logins; behaviour that is wrong in a way a user would meet; a claimed
+fix with no test that fails without it; a doc or message that says something
+the code does not do.
+
+#### Round 1, of the branch at `17ded6e`
+
+**How it was reviewed, which is not how the brief had it.** The first reviewer
+was stopped after a quarter of an hour by the model's own safety filter, with
+no report: its brief had invited it to try to get out of real sessions. Two
+reviewers were then started with a narrower brief each, one for the Docker
+path, the installers, PowerShell and the docs, one for the Apptainer runtime:
+to review by reading, by the project's own tests, and by ordinary checks in
+real sessions, and to write no attack code. **So no reviewer of this round
+tried to break out of a session, which is how §8.5 to §8.7 found their worst.**
+Two parts that the first reviewer had handed on before it was stopped did
+finish, and their reports were used: the docs against the code, and the
+PowerShell side.
+
+**The verdicts.** For the Apptainer runtime: not to release, for the first two
+rows below. For the rest: release once three things are decided (the
+`--sandbox-git` differences, logins that `--purge` does not reach, and
+`--sandbox-upgrade --uninstall`). Side by side with v1.8.1 the Docker path was
+run through about 130 launcher scenarios and 43 installer scenarios an agent
+on bash, and 60 on PowerShell: every difference was one §5.10 lists, but for
+the first `--sandbox-git` row below.
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| **A session could write into a pipe the launcher was started with.** §8.7's fix copied files and let pipes through, as being no more when opened again than they were. The reading end of a pipe opened again through `/proc/self/fd` is its writing end. What a session wrote there was read by whatever read the pipe next: with `cat job.sh \| bash`, or a here-document, a shell on the host. | Run, in a real session on 1.4.5: the next reader of the caller's pipe got a line the session had written. The last step, a shell running it, from reading. Docker: no. | Nothing of the caller's is handed over but `/dev/null` (`fd_passes`); a pipe is copied through as a file is, and what copies the input is ended with the session (`copy_in`). |
+| **`--sandbox-ro` left every filesystem mounted below the path writable.** `/sys` had been fixed for this in §8.6 and the user's own mounts were not. | Run, with a tmpfs below the path, in a mount namespace: `rw` in the session, and a file made there. Run again here with the fixed launcher (`ro`, refused) and the reviewed one (`rw`, written). Docker's read-only bind is read-only all the way down: from its documentation. | Each is bound over itself read-only (`apptainer_binds_below`), but for one that is the project's or a `--sandbox-rw` path's. One mounted after the start cannot be reached: said in the README, in §6, and at launch where an automounter is seen. |
+| What the launcher asks of git on the host was started with the lifeline and both locks open. A credential helper that leaves a process behind (git's own cache does) then held them: the proxy and the watcher never heard that a killed launcher had gone, and the login stayed in use. | Run: a helper that listed its descriptors had 6, 8 and 9. The consequence from reading. | `git_session_env` and Codex's version check are started without them. |
+| At a terminal, `setsid` was not required, though "no terminal for anything that runs a login's files" rests on it. With `script` and no `setsid`, `--sandbox-list-profiles` ran a login's own copy of the agent with `/dev/tty` open, and doctor said a session could not start where the launcher started one. | Run, with `setsid` off `PATH`. | Required for a launch and for the listing (`apptainer_setsid_check`). |
+| **`--sandbox-git` forwarded a token where v1.8.1 forwarded none**: a repository whose own configuration clears the helpers (`helper =`). New on the branch, from §8.6's fix. | Run, v1.8.1's launcher and this tree's side by side with the real git. | The empty value is handed to git with the user's own settings, in its place. Both launchers. |
+| A helper of the user's own that reads a setting of the repository's for itself got another answer than in v1.8.1, and nothing said so. Git Credential Manager reads `credential.namespace` that way. From §8.6's fix too. | Run, with a stand-in helper that reads it. Not with the real Git Credential Manager. | Cannot be handed over: nobody knows what a helper does with a setting. Every setting passed over is named, as D39 has it for a helper (§2.3, §5.10). Both launchers. |
+| The installer could leave logins that `--purge` neither deleted nor named: one runtime uninstalled without `--purge` and the other set up afterwards; and `--runtime all` whose Apptainer half failed, which left Docker's half with no manifest at all. | Run, both. | `--purge` looks under both runtimes; the manifest is written after Docker's half. What is not fixed is below. |
+| `SANDBOX_RUNTIME=apptainer claude-sandbox --sandbox-upgrade --uninstall` was refused, for a `--runtime` nobody had typed. | Run. | No runtime is handed over with `--uninstall`. |
+| The `.cmd` shim ran a `pwsh.bat` left in the project: cmd.exe looks in the current directory before `PATH`. In v1.8.1 too. | Run, on real Windows, against v1.8.1's shim as well. | `NoDefaultCurrentDirectoryInExePath`, and `where $PATH:pwsh`. A name typed at cmd.exe itself is beyond the shim: `WINDOWS.md` says so. |
+| On Windows the git credential stayed in the environment of the window the launcher was typed in. In v1.8.1 too. | Run. | Taken out again when docker has returned. |
+| From a network share or a `New-PSDrive` drive, PowerShell's name for the directory was handed to docker. In v1.8.1 too. | Run, on real Windows. | `ProviderPath`. |
+| A newline in the origin's URL, which is the project's to write, printed a second line in the launcher's own voice (`sandbox: ...`). Doctor printed the project's `user.name` as it was. In v1.8.1 too. | Run, both launchers. | Such a host is no host; doctor leaves control characters out. |
+| An `apptainer` that is a link to SingularityCE passed the refusal of D11: the version was the first number in whatever it printed. | From reading; then by the new tests failing on the old code. | Judged by what it says it is. |
+| A real-tier test started a launcher with no runtime named. On a machine where the tester has a Docker sandbox, that is a real launch on their own logins. | From reading. | The test has a `docker` that cannot answer. |
+| **Messages and docs that said what the code does not do.** After `--runtime apptainer` alone, the next steps were commands that mean Docker; `--check` named a flag that sets up Docker; the installer's `--help` spoke of Docker's files only; the README gave Docker's tmux session name for both runtimes, said nothing was touched outside the listed paths (the download cache is), and said the protections check always runs (not with `--no-build`); the manual said the images have no Docker client; this plan said `env -i`, listed a `login` file in a session's directory, and left `metadata` out of the proxy's rules; CLAUDE.md read as if `launcher-apptainer.sh` were generated. | Run, most of them. | Each corrected. |
+| **Fixes that no test held.** Of the Apptainer path: the watcher and the cleanup ignoring further signals, the KILL of `script`, exported functions un-exported, the lock file looked at again after locking, a login that is being or has just been deleted, the second look at the shared directories. Of git: `GIT_DIR` taken out of the request, in both launchers; in PowerShell the quoting of the user's helpers, a key with `=`, a name with a line break, the leading empty helper. Of the installer: Apptainer's own choice of Apptainer in the image carried over by a Docker run, and a profile's directory made private. Of PowerShell: the launcher's copy of the image-name rule, and an account name with a space in four places. | Each line taken out in a copy, and the suite run there. | Each has a test now, and each test was run without its line and failed. |
+
+**What a reviewer listed and is not so, or cannot be shown:**
+
+- `path_within`'s walk and `path_shows`'s loop were said to be unheld. The
+  reviewer had run the integration tier alone; a unit test holds both, and
+  fails without either.
+- `trap ':' INT QUIT` around a session. A test was written and passes without
+  the line: bash waits for its foreground command before it acts on an
+  interrupt, and ignores SIGQUIT. The line is kept and its comment says so.
+
+**Set aside, with the reason:**
+
+- **A function defined in a PowerShell profile that runs the installer still
+  closes the window on a refusal.** The same outcome as v1.8.1, and rare.
+- **`git config --get` follows an `include.path` in the project's
+  configuration**, so a session can have the launcher read `user.name` out of
+  another file of the user's. git does that for every command run in a
+  repository; turning it off would break an include that is meant. In v1.8.1.
+- **A token in `GH_TOKEN`, or from `gh auth token`, is used before git is
+  asked, whichever account it is**, and from a directory above several clones
+  a clone's own `credential.<url>.username` is not read. Both are v1.8.1's;
+  the README now says both.
+- **Two installs started in the same instant can both take the build
+  directory** (from reading: between a `mkdir` and the line after it).
+- **The suite does not pin `TMPDIR`**, so each test of a failing build leaves a
+  log in the real `/tmp`. In v1.8.1's suite too.
+- **The Codex installer's "retry with: codex-sandbox --sandbox-doctor"**, said
+  when seeding `config.toml` fails. Doctor seeds nothing. v1.8.1's message, on
+  a path that the image's own `/etc/codex/config.toml` has made harmless;
+  changing it is the owner's.
+- **`SIF_OLDEST` is 1.8.1** and so is every image built from the branch, the
+  ones from before the proxy's fixes too. It has to become the release's
+  number when `VERSION` does (§2.3).
+
+**Put to the owner, and not answered when this was written:**
+
+1. **`--uninstall --purge` after a plain `--uninstall` finds nothing to do**,
+   because the plain one removed the manifest, though its last line says "pass
+   --purge to delete them". The same when docker cannot be reached during a
+   purge: the manifest goes and the volumes stay. Both are v1.8.1's, and the
+   branch adds the same for Apptainer's login directories. Recommended: with
+   `--purge`, look for what is there whatever the manifest says, and with
+   none. Not done: a v1.8.1 user would see the second command offer to delete
+   where it said "Nothing to do".
+2. **An origin of the form `https://work@host/...`**: the account in the URL
+   is dropped, and with two accounts stored the first one's token is
+   forwarded, where git itself would use `work`'s. v1.8.1's. Recommended: put
+   the URL's account into the request.
+3. **A capital in a Windows account name is kept in volume names**
+   (`claude-config-Bob`) and made small in the image's. No such volume exists
+   yet, since v1.8.1 could not install for such a name, so this is the last
+   moment it can be changed without moving anybody's login.
+
+**What was run after the fixes** (WSL2, Docker Desktop 29.1.3, Apptainer
+1.4.5; Windows 11 beside it):
+
+- `tools/test.sh build lint unit intg`, in a copy of the tree: 170 unit and
+  694 integration tests, 151 of them the PowerShell file. One unit test
+  failed, on a line of the help text that an edit of this round had broken in
+  two; that put right, its file and the differences file were run again and
+  pass, and so do the build check and lint.
+- The Darwin sweep of the unit and integration tiers: the same one, and
+  otherwise passing.
+- `tools/test.sh e2e-apptainer`: 51 of 51 on Apptainer 1.4.5, the new test of
+  a caller's pipe among them. `tools/test.sh e2e`: 76 of 76 against real
+  Docker, the upgrade from v1.8.1 among them, no file of that tier edited.
+- The PowerShell file whole under pwsh 7.3.12, 7.4.6 and 7.6.11, and
+  `tests/windows/launcher.ps1` on real Windows under Windows PowerShell 5.1,
+  pwsh 7.3.12 and pwsh 7.6.11.
+- **Each new test was run against the code without its fix, and failed
+  there**, in a copy of the tree: 34 such runs on the bash side, the
+  real-session test of the pipe among them, and each of the PowerShell
+  tests, the shim's and the network share's on Windows. The one exception is
+  said above: the trap around a session.
+- By hand, in a mount namespace with a real Apptainer session: a tmpfs below
+  a `--sandbox-ro` path is `ro` in the session and a file cannot be made
+  there; with the launcher as it was reviewed, `rw`, and the file was made.
+- **Not run:** a filesystem that an automounter mounts after a session has
+  started (the warning is tested against a made-up mount table, and the
+  behaviour is the reviewer's measurement); the real Git Credential Manager;
+  a real docker on Windows; Apptainer 1.6.1 and macOS until CI has run;
+  the owner's cluster; a logged-in session.
 
 ## 9. Testing
 

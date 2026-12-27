@@ -460,15 +460,19 @@ manifest_has_runtime() {
 # runtime up, and carried over unchanged by a run that does not: a plain
 # upgrade must not forget that there is an Apptainer image, or what it was
 # built from.
+#
+# `manifest_write docker` is the first half of --runtime all: Docker's lines
+# as this run made them, and Apptainer's as they were before it.
 manifest_write() {
-    local file dir runtimes
+    local file dir runtimes apptainer_too=''
     local dockerfile dockerfile_sha image_uid with_apptainer def def_sha sif_dir nested
     dir=$(manifest_dir); file=$(manifest_path)
     mkdir -p "$dir" || die "cannot create state directory: $dir"
+    if wants_apptainer && [ "${1:-}" != docker ]; then apptainer_too=1; fi
 
     runtimes=''
     if wants_docker || manifest_has_runtime docker; then runtimes=docker; fi
-    if wants_apptainer || manifest_has_runtime apptainer; then runtimes="${runtimes:+$runtimes }apptainer"; fi
+    if [ -n "$apptainer_too" ] || manifest_has_runtime apptainer; then runtimes="${runtimes:+$runtimes }apptainer"; fi
 
     if wants_docker; then
         dockerfile=$SRC_DIR/Dockerfile
@@ -481,7 +485,7 @@ manifest_write() {
         image_uid=$(manifest_get_or image_uid '')
         with_apptainer=$(manifest_get_or apptainer '')
     fi
-    if wants_apptainer; then
+    if [ -n "$apptainer_too" ]; then
         def=$(def_path)
         def_sha=$(sha256_file "$def")
         sif_dir=$(apptainer_state_dir)
@@ -691,6 +695,14 @@ ${C_BOLD}Options${C_RESET}
 
 Re-running the install command is the upgrade path: it rewrites only what
 changed and rebuilds the image only when the Dockerfile changed.
+
+With --runtime apptainer or all, read the above for Apptainer's files as well:
+--src-dir also holds the definition file the image is built from, and an
+upgrade rebuilds that image when the definition file changed; --no-build also
+skips that image, and with it the check of what this machine's Apptainer does;
+--uninstall also removes the definition file and the Apptainer image, and
+--purge also deletes the login directories. --uninstall takes no --runtime: it
+removes the sandbox under every runtime it was set up for.
 USAGE
 }
 
@@ -1010,7 +1022,12 @@ apptainer_version() {
     local out
     have apptainer || return 1
     out=$(apptainer --version 2>/dev/null) || return 1
-    out=$(printf '%s\n' "$out" | head -1 | sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p')
+    out=$(printf '%s\n' "$out" | head -1)
+    # By what it says it is, not by its name: an `apptainer` that is a link
+    # to SingularityCE answers "singularity-ce version ...". A bare number
+    # names nothing else.
+    case "$out" in apptainer*|Apptainer*|[0-9]*) ;; *) return 1 ;; esac
+    out=$(printf '%s\n' "$out" | sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p')
     [ -n "$out" ] || return 1
     printf '%s' "$out"
 }
@@ -1019,10 +1036,13 @@ apptainer_version() {
 # apptainer: an Apptainer install usually provides `singularity` as well, as
 # a link to itself, so the name alone proves nothing.
 singularity_version() {
-    local out
-    have singularity || return 1
-    out=$(singularity --version 2>/dev/null) || return 1
-    out=$(printf '%s\n' "$out" | head -1)
+    local out=''
+    if have singularity; then out=$(singularity --version 2>/dev/null | head -1) || out=''; fi
+    # Or under Apptainer's name.
+    if [ -z "$out" ] && have apptainer; then
+        out=$(apptainer --version 2>/dev/null | head -1) || out=''
+        case "$out" in singularity*|Singularity*) ;; *) out='' ;; esac
+    fi
     [ -n "$out" ] || return 1
     printf '%s' "$out"
 }
@@ -1099,7 +1119,8 @@ apptainer_check() {
         say "with Docker here."
         return 2
     fi
-    if ! have apptainer; then
+    if ! v=$(apptainer_version); then
+        # Asked first: SingularityCE may be here under either name.
         if v=$(singularity_version); then
             oops "SingularityCE was found here ($v), and it is not supported."
             say ''
@@ -1110,17 +1131,17 @@ apptainer_check() {
                 "Otherwise ask an administrator to install Apptainer $APPTAINER_MIN or later:" \
                 "   https://apptainer.org/docs/admin/latest/installation.html" \
                 "Then re-run this installer with --runtime apptainer."
-        else
+            return 2
+        fi
+        if ! have apptainer; then
             oops "Apptainer is not installed (no \`apptainer\` on PATH)."
             remedy \
                 "On a cluster, it may be a module:  module load apptainer" \
                 "Otherwise ask an administrator to install Apptainer $APPTAINER_MIN or later:" \
                 "   https://apptainer.org/docs/admin/latest/installation.html" \
                 "Then re-run this installer with --runtime apptainer."
+            return 2
         fi
-        return 2
-    fi
-    if ! v=$(apptainer_version); then
         oops "There is an \`apptainer\` on PATH, but \`apptainer --version\` fails."
         remedy "Check the installation with:  apptainer --version" \
                "Then re-run this installer with --runtime apptainer."
@@ -3540,6 +3561,16 @@ apptainer_setup() {
     agent_apptainer_post_build
 }
 
+# The launcher as the next steps print it. A launch that names no runtime
+# uses Docker, so where this run set up Apptainer alone the commands carry the
+# runtime: printed bare they were Docker's, and failed on the machine they
+# were printed for.
+launch_cmd() {
+    if wants_docker; then printf '%s' "$LAUNCHER_NAME"
+    else printf '%s --sandbox-runtime=apptainer' "$LAUNCHER_NAME"
+    fi
+}
+
 # A launch that names no runtime uses Docker, so whoever has just set up
 # Apptainer is told how to ask for it. Nothing is written into an rc file.
 print_apptainer_use() {
@@ -3547,7 +3578,7 @@ print_apptainer_use() {
     say "${C_BOLD}Under Apptainer${C_RESET}"
     say "  A session uses Docker unless it is told otherwise. To start one under Apptainer:"
     say "       $LAUNCHER_NAME --sandbox-runtime=apptainer"
-    say "  or put this in your shell profile, once:"
+    say "  or put this in your shell profile, once, and leave the flag out from then on:"
     say "       export SANDBOX_RUNTIME=apptainer"
     say "  It keeps its own logins and memory, separate from Docker's."
 }
@@ -3595,6 +3626,11 @@ do_install() {
         build_image
         setup_volumes
         agent_post_build
+        # Written down now when Apptainer's half is still to come. That half
+        # can fail (the image is built here), and what Docker has by then is
+        # an install: without a manifest --check called it "not installed"
+        # and --uninstall found nothing to remove.
+        if wants_apptainer; then manifest_write docker; fi
     fi
     if wants_apptainer; then
         apptainer_setup
@@ -3607,7 +3643,11 @@ do_install() {
     # logged-in user who does not need to be told how to log in.
     if [ -n "${WAS_INSTALLED:-}" ]; then
         say "  $AGENT_NAME sandbox is at v$INSTALLER_VERSION."
-        say "  $LAUNCHER_NAME --sandbox-doctor    to confirm image, volumes and versions"
+        if wants_docker; then
+            say "  $LAUNCHER_NAME --sandbox-doctor    to confirm image, volumes and versions"
+        else
+            say "  $(launch_cmd) --sandbox-doctor    to confirm the image, the logins and versions"
+        fi
         blank
         print_path_step
     else
@@ -3829,7 +3869,7 @@ apptainer_check_report() {
         if [ -n "$(sidecar_get apptainer)" ]; then
             printf '  Apptainer inside    in the image\n'
         else
-            printf '  Apptainer inside    not in the image (--with-apptainer adds it)\n'
+            printf '  Apptainer inside    not in the image (--runtime apptainer --with-apptainer adds it)\n'
         fi
     else
         printf '  image               %smissing%s (%s)\n' "$C_RED" "$C_RESET" "$sif"; rc=1
@@ -3953,6 +3993,11 @@ do_uninstall() {
         blank
         # Every login goes, the --sandbox-profile ones included: a credential
         # left behind in a volume nothing lists any more is the worst outcome.
+        #
+        # Under both runtimes, whichever the manifest names. The other one's
+        # logins are still there when it was uninstalled without --purge and
+        # this one set up afterwards: the manifest that knew of them went
+        # with that uninstall, and nothing would ever name them again.
         purge_vols=''; purge_dirs=''
         state=$(apptainer_state_dir)
         if manifest_has_runtime docker; then
@@ -3962,17 +4007,29 @@ do_uninstall() {
             fi
             warn "--purge will delete these volumes, including your $AGENT_NAME login:"
             for vol in $purge_vols; do say "    $vol"; done
+        elif have docker && docker info >/dev/null 2>&1; then
+            # Docker is not set up here now. Only what is there is named.
+            for vol in $VOLUME_BASENAMES; do
+                ! volume_exists "$vol-$(sandbox_user)" || purge_vols="$purge_vols $vol-$(sandbox_user)"
+            done
+            for vol in $(profile_volumes); do purge_vols="$purge_vols $vol"; done
+            if [ -n "$purge_vols" ]; then
+                warn "--purge will delete these volumes too, left by an earlier install under Docker, your $AGENT_NAME login there included:"
+                for vol in $purge_vols; do say "    $vol"; done
+            fi
         fi
         # Under Apptainer a login is a directory. Names only, not paths: a
         # home directory may have a space in it.
-        if manifest_has_runtime apptainer; then
-            for dir in $VOLUME_BASENAMES $STORE_BASENAMES $(profile_dirs); do
-                [ ! -d "$state/$dir" ] || purge_dirs="$purge_dirs $dir"
-            done
-            if [ -n "$purge_dirs" ]; then
+        for dir in $VOLUME_BASENAMES $STORE_BASENAMES $(profile_dirs); do
+            [ ! -d "$state/$dir" ] || purge_dirs="$purge_dirs $dir"
+        done
+        if [ -n "$purge_dirs" ]; then
+            if manifest_has_runtime apptainer; then
                 warn "--purge will delete these directories, including your $AGENT_NAME login under Apptainer:"
-                for dir in $purge_dirs; do say "    $state/$dir"; done
+            else
+                warn "--purge will delete these directories too, left by an earlier install under Apptainer, your $AGENT_NAME login there included:"
             fi
+            for dir in $purge_dirs; do say "    $state/$dir"; done
         fi
         if confirm "Delete them?"; then
             for vol in $purge_vols; do
@@ -4004,7 +4061,7 @@ do_uninstall() {
                     warn "could not remove $state/$dir"
                 fi
             done
-            if manifest_has_runtime apptainer; then
+            if manifest_has_runtime apptainer || [ -n "$purge_dirs" ]; then
                 # What the image builds downloaded, kept so that a rebuild
                 # does not fetch the base image again.
                 rm -rf "$(apptainer_cache_dir)"
@@ -4599,8 +4656,16 @@ git_url_host() {
     url=${url%%/*}
     url=${url#*@}
     [ -n "$url" ] || return 1
+    # The URL is the project's to write, and its host is printed: with a
+    # newline in it, the rest came out as a line in this launcher's own voice.
+    # No host has a control character or a space in it.
+    case "$url" in *[[:cntrl:][:space:]]*) return 1 ;; esac
     printf '%s' "$url"
 }
+
+# A value out of the project's git config, as it is shown on a terminal:
+# without its control characters. What the session is given is the value whole.
+shown() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'; }
 
 # `git credential fill` for HOST, from outside every repository.
 #
@@ -4623,6 +4688,13 @@ git_url_host() {
 # belongs to, and it runs nothing. Left out, the helper answered with the other
 # account's token and nobody was told. It is asked for by the host's URL, as
 # git itself looks it up, and goes into the request.
+#
+# And one more, which is not a helper but the lack of one: a helper setting
+# with an empty value. That is how a repository says "no credential helper
+# here", by clearing the list before it, and it runs nothing either. Left out,
+# a repository that had said so was given the token of the user's own helper,
+# where v1.8.1 found none. It is handed over under its own key and in its own
+# place, and git does the matching of a URL in the key.
 git_host_fill() {
     local host=$1 scope entry n user
     user=$(git config --get-urlmatch credential.username "https://$host" 2>/dev/null) || user=''
@@ -4634,10 +4706,18 @@ git_host_fill() {
         export "GIT_CONFIG_KEY_$n=credential.helper" "GIT_CONFIG_VALUE_$n="
         n=$((n + 1))
         while IFS= read -r -d '' scope && IFS= read -r -d '' entry; do
-            case "$scope" in system|global|command) ;; *) continue ;; esac
             # A setting with no value at all has no newline either.
             case "$entry" in *'
 '*) ;; *) continue ;; esac
+            case "$scope" in
+                system|global|command) ;;
+                local|worktree)
+                    case "${entry%%
+*}" in credential.helper|credential.*.helper) ;; *) continue ;; esac
+                    [ -z "${entry#*
+}" ] || continue ;;
+                *) continue ;;
+            esac
             export "GIT_CONFIG_KEY_$n=${entry%%
 *}" "GIT_CONFIG_VALUE_$n=${entry#*
 }"
@@ -4652,37 +4732,73 @@ git_host_fill() {
     )
 }
 
-# True when the repository git is started in sets a credential helper of its
-# own that git would have asked for HOST: one for every host, or one under a
-# URL that names this one. git_host_fill passes such a helper over, and whoever
-# set it on purpose has to be told, or all they see is that no credential is
-# stored. Reading the setting runs nothing. A git that cannot say whose a
-# setting is (before 2.26) says nothing here.
-git_repo_helper() {
-    local host=$1 scope entry key
+# The credential settings of the repository git is started in that
+# git_host_fill passed over and that git would have used for HOST, into
+# GIT_REPO_PASSED: a helper of its own, for every host or under a URL that
+# names this one, and any other setting but the two that are honoured (the
+# account's name, and an empty helper). Each as credential.<variable>, once,
+# the helper first. Whoever set one on purpose has to be told, or all they see
+# is that no credential is stored, or another account's token than before:
+# the user's own helper may read such a setting for itself (Git Credential
+# Manager does), and asked from outside the repository it no longer finds it.
+# Reading the settings runs nothing. A git that cannot say whose a setting is
+# (before 2.26) says nothing here.
+GIT_REPO_PASSED=()
+git_repo_passed() {
+    local host=$1 scope entry key var seen helper=''
+    GIT_REPO_PASSED=()
     while IFS= read -r -d '' scope && IFS= read -r -d '' entry; do
         case "$scope" in local|worktree) ;; *) continue ;; esac
-        # An empty value clears the list, and is no helper.
-        case "$entry" in *'
-'?*) ;; *) continue ;; esac
         key=${entry%%
 *}
+        # Under a URL: only one that names this host.
         case "$key" in
-            credential.helper) return 0 ;;
-            credential.*"$host"*.helper) return 0 ;;
+            credential.*.*) case "$key" in credential.*"$host"*.*) ;; *) continue ;; esac ;;
         esac
+        var=${key##*.}
+        case "$var" in
+            username) continue ;;
+            helper)
+                # An empty value clears the list, and is no helper.
+                case "$entry" in *'
+'?*) helper=1 ;; esac
+                continue ;;
+        esac
+        for seen in ${GIT_REPO_PASSED[@]+"${GIT_REPO_PASSED[@]}"}; do
+            [ "$seen" != "credential.$var" ] || continue 2
+        done
+        GIT_REPO_PASSED+=("credential.$var")
     done < <(git config --show-scope -z --get-regexp '^credential\.' 2>/dev/null)
-    return 1
+    [ -z "$helper" ] || GIT_REPO_PASSED=(credential.helper ${GIT_REPO_PASSED[@]+"${GIT_REPO_PASSED[@]}"})
+    [ "${#GIT_REPO_PASSED[@]}" -gt 0 ]
+}
+
+# "a", "a and b", "a, b and c".
+names_joined() {
+    local out='' i=1 w
+    for w in "$@"; do
+        if [ "$i" -eq 1 ]; then out=$w
+        elif [ "$i" -eq "$#" ]; then out="$out and $w"
+        else out="$out, $w"
+        fi
+        i=$((i + 1))
+    done
+    printf '%s' "$out"
 }
 
 # Said only when git's helpers were asked (GIT_CRED_ASKED): a token from the
 # environment or from gh comes before any helper, the repository's included,
 # and always did.
-git_repo_helper_note() {
+git_repo_note() {
     [ -n "$GIT_CRED_ASKED" ] || return 0
-    git_repo_helper "$1" || return 0
-    lwarn "--sandbox-git: the credential.helper this repository sets is not used for $1,"
-    lwarn "  because a session can change it. Set it in your global git config instead."
+    git_repo_passed "$1" || return 0
+    if [ "${#GIT_REPO_PASSED[@]}" -eq 1 ]; then
+        lwarn "--sandbox-git: the ${GIT_REPO_PASSED[0]} this repository sets is not used for $1,"
+        lwarn "  because a session can change it. Set it in your global git config instead."
+    else
+        lwarn "--sandbox-git: the $(names_joined "${GIT_REPO_PASSED[@]}") this repository sets are not used for $1,"
+        lwarn "  because a session can change them. Set them in your global git config instead."
+    fi
 }
 
 # The hosts a credential could be forwarded for, into GIT_HOSTS.
@@ -4789,7 +4905,7 @@ git_session_env() {
             for host in "${GIT_HOSTS[@]}"; do
                 if ! git_resolve_cred "$host"; then
                     lwarn "--sandbox-git: no credential stored for $host; pushing will fail"
-                    git_repo_helper_note "$host"
+                    git_repo_note "$host"
                     continue
                 fi
                 # The first credential keeps the plain names; each further
@@ -4809,7 +4925,7 @@ git_session_env() {
                     || lwarn "--sandbox-git: forwarding a credential for $host, the remote of a repository below this directory"
                 # The credential is the user's own helper's answer, which may
                 # be another account's than the repository's helper gave.
-                git_repo_helper_note "$host"
+                git_repo_note "$host"
             done
         fi
     fi
@@ -5869,7 +5985,12 @@ apptainer_version() {
     local out
     have apptainer || return 1
     out=$(apptainer --version 2>/dev/null) || return 1
-    out=$(printf '%s\n' "$out" | head -1 | sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p')
+    out=$(printf '%s\n' "$out" | head -1)
+    # By what it says it is, not by its name: an `apptainer` that is a link
+    # to SingularityCE answers "singularity-ce version ...". A bare number
+    # names nothing else.
+    case "$out" in apptainer*|Apptainer*|[0-9]*) ;; *) return 1 ;; esac
+    out=$(printf '%s\n' "$out" | sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p')
     [ -n "$out" ] || return 1
     printf '%s' "$out"
 }
@@ -5877,10 +5998,13 @@ apptainer_version() {
 # Only asked when there is no apptainer: an Apptainer install usually has a
 # `singularity` too, as a link to itself, so the name alone proves nothing.
 singularity_version() {
-    local out
-    have singularity || return 1
-    out=$(singularity --version 2>/dev/null) || return 1
-    out=$(printf '%s\n' "$out" | head -1)
+    local out=''
+    if have singularity; then out=$(singularity --version 2>/dev/null | head -1) || out=''; fi
+    # Or under Apptainer's name.
+    if [ -z "$out" ] && have apptainer; then
+        out=$(apptainer --version 2>/dev/null | head -1) || out=''
+        case "$out" in singularity*|Singularity*) ;; *) out='' ;; esac
+    fi
     [ -n "$out" ] || return 1
     printf '%s' "$out"
 }
@@ -6296,28 +6420,39 @@ apptainer_become() {
 #                      open in script alone, outside the container
 #   apptainer_off_tty  either is redirected: no terminal at all. In a session
 #                      of its own, so that /dev/tty names nothing, and with
-#                      whatever is not a pipe already put behind one
+#                      a pipe of the launcher's own in front of whatever the
+#                      caller gave it
 #
-# That last is for files as much as for a terminal. Docker's client copies
-# bytes between the caller's files and the container; Apptainer hands over the
-# descriptor. A process can open its own descriptor again through
+# That last is for files and pipes as much as for a terminal. Docker's client
+# copies bytes between the caller's files and the container; Apptainer hands
+# over the descriptor. A process can open its own descriptor again through
 # /proc/self/fd, and is then held to the file's mode and not to how it was
 # opened: with `< prompt.txt >> run.log` a session wrote to the one and read
 # and emptied the other, and one started from a script that bash was reading
-# on its input added lines to that script, which bash then ran, outside.
+# on its input added lines to that script, which bash then ran, outside. A
+# pipe is no better: the reading end opened again for writing is the writing
+# end, so a session wrote into the pipe it was reading from, and what it wrote
+# was read by whatever read that pipe next (`cat job.sh | bash`, a
+# here-document). So nothing of the caller's is handed over but /dev/null.
 # Both tools come with util-linux, as flock does.
 
 have_terminal() { [ -t 0 ] && [ -t 1 ]; }
 
 # Refused before anything is made, and before a tmux pane is.
 apptainer_terminal_check() {
-    if have_terminal; then
-        have script && return 0
+    if have_terminal && ! have script; then
         lwarn "\`script\` is not installed, and an Apptainer session needs it for a terminal of its"
         lwarn "  own: on yours it could read what you type after it has ended. It is part of"
         ldie "  util-linux (the package is bsdutils on Debian and Ubuntu, util-linux-script on Fedora)"
     fi
-    # Nothing to be kept from where the launcher has no terminal itself.
+    apptainer_setsid_check
+}
+
+# setsid as well, wherever the launcher has a terminal: the session's own is
+# script's doing, but whatever else runs a login's files (the listing of
+# logins, Codex's install) is kept off the user's by setsid alone. Nothing is
+# to be kept from where the launcher has no terminal itself.
+apptainer_setsid_check() {
     if have setsid || ! ( : < /dev/tty ) 2>/dev/null; then return 0; fi
     lwarn "\`setsid\` is not installed, and without it an Apptainer session could read what is"
     ldie "  typed at this terminal. It is part of util-linux"
@@ -6385,10 +6520,11 @@ apptainer_off_run() {
     return "$rc"
 }
 
-# Whether descriptor FD may be given to a session as it is: a pipe, which is
-# no more when opened again than it was, or /dev/null. Or one that is closed.
+# Whether descriptor FD may be given to a session as it is: /dev/null, or one
+# that is closed. Not a pipe of the caller's: opened again through
+# /proc/self/fd, its reading end is its writing end and the other way round.
 fd_passes() {
-    [ -p "/dev/fd/$1" ] || [ "/dev/fd/$1" -ef /dev/null ] || [ ! -e "/dev/fd/$1" ]
+    [ "/dev/fd/$1" -ef /dev/null ] || [ ! -e "/dev/fd/$1" ]
 }
 
 # The far side of a pipe. It outlives an interrupt meant for the session, or
@@ -6397,10 +6533,29 @@ fd_passes() {
 # hold the lifeline open.
 copy_through() { trap '' INT QUIT; exec 6>&- 8>&- 9>&-; exec cat; }
 
+# The same for the session's input, which says who it is first: once the
+# session has ended it would wait on the caller's input and take the next of
+# it from whatever the caller runs afterwards. $PPID, since $$ in a process
+# substitution is the launcher's.
+copy_in() {
+    trap '' INT QUIT
+    exec 6>&- 8>&- 9>&-
+    # shellcheck disable=SC2016  # $PPID is the inner shell's to expand
+    sh -c 'echo "$PPID"' > "$APT_SESS/input.pid" 2>/dev/null
+    exec cat
+}
+
 apptainer_off_tty() {
+    local rc pid
     if [ -t 0 ]; then apptainer_off_out "$@" < /dev/null
     elif fd_passes 0; then apptainer_off_out "$@"
-    else apptainer_off_out "$@" < <(copy_through)
+    else
+        rm -f "$APT_SESS/input.pid"
+        apptainer_off_out "$@" < <(copy_in)
+        rc=$?
+        if pid=$(pid_in "$APT_SESS/input.pid"); then kill "$pid" 2>/dev/null || true; fi
+        rm -f "$APT_SESS/input.pid"
+        return "$rc"
     fi
 }
 
@@ -6623,6 +6778,10 @@ apptainer_end_all() {
     if pid=$(pid_in "$APT_SESS/aux.pid"); then
         apptainer_end "$pid"; rm -f "$APT_SESS/aux.pid"
     fi
+    # What copied the caller's input to the session has nobody to copy to.
+    if pid=$(pid_in "$APT_SESS/input.pid"); then
+        kill "$pid" 2>/dev/null || true; rm -f "$APT_SESS/input.pid"
+    fi
 }
 
 # The EXIT trap is not certain to run. SIGKILL has none; and a terminal that
@@ -6741,6 +6900,59 @@ apptainer_mount_args() {
         done
         depth=$((depth + 1))
     done
+}
+
+# Read-only does not reach a filesystem mounted below the path: a bind takes
+# it along as it is, writable. Docker makes a read-only bind read-only all the
+# way down. So each filesystem below a --sandbox-ro path is bound over itself,
+# read-only, as those under /sys are. One that is below the project or a
+# --sandbox-rw path given inside the read-only one is that path's, and is
+# left as it is. $1 is the project's directory.
+#
+# What is mounted there after the session has started cannot be helped from
+# here: it arrives in the session as it is on the host. An automounter is
+# what does that, so one is said.
+apptainer_binds_below() {
+    local project=$1 i=0 j src dst m s owner auto
+    while [ "$i" -lt "${#HOST_BINDS[@]}" ]; do
+        src=${HOST_BINDS[$i]}; dst=${HOST_BINDS[$((i + 1))]}
+        if [ "${HOST_BINDS[$((i + 2))]}" = ro ]; then
+            while IFS= read -r m; do
+                [ -n "$m" ] || continue
+                [ -n "${SANDBOX_FAKE_MOUNTINFO:-}" ] || [ -e "$m" ] || continue
+                # Whose it is: the deepest of the paths that were asked for.
+                owner=$src
+                case "$m" in "$project"|"${project%/}"/*) [ "${#project}" -le "${#owner}" ] || owner=$project ;; esac
+                j=0
+                while [ "$j" -lt "${#HOST_BINDS[@]}" ]; do
+                    s=${HOST_BINDS[$j]}
+                    case "$m" in "$s"|"${s%/}"/*) [ "${#s}" -le "${#owner}" ] || owner=$s ;; esac
+                    j=$((j + 3))
+                done
+                [ "$owner" = "$src" ] || continue
+                apptainer_bind "$m" "${dst%/}${m#"${src%/}"}" ro
+            done <<EOF
+$(mounts_below "$src")
+EOF
+            auto=$(automounts_at "$src")
+            if [ -n "$auto" ]; then
+                lwarn "--sandbox-ro: $auto is an automounter's. What it mounts after the session has"
+                lwarn "  started is not read-only in the session."
+            fi
+        fi
+        i=$((i + 3))
+    done
+}
+
+# The first automounter's directory at $1 or below it, if there is one.
+automounts_at() {
+    local m
+    awk '{ for (i = 7; i < NF; i++) if ($i == "-") { if ($(i + 1) == "autofs") print $5; break } }' \
+        "${SANDBOX_FAKE_MOUNTINFO:-/proc/self/mountinfo}" 2>/dev/null | LC_ALL=C sort -u \
+        | while IFS= read -r m; do
+            case "$m" in *\\*) m=$(printf '%b' "$m") ;; esac
+            case "$m" in "${1%/}"|"${1%/}"/?*) printf '%s\n' "$m"; break ;; esac
+        done
 }
 
 # The session's home is an empty directory of the host's. A bind into it
@@ -7100,7 +7312,12 @@ apptainer_session() {
     # Only now is anything secret collected, and the proxy, which sits on the
     # host's network, is already running without it.
     session_env_reset
-    git_session_env
+    # Without the lifeline and the locks: git starts the user's own
+    # credential helper, and one that leaves a process behind (the cache's
+    # daemon does) would hold the lifeline's writing end. The proxy and the
+    # watcher then never hear that the launcher has gone, and the login
+    # stays "in use" for as long as that process lives.
+    git_session_env 6>&- 8>&- 9>&-
     apptainer_network_env
     [ -z "$APT_GPU_WSL" ] || session_env_add LD_LIBRARY_PATH /usr/lib/wsl/lib:/.singularity.d/libs
 
@@ -7115,6 +7332,7 @@ apptainer_session() {
         apptainer_bind "${HOST_BINDS[$i]}" "${HOST_BINDS[$((i + 1))]}" "${HOST_BINDS[$((i + 2))]}"
         i=$((i + 3))
     done
+    apptainer_binds_below "$src"
     [ -z "$APT_NESTED" ] || apptainer_bind /dev/fuse /dev/fuse rw
     apptainer_gpu_binds
     apptainer_mount_points "$APT_SESS/home"
@@ -7124,10 +7342,13 @@ apptainer_session() {
     APT_PIDFILE="$APT_SESS/session.pid"
     # From here Ctrl-C belongs to whatever is running in the session. A
     # launcher that died of it would take the proxy away from a session that
-    # took the interrupt and carried on. SIGTERM and SIGHUP are left alone on
-    # purpose: bash would run a trap for them only once the session had
-    # ended, and without one it ends now, through the EXIT trap, which ends
-    # the session first.
+    # took the interrupt and carried on. bash already waits for the command
+    # in its foreground before it acts on an interrupt, and ignores SIGQUIT,
+    # so this trap changes nothing that a test can show (one was written, and
+    # passes without it): it says what is meant, and does not lean on which
+    # bash this is. SIGTERM and SIGHUP are left alone on purpose: bash would
+    # run a trap for them only once the session had ended, and without one it
+    # ends now, through the EXIT trap, which ends the session first.
     trap ':' INT QUIT
     set -- run "${APT_SESSION_FLAGS[@]}" \
         --workdir "$APT_SESS/work" --home "$APT_SESS/home:/home/agent" \
@@ -7174,6 +7395,8 @@ apptainer_list_profiles() {
     local name state
     state=$(apptainer_state_dir)
     require_sif
+    # What answers is each login's own copy of the agent.
+    apptainer_setsid_check
     apptainer_session_begin
     # The agent is asked, as under Docker, and it may want the network to
     # answer. What the proxy says while starting is not part of the list.
@@ -8046,7 +8269,7 @@ doctor_tail() {
         name=$(git_config_get user.name)
         email=$(git_config_get user.email)
         if [ -n "$name" ] || [ -n "$email" ]; then
-            printf '  git identity        %s <%s>\n' "${name:-?}" "${email:-?}"
+            printf '  git identity        %s <%s>\n' "$(shown "${name:-?}")" "$(shown "${email:-?}")"
         else
             printf '  git identity        NONE configured — commits will fail\n'
         fi
@@ -8066,9 +8289,14 @@ doctor_tail() {
                 else
                     printf '  git credential      none stored for %s%s\n' "$host" "$below"
                 fi
-                if [ -n "$GIT_CRED_ASKED" ] && git_repo_helper "$host"; then
-                    printf '                      the credential.helper this repository sets is not used:\n'
-                    printf '                      a session can change it. Set it in your global git config\n'
+                if [ -n "$GIT_CRED_ASKED" ] && git_repo_passed "$host"; then
+                    if [ "${#GIT_REPO_PASSED[@]}" -eq 1 ]; then
+                        printf '                      the %s this repository sets is not used:\n' "${GIT_REPO_PASSED[0]}"
+                        printf '                      a session can change it. Set it in your global git config\n'
+                    else
+                        printf '                      the %s this repository sets are not used:\n' "$(names_joined "${GIT_REPO_PASSED[@]}")"
+                        printf '                      a session can change them. Set them in your global git config\n'
+                    fi
                 fi
             done
         fi
@@ -8087,11 +8315,19 @@ doctor_tail() {
 # The installer sets up Docker unless it is told otherwise, so an upgrade
 # asked for under Apptainer says so: someone who lives in
 # SANDBOX_RUNTIME=apptainer upgrades the runtime they use without typing it.
-# Given first, so that a --runtime of the user's own still wins.
+# Given first, so that a --runtime of the user's own still wins. Not with
+# --uninstall, which removes the sandbox under every runtime and refuses one
+# that is named: nobody typed it.
+has_word() {
+    local want=$1 w
+    shift
+    for w in "$@"; do [ "$w" != "$want" ] || return 0; done
+    return 1
+}
 do_upgrade() {
     have curl || ldie "curl is required to upgrade"
     printf 'sandbox: fetching the latest installer from %s\n' "$RAW_BASE" >&2
-    if [ "$RUNTIME" = apptainer ]; then
+    if [ "$RUNTIME" = apptainer ] && ! has_word --uninstall "$@"; then
         curl -fsSL "$RAW_BASE/install/$AGENT.sh" | bash -s -- --runtime apptainer "$@"
     else
         curl -fsSL "$RAW_BASE/install/$AGENT.sh" | bash -s -- "$@"
@@ -8199,9 +8435,11 @@ under Apptainer and not Docker, for a Linux machine where Docker is not
 allowed. It has to be set up first, by the installer's --runtime apptainer.
 Nothing picks it for you: a launch that names no runtime uses Docker, on
 every machine, and fails where Docker cannot be used. It keeps its own logins
-and memory, separate from Docker's. Every other flag here works under it but
---sandbox-docker. It is not --sandbox-apptainer, which lets the agent run
-Apptainer inside a session, under either runtime.
+and memory, separate from Docker's: a login there is a directory in your home
+and not a volume, and what Claude Code logins share needs no particular
+Docker. Every other flag here works under it but --sandbox-docker.
+It is not --sandbox-apptainer, which lets the agent run Apptainer inside a
+session, under either runtime.
 
 An Apptainer session has no network of its own. It reaches the internet
 through a proxy the launcher runs beside it, which carries https (anything
@@ -8482,7 +8720,7 @@ agent_apptainer_prepare() {
 
     latest=''
     if have curl; then
-        latest=$(curl -fsSL --max-time 5 https://registry.npmjs.org/@openai/codex/latest 2>/dev/null \
+        latest=$(let_go; curl -fsSL --max-time 5 https://registry.npmjs.org/@openai/codex/latest 2>/dev/null \
             | { jq -r .version 2>/dev/null || grep -o '"version":"[^"]*"' | head -1 | cut -d'"' -f4; })
         latest=$(printf '%s' "$latest" | tr -d ' \r\n')
         # It becomes a directory name and an argument to npm.
@@ -8597,8 +8835,9 @@ __SANDBOX_ASSET_EOF__
 ASSET_LAUNCHER=$(__asset_ASSET_LAUNCHER)
 __asset_ASSET_DEF() {
 cat <<'__SANDBOX_ASSET_EOF__'
-# Apptainer image for the Codex CLI sandbox: what the Dockerfile beside this
-# file builds for Docker, for a machine where Docker is not allowed.
+# Apptainer image for the Codex CLI sandbox: what the sandbox's Dockerfile
+# builds for Docker, for a machine where Docker is not allowed. (Where Docker
+# is set up too, that Dockerfile is beside this file.)
 #
 # Managed by the agent-sandbox installer (v1.8.1). Re-running the
 # installer rewrites this file; local edits are backed up first.
@@ -9671,12 +9910,14 @@ print_next_steps() {
     say "${C_BOLD}Next steps${C_RESET}"
     print_path_step
     say "  1. Log in once — device code, approve at chatgpt.com from any device:"
-    say "       cd ~/some-project && codex-sandbox login --device-auth"
+    local cmd
+    cmd=$(launch_cmd)
+    say "       cd ~/some-project && $cmd login --device-auth"
     say ""
     say "  2. Daily use, from any project directory (no flag needed — autonomy"
     say "     comes from config.toml):"
-    say "       codex-sandbox"
-    say "       codex-sandbox --sandbox-tmux      # survives SSH drops"
+    say "       $cmd"
+    say "       $cmd --sandbox-tmux      # survives SSH drops"
     say ""
     say "  codex-sandbox --sandbox-help    for the sandbox-specific flags"
     say "  $REPO_URL"

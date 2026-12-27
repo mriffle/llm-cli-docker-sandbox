@@ -367,6 +367,17 @@ proxy_is_gone() {
     assert_success; assert_session
 }
 
+@test "runtime: SingularityCE under Apptainer's name is refused by what it says it is, and doctor says the same" {
+    export FAKE_APPTAINER_SAYS='singularity-ce version 4.1.0'
+    PATH="$(path_without singularity)" launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'SingularityCE was found here (singularity-ce version 4.1.0), and it is not supported'
+    refute_container
+    PATH="$(path_without singularity)" launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  apptainer           NOT INSTALLED — SingularityCE was found (singularity-ce version 4.1.0), and is not supported'
+}
+
 @test "runtime: no apptainer, one that does not answer, and one too old are each refused with the reason" {
     PATH="$(path_without apptainer singularity)" launch --sandbox-runtime=apptainer
     assert_status 1
@@ -536,6 +547,46 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
     [ "$at_parent" -lt "$at_project" ] || fail_with "the read-only parent is applied after the project inside it"
 }
 
+@test "session: a filesystem mounted below a --sandbox-ro path is read-only too, and one below a path given read-write is left alone" {
+    # Read-only does not reach a mount under a mount, and Docker's does: a
+    # bind took what was mounted below it along as it was, writable.
+    local d="$TESTDIR/tree" dp info="$TESTDIR/mountinfo" n
+    mkdir -p "$d/data/sub/deep" "$d/data/out/scratch" "$d/data/proj/vol" "$d/datax"
+    dp=$(cd "$d" && pwd -P)
+    {
+        cat "$SANDBOX_FAKE_MOUNTINFO"
+        printf '50 28 0:40 / %s/data/sub rw,relatime shared:30 - tmpfs tmpfs rw\n' "$dp"
+        printf '51 50 0:41 / %s/data/sub/deep rw,relatime shared:31 - tmpfs tmpfs rw\n' "$dp"
+        printf '52 28 0:42 / %s/data/out/scratch rw,relatime shared:32 - tmpfs tmpfs rw\n' "$dp"
+        printf '53 28 0:43 / %s/data/proj/vol rw,relatime shared:33 - tmpfs tmpfs rw\n' "$dp"
+        printf '54 28 0:44 / %s/datax rw,relatime shared:34 - tmpfs tmpfs rw\n' "$dp"
+    } > "$info"
+    cd "$d/data/proj"
+    SANDBOX_FAKE_MOUNTINFO="$info" launch --sandbox-runtime=apptainer --sandbox-ro "$d/data" --sandbox-rw "$d/data/out"
+    assert_success
+    n=$(session_n)
+    session_has "$(mount_arg "$dp/data" "$dp/data" ro)"
+    session_has "$(mount_arg "$dp/data/sub" "$dp/data/sub" ro)"
+    session_has "$(mount_arg "$dp/data/sub/deep" "$dp/data/sub/deep" ro)"
+    session_has "$(mount_arg "$dp/data/out" "$dp/data/out")"
+    session_has "$(mount_arg "$dp/data/proj" "$dp/data/proj")"
+    # Below the read-write path and below the project: theirs, and writable.
+    ! grep -q -e 'destination=.*/data/out/scratch' -e 'destination=.*/data/proj/vol' -e 'destination=.*/datax' "$TESTDIR/argv.$n" \
+        || fail_with "bound read-only though it is not the read-only path's: $(grep 'destination=.*/data' "$TESTDIR/argv.$n")"
+    # Parents first.
+    [ "$(session_destinations | grep -nxF -- "$dp/data/sub" | cut -d: -f1)" -lt "$(session_destinations | grep -nxF -- "$dp/data/sub/deep" | cut -d: -f1)" ]
+    refute_output_contains "automounter"
+
+    # What an automounter mounts later cannot be made read-only from here.
+    printf '55 28 0:45 / %s/data/auto rw,relatime shared:35 - autofs /etc/auto.lab rw,fd=6\n' "$dp" >> "$info"
+    mkdir -p "$d/data/auto"
+    SANDBOX_FAKE_MOUNTINFO="$info" launch --sandbox-runtime=apptainer --sandbox-ro "$d/data"
+    assert_success
+    assert_output_contains "--sandbox-ro: $dp/data/auto is an automounter's"
+    SANDBOX_FAKE_MOUNTINFO="$info" launch --sandbox-runtime=apptainer --sandbox-rw "$d/data"
+    refute_output_contains "automounter"
+}
+
 @test "session: a path with a comma, a colon, a quote and a space is mounted, not refused" {
     local odd="$TESTDIR/we,ird:pa th\"q"
     mkdir -p "$odd/proj" "$odd/data"
@@ -639,6 +690,38 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
     [ "$(grep -E -c '^(run|exec) open:$' "$FAKE_APPTAINER_FDS")" -eq 2 ]
 }
 
+@test "session: what is asked of git and gh on the host is started without the lifeline and the locks" {
+    # git starts the user's own credential helper, and one that leaves a
+    # process behind (the cache's daemon) held the lifeline's writing end: the
+    # proxy and the watcher never heard that the launcher had gone, and the
+    # login stayed in use.
+    mkdir -p "$TESTDIR/bin"
+    local tool
+    for tool in git gh; do
+        cat > "$TESTDIR/bin/$tool" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *'credential fill'*|'auth token'*)
+    open=''
+    for n in 3 4 5 6 7 8 9; do if ( : >&"\$n" ) 2>/dev/null; then open="\$open \$n"; fi; done
+    printf '$tool open:%s\n' "\$open" >> "$TESTDIR/host.fds" ;;
+esac
+exec "$REPO_ROOT/tests/fixtures/fakebin/$tool" "\$@"
+EOF
+        chmod 755 "$TESTDIR/bin/$tool"
+    done
+    export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GIT_CRED_PASS=s3cret
+    forget
+    PATH="$TESTDIR/bin:$PATH" run bash "$LAUNCH" --sandbox-runtime=apptainer --sandbox-git 7</dev/null
+    assert_success
+    split_invocations
+    session_env_has 'SANDBOX_GIT_TOKEN=s3cret'
+    # The check on the check: 7 is this test's, and each was asked with it open.
+    [ "$(grep -c ' 7$' "$TESTDIR/host.fds")" -eq 2 ] || fail_with "the stand-ins did not see the descriptor this test opened: $(tr '\n' ';' < "$TESTDIR/host.fds")"
+    # 6 is the login's lock, 8 the session's, 9 the lifeline.
+    ! grep -E -q ' (6|8|9)( |$)' "$TESTDIR/host.fds" \
+        || fail_with "open in what was asked on the host: $(sort -u "$TESTDIR/host.fds" | tr '\n' ';')"
+}
+
 @test "session: the exit status is the session's, and nothing is left behind" {
     FAKE_APPTAINER_SESSION_RC=7 launch --sandbox-runtime=apptainer
     assert_status 7
@@ -704,6 +787,80 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
     printf 'a\n' | bash "$LAUNCH" --sandbox-runtime=apptainer 2> "$TESTDIR/e" | cat > "$TESTDIR/o"
     [ "$(cat "$TESTDIR/files")" = 'files:' ] && grep -qx seen "$TESTDIR/e" || fail_with "errors alone: $(cat "$TESTDIR/files" "$TESTDIR/e")"
     no_session_left
+}
+
+@test "terminal: a pipe the caller gave is not open in the session either, and what goes through it is whole" {
+    # A pipe's reading end opened again through /proc is its writing end: a
+    # session wrote into the pipe it was reading from, and whatever read that
+    # pipe next (a shell reading its script from it) took what was written.
+    linux_only
+    export FAKE_APPTAINER_SESSION_IDENT="$TESTDIR/ident" FAKE_APPTAINER_SESSION_COPY=1 FAKE_APPTAINER_SESSION_RC=7
+    ident() { stat -L -c '%d:%i' "/dev/fd/$1"; }
+    local i=0 n rc
+    while [ "$i" -lt 2000 ]; do echo "line $i"; i=$((i + 1)); done > "$TESTDIR/in"
+    # Three pipes of the caller's: its input, its output and its errors.
+    { cat "$TESTDIR/in" | {
+        for n in 0 1 2; do printf '%s=%s\n' "$n" "$(ident "$n")"; done > "$TESTDIR/callers"
+        rc=0; bash "$LAUNCH" --sandbox-runtime=apptainer || rc=$?
+        echo "$rc" > "$TESTDIR/rc"
+      } | cat > "$TESTDIR/o"; } 2>&1 | cat > "$TESTDIR/e"
+    [ "$(cat "$TESTDIR/rc")" -eq 7 ] || fail_with "status $(cat "$TESTDIR/rc"): $(cat "$TESTDIR/e")"
+    # The check on the check: three different pipes went in.
+    [ "$(sort -u "$TESTDIR/callers" | wc -l)" -eq 3 ] && ! grep -q '=$' "$TESTDIR/callers" || fail_with "the test's own pipes: $(cat "$TESTDIR/callers")"
+    [ "$(wc -l < "$TESTDIR/ident")" -eq 3 ] || fail_with "the stand-in recorded: $(cat "$TESTDIR/ident")"
+    for n in 0 1 2; do
+        ! grep -qxF "$(grep "^$n=" "$TESTDIR/callers")" "$TESTDIR/ident" \
+            || fail_with "descriptor $n of the session is the caller's own pipe: $(cat "$TESTDIR/ident")"
+    done
+    cmp "$TESTDIR/in" "$TESTDIR/o"
+    [ "$(grep -c '^seen$' "$TESTDIR/e")" -eq 2000 ] || fail_with "of its errors $(grep -c '^seen$' "$TESTDIR/e") lines arrived"
+    no_session_left
+}
+
+@test "terminal: what copied the caller's input to a session is gone when the session is" {
+    # It would wait on the caller's input, and take the next of it from
+    # whatever the caller runs afterwards.
+    linux_only
+    unset FAKE_APPTAINER_SESSION_COPY
+    mkfifo "$TESTDIR/feed"
+    # Held open for writing here, so that nothing reading it sees its end.
+    exec 4<> "$TESTDIR/feed"
+    local pipe p left='' i=0
+    {
+        pipe=$(readlink /proc/self/fd/0)
+        bash "$LAUNCH" --sandbox-runtime=apptainer > /dev/null 2>&1
+        while [ "$i" -lt 30 ]; do
+            left=''
+            for p in /proc/[0-9]*; do
+                [ "$(readlink "$p/fd/0" 2>/dev/null)" = "$pipe" ] && [ "$(cat "$p/comm" 2>/dev/null)" = cat ] && left="$left ${p#/proc/}"
+            done
+            [ -n "$left" ] || break
+            sleep 0.1; i=$((i + 1))
+        done
+        printf '%s' "$left" > "$TESTDIR/left"
+    } < "$TESTDIR/feed"
+    exec 4>&-
+    [ ! -s "$TESTDIR/left" ] || { kill $(cat "$TESTDIR/left") 2>/dev/null; fail_with "still reading the caller's input after the session: process$(cat "$TESTDIR/left")"; }
+    no_session_left
+}
+
+@test "terminal: without setsid a launch at a terminal is refused too, and so is the listing of logins" {
+    # The session's own terminal is script's doing. What else runs a login's
+    # files is kept off the user's by setsid alone, and went ahead without it.
+    local path; path=$(path_without setsid)
+    at_terminal "PATH='$path' bash '$LAUNCH' --sandbox-runtime=apptainer"
+    assert_status 1
+    assert_output_contains '`setsid` is not installed'
+    refute_container
+    no_session_left
+    at_terminal "PATH='$path' bash '$LAUNCH' --sandbox-runtime=apptainer --sandbox-list-profiles"
+    assert_status 1
+    assert_output_contains '`setsid` is not installed'
+    refute_container
+    # Where the launcher has no terminal there is none to keep anything from.
+    PATH="$path" launch --sandbox-runtime=apptainer < /dev/null
+    assert_success
+    assert_session
 }
 
 @test "terminal: what is run to ask about a login has no terminal either" {
@@ -1083,6 +1240,182 @@ EOF
     local i=0
     while [ -e "$TESTDIR/s" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
     [ ! -e "$TESTDIR/s.d" ] || fail_with "its directory is still there"
+}
+
+@test "proxy: what waits for the launcher to be gone is not ended by the signals that end the launcher" {
+    # A terminal that hangs up signals everything on it. The watcher is all
+    # that is left when the launcher has been killed outright.
+    linux_only
+    export FAKE_APPTAINER_SESSION_SLEEP=30 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
+    bash "$LAUNCH" --sandbox-runtime=apptainer > "$TESTDIR/out" 2>&1 3>&- &
+    local launcher=$! i=0 p watcher=''
+    wait_for "$TESTDIR/session.pid"
+    for p in $(pgrep -P "$launcher"); do
+        case "$(readlink "/proc/$p/fd/5" 2>/dev/null)" in */life.fifo) watcher=$p ;; esac
+    done
+    [ -n "$watcher" ] || fail_with "no child of the launcher is waiting on the lifeline"
+    kill -HUP "$watcher"; kill -TERM "$watcher"; kill -INT "$watcher"; kill -QUIT "$watcher"
+    sleep 0.3
+    kill -0 "$watcher" 2>/dev/null || fail_with "the watcher was ended by a signal"
+    kill -KILL "$launcher"
+    proxy_is_gone
+    gone "$(cat "$TESTDIR/session.pid")" || fail_with "the session outlived its launcher"
+    while [ -n "$(ls -A "$BASE")" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    no_session_left
+}
+
+@test "proxy: a second signal while the launcher cleans up does not cut the cleaning short" {
+    # A terminal that closes sends SIGTERM and then SIGHUP. With nothing else
+    # left to do it (the watcher is killed here first), the launcher's own
+    # cleanup has to get to its end: the session ended, its directory gone.
+    linux_only
+    export FAKE_APPTAINER_SESSION_SLEEP=60 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid" FAKE_APPTAINER_SESSION_STUBBORN=1
+    bash "$LAUNCH" --sandbox-runtime=apptainer > "$TESTDIR/out" 2>&1 3>&- &
+    local launcher=$! i=0 p watcher=''
+    wait_for "$TESTDIR/session.pid"
+    for p in $(pgrep -P "$launcher"); do
+        case "$(readlink "/proc/$p/fd/5" 2>/dev/null)" in */life.fifo) watcher=$p ;; esac
+    done
+    [ -n "$watcher" ] || fail_with "no child of the launcher is waiting on the lifeline"
+    kill -KILL "$watcher"
+    kill -TERM "$launcher"
+    # The session ignores SIGTERM, so the cleanup is still waiting for it.
+    sleep 0.5
+    kill -0 "$launcher" 2>/dev/null || fail_with "the launcher had finished already; the second signal proves nothing"
+    kill -HUP "$launcher" 2>/dev/null || true
+    kill -INT "$launcher" 2>/dev/null || true
+    gone "$launcher" || fail_with "the launcher is still running 10 s after SIGTERM"
+    ! kill -0 "$(cat "$TESTDIR/session.pid")" 2>/dev/null || fail_with "the session outlived its launcher"
+    proxy_is_gone
+    no_session_left
+}
+
+@test "terminal: an interrupt sent to the launcher itself does not end it under a session at a terminal" {
+    # Ctrl-C is the session's. A launcher that died of one took the proxy and
+    # the session's home away from a session that had carried on.
+    linux_only
+    export FAKE_APPTAINER_SESSION_SLEEP=3 FAKE_APPTAINER_SESSION_RC=7 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
+    (
+        i=0
+        while [ ! -s "$TESTDIR/session.pid" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+        sleep 0.3
+        kill -INT "$(cat "$TESTDIR/launcher.pid")" 2>/dev/null
+        kill -QUIT "$(cat "$TESTDIR/launcher.pid")" 2>/dev/null
+        : > "$TESTDIR/sent"
+    ) 3>&- &
+    at_terminal "echo \$\$ > '$TESTDIR/launcher.pid'; exec bash '$LAUNCH' --sandbox-runtime=apptainer"
+    [ -e "$TESTDIR/sent" ] || fail_with "the session was over before the interrupt was sent; the test proves nothing"
+    assert_status 7
+    no_session_left
+}
+
+@test "terminal: what made the session's terminal is ended with the launcher, though it will not go when asked" {
+    linux_only
+    script --version 2>/dev/null | grep -q util-linux || skip "no util-linux script here to lend a terminal"
+    # A stand-in for script that starts nothing and ignores being asked to go.
+    mkdir -p "$TESTDIR/bin"
+    cat > "$TESTDIR/bin/script" <<EOF
+#!/usr/bin/env bash
+trap '' TERM HUP INT
+echo "\$\$" > "$TESTDIR/standin.pid"
+i=0
+while [ "\$i" -lt 600 ]; do sleep 0.1; i=\$((i + 1)); done
+EOF
+    chmod 755 "$TESTDIR/bin/script"
+    local real; real=$(command -v script)
+    "$real" -qec "echo \$\$ > '$TESTDIR/launcher.pid'; PATH='$TESTDIR/bin':\"\$PATH\" exec bash '$LAUNCH' --sandbox-runtime=apptainer" /dev/null > "$TESTDIR/out" 2>&1 3>&- &
+    wait_for "$TESTDIR/standin.pid"
+    kill -TERM "$(cat "$TESTDIR/launcher.pid")"
+    gone "$(cat "$TESTDIR/launcher.pid")" || fail_with "the launcher is still running 10 s after SIGTERM"
+    gone "$(cat "$TESTDIR/standin.pid")" 20 || { kill -KILL "$(cat "$TESTDIR/standin.pid")"; fail_with "what holds the user's terminal outlived the launcher"; }
+    no_session_left
+}
+
+@test "session: a shell function the caller exported does not reach apptainer" {
+    # They travel in the environment too. A module system's `module` does.
+    cat > "$TESTDIR/with-function" <<EOF
+module() { echo from-the-host; }
+export -f module
+FAKE_APPTAINER_RAWENV="$TESTDIR/raw" exec bash "$LAUNCH" --sandbox-runtime=apptainer
+EOF
+    run bash "$TESTDIR/with-function"
+    assert_success
+    # The check on the check: the launcher itself was started with it.
+    grep -q '^--version .*BASH_FUNC_module' "$TESTDIR/raw" || fail_with "the stand-in never saw the function: $(cut -c1-200 "$TESTDIR/raw")"
+    ! grep -E '^(run|exec) .*BASH_FUNC_module' "$TESTDIR/raw" || fail_with "a container was started with the caller's function"
+}
+
+@test "proxy: a lock file that is swept in the moment before it is locked is not taken for a lock" {
+    command -v flock >/dev/null 2>&1 || skip "no flock here"
+    # A stand-in for flock that plays the other launch's sweep, once: the
+    # newest lock file goes, and then the lock is taken on what is left.
+    mkdir -p "$TESTDIR/bin"
+    local real; real=$(command -v flock)
+    cat > "$TESTDIR/bin/flock" <<EOF
+#!/usr/bin/env bash
+if [ "\$*" = '-n 8' ]; then
+    echo asked >> "$TESTDIR/flock.log"
+    if [ "\$(wc -l < "$TESTDIR/flock.log")" -eq 1 ]; then
+        newest=\$(ls -t "$BASE"/s.* 2>/dev/null | head -1)
+        echo "\$newest" > "$TESTDIR/swept"
+        command rm -f "\$newest"
+    fi
+fi
+exec "$real" "\$@"
+EOF
+    chmod 755 "$TESTDIR/bin/flock"
+    PATH="$TESTDIR/bin:$PATH" launch --sandbox-runtime=apptainer
+    assert_success
+    [ -s "$TESTDIR/swept" ] || fail_with "the stand-in swept nothing; the test proves nothing"
+    [ "$(wc -l < "$TESTDIR/flock.log")" -eq 2 ] || fail_with "the launcher went on with a lock on a file that was gone (asked $(wc -l < "$TESTDIR/flock.log") time)"
+    # The session ran in the directory of the second lock, not the first.
+    ! grep -qF -- "$(cat "$TESTDIR/swept").d/" "$TESTDIR/argv.$(session_n)" || fail_with "the session was given the directory of the lock that was swept"
+    no_session_left
+}
+
+@test "logins: a login that is being deleted, or has just been, is not started under" {
+    command -v flock >/dev/null 2>&1 || skip "no flock here"
+    launch --sandbox-runtime=apptainer
+    assert_success
+    # Somebody holds it whole: --sandbox-delete-profile, asking its question.
+    ( exec 6<> "$STATE/locks/claude-config"; flock -n 6 || exit 1; echo held > "$TESTDIR/held"; sleep 5 ) 3>&- &
+    wait_for "$TESTDIR/held"
+    launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains "this login is being deleted: $STATE_P/claude-config"
+    refute_session
+    no_session_left
+    wait
+    # And one that went between the look at it and the lock on it: the lock
+    # is taken on nothing.
+    mkdir -p "$TESTDIR/bin"
+    local real; real=$(command -v flock)
+    cat > "$TESTDIR/bin/flock" <<EOF
+#!/usr/bin/env bash
+if [ "\$*" = '-s -n 6' ]; then mv "$STATE/claude-config" "$TESTDIR/deleted"; fi
+exec "$real" "\$@"
+EOF
+    chmod 755 "$TESTDIR/bin/flock"
+    PATH="$TESTDIR/bin:$PATH" launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains "this login has just been deleted: $STATE_P/claude-config"
+    refute_session
+    no_session_left
+}
+
+@test "logins: a link put where a shared directory belongs while the session is starting is not mounted" {
+    # They are looked at when the launch begins, and again directly before the
+    # binds are written: the proxy takes a moment to start, and Codex's
+    # install a minute.
+    mkdir -p "$TESTDIR/elsewhere"
+    launch --sandbox-runtime=apptainer
+    assert_success
+    FAKE_APPTAINER_PROXY_SWAP="$STATE/claude-shared/plans
+$TESTDIR/elsewhere" launch --sandbox-runtime=apptainer
+    assert_status 1
+    refute_session
+    ! grep -q "source=$TESTDIR/elsewhere" "$FAKE_APPTAINER_ARGV" || fail_with "what the link named was bound"
+    no_session_left
 }
 
 @test "proxy: a session that is running is not swept by another launch" {
@@ -1631,6 +1964,17 @@ EOF
     assert_docker_ran 'build'
     refute_apptainer_ran ' build '
     grep -q '^runtimes=docker apptainer$' "$XDG_DATA_HOME/agent-sandbox/claude.manifest"
+}
+
+@test "upgrade: --sandbox-upgrade --uninstall under Apptainer is not handed a runtime, which an uninstall refuses" {
+    # Nobody typed --runtime, and the installer said "run it again without".
+    launch --sandbox-runtime=apptainer --sandbox-upgrade --no-path-edit
+    assert_success
+    SANDBOX_RUNTIME=apptainer launch --sandbox-upgrade --uninstall
+    assert_success
+    refute_output_contains '--uninstall takes no --runtime'
+    assert_output_contains 'Removing the Claude Code sandbox'
+    [ ! -e "$XDG_DATA_HOME/agent-sandbox/claude.manifest" ] || fail_with "the manifest is still there"
 }
 
 @test "upgrade: the update notice names the command for the runtime in use" {

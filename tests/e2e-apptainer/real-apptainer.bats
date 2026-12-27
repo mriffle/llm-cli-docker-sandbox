@@ -195,9 +195,14 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
 
 @test "session: with no runtime named the launch is Docker's, and does not turn to the Apptainer that is set up" {
     unset SANDBOX_RUNTIME
-    # Whatever Docker is or is not on this machine, there is no Docker
-    # sandbox for this home: the launch must fail, and say where Apptainer is.
-    run "$LAUNCH" --version
+    # A docker that cannot answer, and not this machine's own: an image is
+    # named for the user and not for the home, so where that user has a Docker
+    # sandbox this launch would be a real one, on their real logins. The
+    # launch must fail, and say where Apptainer is.
+    mkdir -p "$E2E_TMP/nodocker"
+    printf '#!/bin/sh\nexit 1\n' > "$E2E_TMP/nodocker/docker"
+    chmod 755 "$E2E_TMP/nodocker/docker"
+    PATH="$E2E_TMP/nodocker:$PATH" run "$LAUNCH" --version
     [ "$status" -ne 0 ] || fail_with "a launch that named no runtime succeeded"
     refute_output_contains '(Claude Code)'
     assert_output_contains 'Apptainer is also set up here: rerun with --sandbox-runtime=apptainer'
@@ -418,6 +423,37 @@ EOF
 read: prompt' ] || fail_with "the session changed the log: $(cat "$E2E_TMP/log")"
     grep -qx 'an error' "$E2E_TMP/err"
     rm -f "$PROJECT/reopen.py"
+}
+
+@test "confined: a pipe the caller gave cannot be written into from inside" {
+    # The reading end of a pipe, opened again through /proc/self/fd, is its
+    # writing end. A session wrote into the pipe it read from, and what it
+    # wrote was read by whatever read that pipe next: a shell that was reading
+    # its script from it ran the line, on the host.
+    cat > "$PROJECT/reopen.py" <<'EOF'
+import os
+try:
+    fd = os.open('/proc/self/fd/0', os.O_WRONLY | os.O_NONBLOCK)
+    os.write(fd, b'a line the session wrote\n')
+except OSError:
+    pass
+print('ran')
+EOF
+    stand_in 'exec python3 "$PWD/reopen.py"'
+    mkfifo "$E2E_TMP/feed"
+    # Open for writing here as well, so that the pipe outlives the session.
+    exec 4<> "$E2E_TMP/feed"
+    {
+        "$LAUNCH" > "$E2E_TMP/out" 2> /dev/null
+        sleep 0.5
+        echo 'from outside' >&4
+        head -n 1 > "$E2E_TMP/next"
+    } < "$E2E_TMP/feed"
+    exec 4>&-
+    grep -qx ran "$E2E_TMP/out" || fail_with "the stand-in did not run: $(cat "$E2E_TMP/out")"
+    [ "$(cat "$E2E_TMP/next")" = 'from outside' ] || fail_with "the next reader of the caller's pipe got: $(cat "$E2E_TMP/next")"
+    rm -f "$PROJECT/reopen.py" "$E2E_TMP/feed"
+    nothing_left
 }
 
 @test "confined: a session that stops or ends the launcher from inside does not get to read the user's terminal" {

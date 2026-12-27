@@ -429,15 +429,19 @@ manifest_has_runtime() {
 # runtime up, and carried over unchanged by a run that does not: a plain
 # upgrade must not forget that there is an Apptainer image, or what it was
 # built from.
+#
+# `manifest_write docker` is the first half of --runtime all: Docker's lines
+# as this run made them, and Apptainer's as they were before it.
 manifest_write() {
-    local file dir runtimes
+    local file dir runtimes apptainer_too=''
     local dockerfile dockerfile_sha image_uid with_apptainer def def_sha sif_dir nested
     dir=$(manifest_dir); file=$(manifest_path)
     mkdir -p "$dir" || die "cannot create state directory: $dir"
+    if wants_apptainer && [ "${1:-}" != docker ]; then apptainer_too=1; fi
 
     runtimes=''
     if wants_docker || manifest_has_runtime docker; then runtimes=docker; fi
-    if wants_apptainer || manifest_has_runtime apptainer; then runtimes="${runtimes:+$runtimes }apptainer"; fi
+    if [ -n "$apptainer_too" ] || manifest_has_runtime apptainer; then runtimes="${runtimes:+$runtimes }apptainer"; fi
 
     if wants_docker; then
         dockerfile=$SRC_DIR/Dockerfile
@@ -450,7 +454,7 @@ manifest_write() {
         image_uid=$(manifest_get_or image_uid '')
         with_apptainer=$(manifest_get_or apptainer '')
     fi
-    if wants_apptainer; then
+    if [ -n "$apptainer_too" ]; then
         def=$(def_path)
         def_sha=$(sha256_file "$def")
         sif_dir=$(apptainer_state_dir)
@@ -660,6 +664,14 @@ ${C_BOLD}Options${C_RESET}
 
 Re-running the install command is the upgrade path: it rewrites only what
 changed and rebuilds the image only when the Dockerfile changed.
+
+With --runtime apptainer or all, read the above for Apptainer's files as well:
+--src-dir also holds the definition file the image is built from, and an
+upgrade rebuilds that image when the definition file changed; --no-build also
+skips that image, and with it the check of what this machine's Apptainer does;
+--uninstall also removes the definition file and the Apptainer image, and
+--purge also deletes the login directories. --uninstall takes no --runtime: it
+removes the sandbox under every runtime it was set up for.
 USAGE
 }
 
@@ -979,7 +991,12 @@ apptainer_version() {
     local out
     have apptainer || return 1
     out=$(apptainer --version 2>/dev/null) || return 1
-    out=$(printf '%s\n' "$out" | head -1 | sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p')
+    out=$(printf '%s\n' "$out" | head -1)
+    # By what it says it is, not by its name: an `apptainer` that is a link
+    # to SingularityCE answers "singularity-ce version ...". A bare number
+    # names nothing else.
+    case "$out" in apptainer*|Apptainer*|[0-9]*) ;; *) return 1 ;; esac
+    out=$(printf '%s\n' "$out" | sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p')
     [ -n "$out" ] || return 1
     printf '%s' "$out"
 }
@@ -988,10 +1005,13 @@ apptainer_version() {
 # apptainer: an Apptainer install usually provides `singularity` as well, as
 # a link to itself, so the name alone proves nothing.
 singularity_version() {
-    local out
-    have singularity || return 1
-    out=$(singularity --version 2>/dev/null) || return 1
-    out=$(printf '%s\n' "$out" | head -1)
+    local out=''
+    if have singularity; then out=$(singularity --version 2>/dev/null | head -1) || out=''; fi
+    # Or under Apptainer's name.
+    if [ -z "$out" ] && have apptainer; then
+        out=$(apptainer --version 2>/dev/null | head -1) || out=''
+        case "$out" in singularity*|Singularity*) ;; *) out='' ;; esac
+    fi
     [ -n "$out" ] || return 1
     printf '%s' "$out"
 }
@@ -1068,7 +1088,8 @@ apptainer_check() {
         say "with Docker here."
         return 2
     fi
-    if ! have apptainer; then
+    if ! v=$(apptainer_version); then
+        # Asked first: SingularityCE may be here under either name.
         if v=$(singularity_version); then
             oops "SingularityCE was found here ($v), and it is not supported."
             say ''
@@ -1079,17 +1100,17 @@ apptainer_check() {
                 "Otherwise ask an administrator to install Apptainer $APPTAINER_MIN or later:" \
                 "   https://apptainer.org/docs/admin/latest/installation.html" \
                 "Then re-run this installer with --runtime apptainer."
-        else
+            return 2
+        fi
+        if ! have apptainer; then
             oops "Apptainer is not installed (no \`apptainer\` on PATH)."
             remedy \
                 "On a cluster, it may be a module:  module load apptainer" \
                 "Otherwise ask an administrator to install Apptainer $APPTAINER_MIN or later:" \
                 "   https://apptainer.org/docs/admin/latest/installation.html" \
                 "Then re-run this installer with --runtime apptainer."
+            return 2
         fi
-        return 2
-    fi
-    if ! v=$(apptainer_version); then
         oops "There is an \`apptainer\` on PATH, but \`apptainer --version\` fails."
         remedy "Check the installation with:  apptainer --version" \
                "Then re-run this installer with --runtime apptainer."
@@ -1653,6 +1674,16 @@ apptainer_setup() {
     agent_apptainer_post_build
 }
 
+# The launcher as the next steps print it. A launch that names no runtime
+# uses Docker, so where this run set up Apptainer alone the commands carry the
+# runtime: printed bare they were Docker's, and failed on the machine they
+# were printed for.
+launch_cmd() {
+    if wants_docker; then printf '%s' "$LAUNCHER_NAME"
+    else printf '%s --sandbox-runtime=apptainer' "$LAUNCHER_NAME"
+    fi
+}
+
 # A launch that names no runtime uses Docker, so whoever has just set up
 # Apptainer is told how to ask for it. Nothing is written into an rc file.
 print_apptainer_use() {
@@ -1660,7 +1691,7 @@ print_apptainer_use() {
     say "${C_BOLD}Under Apptainer${C_RESET}"
     say "  A session uses Docker unless it is told otherwise. To start one under Apptainer:"
     say "       $LAUNCHER_NAME --sandbox-runtime=apptainer"
-    say "  or put this in your shell profile, once:"
+    say "  or put this in your shell profile, once, and leave the flag out from then on:"
     say "       export SANDBOX_RUNTIME=apptainer"
     say "  It keeps its own logins and memory, separate from Docker's."
 }
@@ -1708,6 +1739,11 @@ do_install() {
         build_image
         setup_volumes
         agent_post_build
+        # Written down now when Apptainer's half is still to come. That half
+        # can fail (the image is built here), and what Docker has by then is
+        # an install: without a manifest --check called it "not installed"
+        # and --uninstall found nothing to remove.
+        if wants_apptainer; then manifest_write docker; fi
     fi
     if wants_apptainer; then
         apptainer_setup
@@ -1720,7 +1756,11 @@ do_install() {
     # logged-in user who does not need to be told how to log in.
     if [ -n "${WAS_INSTALLED:-}" ]; then
         say "  $AGENT_NAME sandbox is at v$INSTALLER_VERSION."
-        say "  $LAUNCHER_NAME --sandbox-doctor    to confirm image, volumes and versions"
+        if wants_docker; then
+            say "  $LAUNCHER_NAME --sandbox-doctor    to confirm image, volumes and versions"
+        else
+            say "  $(launch_cmd) --sandbox-doctor    to confirm the image, the logins and versions"
+        fi
         blank
         print_path_step
     else
@@ -1942,7 +1982,7 @@ apptainer_check_report() {
         if [ -n "$(sidecar_get apptainer)" ]; then
             printf '  Apptainer inside    in the image\n'
         else
-            printf '  Apptainer inside    not in the image (--with-apptainer adds it)\n'
+            printf '  Apptainer inside    not in the image (--runtime apptainer --with-apptainer adds it)\n'
         fi
     else
         printf '  image               %smissing%s (%s)\n' "$C_RED" "$C_RESET" "$sif"; rc=1
@@ -2066,6 +2106,11 @@ do_uninstall() {
         blank
         # Every login goes, the --sandbox-profile ones included: a credential
         # left behind in a volume nothing lists any more is the worst outcome.
+        #
+        # Under both runtimes, whichever the manifest names. The other one's
+        # logins are still there when it was uninstalled without --purge and
+        # this one set up afterwards: the manifest that knew of them went
+        # with that uninstall, and nothing would ever name them again.
         purge_vols=''; purge_dirs=''
         state=$(apptainer_state_dir)
         if manifest_has_runtime docker; then
@@ -2075,17 +2120,29 @@ do_uninstall() {
             fi
             warn "--purge will delete these volumes, including your $AGENT_NAME login:"
             for vol in $purge_vols; do say "    $vol"; done
+        elif have docker && docker info >/dev/null 2>&1; then
+            # Docker is not set up here now. Only what is there is named.
+            for vol in $VOLUME_BASENAMES; do
+                ! volume_exists "$vol-$(sandbox_user)" || purge_vols="$purge_vols $vol-$(sandbox_user)"
+            done
+            for vol in $(profile_volumes); do purge_vols="$purge_vols $vol"; done
+            if [ -n "$purge_vols" ]; then
+                warn "--purge will delete these volumes too, left by an earlier install under Docker, your $AGENT_NAME login there included:"
+                for vol in $purge_vols; do say "    $vol"; done
+            fi
         fi
         # Under Apptainer a login is a directory. Names only, not paths: a
         # home directory may have a space in it.
-        if manifest_has_runtime apptainer; then
-            for dir in $VOLUME_BASENAMES $STORE_BASENAMES $(profile_dirs); do
-                [ ! -d "$state/$dir" ] || purge_dirs="$purge_dirs $dir"
-            done
-            if [ -n "$purge_dirs" ]; then
+        for dir in $VOLUME_BASENAMES $STORE_BASENAMES $(profile_dirs); do
+            [ ! -d "$state/$dir" ] || purge_dirs="$purge_dirs $dir"
+        done
+        if [ -n "$purge_dirs" ]; then
+            if manifest_has_runtime apptainer; then
                 warn "--purge will delete these directories, including your $AGENT_NAME login under Apptainer:"
-                for dir in $purge_dirs; do say "    $state/$dir"; done
+            else
+                warn "--purge will delete these directories too, left by an earlier install under Apptainer, your $AGENT_NAME login there included:"
             fi
+            for dir in $purge_dirs; do say "    $state/$dir"; done
         fi
         if confirm "Delete them?"; then
             for vol in $purge_vols; do
@@ -2117,7 +2174,7 @@ do_uninstall() {
                     warn "could not remove $state/$dir"
                 fi
             done
-            if manifest_has_runtime apptainer; then
+            if manifest_has_runtime apptainer || [ -n "$purge_dirs" ]; then
                 # What the image builds downloaded, kept so that a rebuild
                 # does not fetch the base image again.
                 rm -rf "$(apptainer_cache_dir)"

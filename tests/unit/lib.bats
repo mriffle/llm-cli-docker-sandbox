@@ -309,6 +309,9 @@ apptainer_says() {
     [ "$(apptainer_version)" = 1.3.0 ]
     apptainer_says '1.2.5'
     [ "$(apptainer_version)" = 1.2.5 ]
+    # And not for another program under the name: a link to SingularityCE.
+    apptainer_says 'singularity-ce version 4.1.0'
+    ! apptainer_version
 }
 
 @test "apptainer_version fails for a command that does not run, or says nothing with a number in it" {

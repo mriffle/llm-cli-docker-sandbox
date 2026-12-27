@@ -40,16 +40,18 @@ print_next_steps() {
     else
         say "  1. Log in once — the token persists in $(apptainer_state_dir)/claude-config:"
     fi
-    say "       cd ~/some-project && claude-sandbox"
+    local cmd
+    cmd=$(launch_cmd)
+    say "       cd ~/some-project && $cmd"
     say "     On a headless server, open the printed URL in a browser anywhere,"
     say "     sign in, and paste the code back at the prompt."
     say ""
     say "  2. Accept the bypass-permissions dialog once, interactively:"
-    say "       claude-sandbox --dangerously-skip-permissions"
+    say "       $cmd --dangerously-skip-permissions"
     say ""
     say "  3. Daily use, from any project directory:"
-    say "       claude-sandbox --dangerously-skip-permissions"
-    say "       claude-sandbox --sandbox-tmux --dangerously-skip-permissions   # survives SSH drops"
+    say "       $cmd --dangerously-skip-permissions"
+    say "       $cmd --sandbox-tmux --dangerously-skip-permissions   # survives SSH drops"
     say ""
     say "  claude-sandbox --sandbox-help    for the sandbox-specific flags"
     say "  $REPO_URL"

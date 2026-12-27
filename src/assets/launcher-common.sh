@@ -376,8 +376,16 @@ git_url_host() {
     url=${url%%/*}
     url=${url#*@}
     [ -n "$url" ] || return 1
+    # The URL is the project's to write, and its host is printed: with a
+    # newline in it, the rest came out as a line in this launcher's own voice.
+    # No host has a control character or a space in it.
+    case "$url" in *[[:cntrl:][:space:]]*) return 1 ;; esac
     printf '%s' "$url"
 }
+
+# A value out of the project's git config, as it is shown on a terminal:
+# without its control characters. What the session is given is the value whole.
+shown() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'; }
 
 # `git credential fill` for HOST, from outside every repository.
 #
@@ -400,6 +408,13 @@ git_url_host() {
 # belongs to, and it runs nothing. Left out, the helper answered with the other
 # account's token and nobody was told. It is asked for by the host's URL, as
 # git itself looks it up, and goes into the request.
+#
+# And one more, which is not a helper but the lack of one: a helper setting
+# with an empty value. That is how a repository says "no credential helper
+# here", by clearing the list before it, and it runs nothing either. Left out,
+# a repository that had said so was given the token of the user's own helper,
+# where v1.8.1 found none. It is handed over under its own key and in its own
+# place, and git does the matching of a URL in the key.
 git_host_fill() {
     local host=$1 scope entry n user
     user=$(git config --get-urlmatch credential.username "https://$host" 2>/dev/null) || user=''
@@ -411,10 +426,18 @@ git_host_fill() {
         export "GIT_CONFIG_KEY_$n=credential.helper" "GIT_CONFIG_VALUE_$n="
         n=$((n + 1))
         while IFS= read -r -d '' scope && IFS= read -r -d '' entry; do
-            case "$scope" in system|global|command) ;; *) continue ;; esac
             # A setting with no value at all has no newline either.
             case "$entry" in *'
 '*) ;; *) continue ;; esac
+            case "$scope" in
+                system|global|command) ;;
+                local|worktree)
+                    case "${entry%%
+*}" in credential.helper|credential.*.helper) ;; *) continue ;; esac
+                    [ -z "${entry#*
+}" ] || continue ;;
+                *) continue ;;
+            esac
             export "GIT_CONFIG_KEY_$n=${entry%%
 *}" "GIT_CONFIG_VALUE_$n=${entry#*
 }"
@@ -429,37 +452,73 @@ git_host_fill() {
     )
 }
 
-# True when the repository git is started in sets a credential helper of its
-# own that git would have asked for HOST: one for every host, or one under a
-# URL that names this one. git_host_fill passes such a helper over, and whoever
-# set it on purpose has to be told, or all they see is that no credential is
-# stored. Reading the setting runs nothing. A git that cannot say whose a
-# setting is (before 2.26) says nothing here.
-git_repo_helper() {
-    local host=$1 scope entry key
+# The credential settings of the repository git is started in that
+# git_host_fill passed over and that git would have used for HOST, into
+# GIT_REPO_PASSED: a helper of its own, for every host or under a URL that
+# names this one, and any other setting but the two that are honoured (the
+# account's name, and an empty helper). Each as credential.<variable>, once,
+# the helper first. Whoever set one on purpose has to be told, or all they see
+# is that no credential is stored, or another account's token than before:
+# the user's own helper may read such a setting for itself (Git Credential
+# Manager does), and asked from outside the repository it no longer finds it.
+# Reading the settings runs nothing. A git that cannot say whose a setting is
+# (before 2.26) says nothing here.
+GIT_REPO_PASSED=()
+git_repo_passed() {
+    local host=$1 scope entry key var seen helper=''
+    GIT_REPO_PASSED=()
     while IFS= read -r -d '' scope && IFS= read -r -d '' entry; do
         case "$scope" in local|worktree) ;; *) continue ;; esac
-        # An empty value clears the list, and is no helper.
-        case "$entry" in *'
-'?*) ;; *) continue ;; esac
         key=${entry%%
 *}
+        # Under a URL: only one that names this host.
         case "$key" in
-            credential.helper) return 0 ;;
-            credential.*"$host"*.helper) return 0 ;;
+            credential.*.*) case "$key" in credential.*"$host"*.*) ;; *) continue ;; esac ;;
         esac
+        var=${key##*.}
+        case "$var" in
+            username) continue ;;
+            helper)
+                # An empty value clears the list, and is no helper.
+                case "$entry" in *'
+'?*) helper=1 ;; esac
+                continue ;;
+        esac
+        for seen in ${GIT_REPO_PASSED[@]+"${GIT_REPO_PASSED[@]}"}; do
+            [ "$seen" != "credential.$var" ] || continue 2
+        done
+        GIT_REPO_PASSED+=("credential.$var")
     done < <(git config --show-scope -z --get-regexp '^credential\.' 2>/dev/null)
-    return 1
+    [ -z "$helper" ] || GIT_REPO_PASSED=(credential.helper ${GIT_REPO_PASSED[@]+"${GIT_REPO_PASSED[@]}"})
+    [ "${#GIT_REPO_PASSED[@]}" -gt 0 ]
+}
+
+# "a", "a and b", "a, b and c".
+names_joined() {
+    local out='' i=1 w
+    for w in "$@"; do
+        if [ "$i" -eq 1 ]; then out=$w
+        elif [ "$i" -eq "$#" ]; then out="$out and $w"
+        else out="$out, $w"
+        fi
+        i=$((i + 1))
+    done
+    printf '%s' "$out"
 }
 
 # Said only when git's helpers were asked (GIT_CRED_ASKED): a token from the
 # environment or from gh comes before any helper, the repository's included,
 # and always did.
-git_repo_helper_note() {
+git_repo_note() {
     [ -n "$GIT_CRED_ASKED" ] || return 0
-    git_repo_helper "$1" || return 0
-    lwarn "--sandbox-git: the credential.helper this repository sets is not used for $1,"
-    lwarn "  because a session can change it. Set it in your global git config instead."
+    git_repo_passed "$1" || return 0
+    if [ "${#GIT_REPO_PASSED[@]}" -eq 1 ]; then
+        lwarn "--sandbox-git: the ${GIT_REPO_PASSED[0]} this repository sets is not used for $1,"
+        lwarn "  because a session can change it. Set it in your global git config instead."
+    else
+        lwarn "--sandbox-git: the $(names_joined "${GIT_REPO_PASSED[@]}") this repository sets are not used for $1,"
+        lwarn "  because a session can change them. Set them in your global git config instead."
+    fi
 }
 
 # The hosts a credential could be forwarded for, into GIT_HOSTS.
@@ -566,7 +625,7 @@ git_session_env() {
             for host in "${GIT_HOSTS[@]}"; do
                 if ! git_resolve_cred "$host"; then
                     lwarn "--sandbox-git: no credential stored for $host; pushing will fail"
-                    git_repo_helper_note "$host"
+                    git_repo_note "$host"
                     continue
                 fi
                 # The first credential keeps the plain names; each further
@@ -586,7 +645,7 @@ git_session_env() {
                     || lwarn "--sandbox-git: forwarding a credential for $host, the remote of a repository below this directory"
                 # The credential is the user's own helper's answer, which may
                 # be another account's than the repository's helper gave.
-                git_repo_helper_note "$host"
+                git_repo_note "$host"
             done
         fi
     fi
@@ -1724,7 +1783,7 @@ doctor_tail() {
         name=$(git_config_get user.name)
         email=$(git_config_get user.email)
         if [ -n "$name" ] || [ -n "$email" ]; then
-            printf '  git identity        %s <%s>\n' "${name:-?}" "${email:-?}"
+            printf '  git identity        %s <%s>\n' "$(shown "${name:-?}")" "$(shown "${email:-?}")"
         else
             printf '  git identity        NONE configured — commits will fail\n'
         fi
@@ -1744,9 +1803,14 @@ doctor_tail() {
                 else
                     printf '  git credential      none stored for %s%s\n' "$host" "$below"
                 fi
-                if [ -n "$GIT_CRED_ASKED" ] && git_repo_helper "$host"; then
-                    printf '                      the credential.helper this repository sets is not used:\n'
-                    printf '                      a session can change it. Set it in your global git config\n'
+                if [ -n "$GIT_CRED_ASKED" ] && git_repo_passed "$host"; then
+                    if [ "${#GIT_REPO_PASSED[@]}" -eq 1 ]; then
+                        printf '                      the %s this repository sets is not used:\n' "${GIT_REPO_PASSED[0]}"
+                        printf '                      a session can change it. Set it in your global git config\n'
+                    else
+                        printf '                      the %s this repository sets are not used:\n' "$(names_joined "${GIT_REPO_PASSED[@]}")"
+                        printf '                      a session can change them. Set them in your global git config\n'
+                    fi
                 fi
             done
         fi
@@ -1765,11 +1829,19 @@ doctor_tail() {
 # The installer sets up Docker unless it is told otherwise, so an upgrade
 # asked for under Apptainer says so: someone who lives in
 # SANDBOX_RUNTIME=apptainer upgrades the runtime they use without typing it.
-# Given first, so that a --runtime of the user's own still wins.
+# Given first, so that a --runtime of the user's own still wins. Not with
+# --uninstall, which removes the sandbox under every runtime and refuses one
+# that is named: nobody typed it.
+has_word() {
+    local want=$1 w
+    shift
+    for w in "$@"; do [ "$w" != "$want" ] || return 0; done
+    return 1
+}
 do_upgrade() {
     have curl || ldie "curl is required to upgrade"
     printf 'sandbox: fetching the latest installer from %s\n' "$RAW_BASE" >&2
-    if [ "$RUNTIME" = apptainer ]; then
+    if [ "$RUNTIME" = apptainer ] && ! has_word --uninstall "$@"; then
         curl -fsSL "$RAW_BASE/install/$AGENT.sh" | bash -s -- --runtime apptainer "$@"
     else
         curl -fsSL "$RAW_BASE/install/$AGENT.sh" | bash -s -- "$@"
@@ -1877,9 +1949,11 @@ under Apptainer and not Docker, for a Linux machine where Docker is not
 allowed. It has to be set up first, by the installer's --runtime apptainer.
 Nothing picks it for you: a launch that names no runtime uses Docker, on
 every machine, and fails where Docker cannot be used. It keeps its own logins
-and memory, separate from Docker's. Every other flag here works under it but
---sandbox-docker. It is not --sandbox-apptainer, which lets the agent run
-Apptainer inside a session, under either runtime.
+and memory, separate from Docker's: a login there is a directory in your home
+and not a volume, and what Claude Code logins share needs no particular
+Docker. Every other flag here works under it but --sandbox-docker.
+It is not --sandbox-apptainer, which lets the agent run Apptainer inside a
+session, under either runtime.
 
 An Apptainer session has no network of its own. It reaches the internet
 through a proxy the launcher runs beside it, which carries https (anything

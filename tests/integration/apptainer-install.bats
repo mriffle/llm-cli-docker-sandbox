@@ -48,6 +48,8 @@ real_builds() { grep -c "apptainer build .*\.sif\.new\." "$FAKE_APPTAINER_LOG" |
 trial_builds() { grep -c "apptainer build .*/trial\.sif " "$FAKE_APPTAINER_LOG" || true; }
 
 # The v1.8.1 installer, as released.
+# Through the stand-in docker itself, wherever it keeps them.
+docker_volume_exists() { docker volume inspect "$1" >/dev/null 2>&1; }
 old_installer() { printf '%s/tests/fixtures/v1.8.1/%s.sh' "$REPO_ROOT" "${1:-claude}"; }
 
 # ---------------------------------------------------------------------------
@@ -273,6 +275,22 @@ It keeps its own logins and memory, separate from Docker'"'"'s.' ] || fail_with 
     refute_output_contains 'Apptainer is not installed'
     assert_apptainer_untouched
     assert_nothing_installed
+}
+
+@test "--runtime apptainer: SingularityCE under Apptainer's name is refused by what it says it is" {
+    # An `apptainer` that is a link to SingularityCE was taken for Apptainer
+    # by the first number in its answer.
+    FAKE_APPTAINER=1 FAKE_APPTAINER_SAYS='singularity-ce version 4.1.0' PATH="$(path_without singularity)" \
+        run bash "$(installer claude)" --runtime apptainer
+    assert_status 10
+    assert_output_contains 'SingularityCE was found here (singularity-ce version 4.1.0), and it is not supported.'
+    refute_output_contains 'Apptainer is not installed'
+    assert_nothing_installed
+    # With no runtime named and Docker unusable, it is not offered either.
+    FAKE_DOCKER_INFO_RC=1 FAKE_APPTAINER=1 FAKE_APPTAINER_SAYS='singularity-ce version 4.1.0' \
+        PATH="$(path_without singularity)" run bash "$(installer claude)"
+    assert_output_contains 'SingularityCE is installed on this machine (singularity-ce version 4.1.0)'
+    refute_output_contains '--runtime apptainer'
 }
 
 @test "--runtime apptainer: a machine with both commands is an Apptainer machine" {
@@ -668,6 +686,95 @@ runtime is named:
         || fail_with "the installer wrote SANDBOX_RUNTIME into an rc file"
 }
 
+@test "fresh install: where Apptainer alone was set up, the next steps are commands that start an Apptainer session" {
+    # Printed bare they were Docker's, and failed on the machine they were
+    # printed for.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    assert_output_contains '       cd ~/some-project && claude-sandbox --sandbox-runtime=apptainer'
+    assert_output_contains '       claude-sandbox --sandbox-runtime=apptainer --dangerously-skip-permissions'
+    assert_output_contains '       claude-sandbox --sandbox-runtime=apptainer --sandbox-tmux --dangerously-skip-permissions   # survives SSH drops'
+    ! printf '%s\n' "$output" | grep -E -q '^ +(cd ~/some-project && )?claude-sandbox( --dangerously| --sandbox-tmux|$)' \
+        || fail_with "a step is printed without the runtime: $(printf '%s\n' "$output" | grep -E '^ +(cd .* && )?claude-sandbox')"
+    # An upgrade of it points at doctor the same way.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    assert_output_contains '  claude-sandbox --sandbox-runtime=apptainer --sandbox-doctor    to confirm the image, the logins and versions'
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    assert_success
+    assert_output_contains '       cd ~/some-project && codex-sandbox --sandbox-runtime=apptainer login --device-auth'
+    assert_output_contains '       codex-sandbox --sandbox-runtime=apptainer --sandbox-tmux      # survives SSH drops'
+}
+
+@test "fresh install: with Docker set up too, the next steps are what they were, and Apptainer's follow" {
+    FAKE_APPTAINER=1 run_install claude --runtime all
+    assert_success
+    assert_output_contains '       cd ~/some-project && claude-sandbox
+'
+    assert_output_contains '       claude-sandbox --sandbox-tmux --dangerously-skip-permissions   # survives SSH drops'
+    refute_output_contains 'claude-sandbox --sandbox-runtime=apptainer --dangerously-skip-permissions'
+    assert_output_contains 'Under Apptainer'
+    FAKE_APPTAINER=1 run_install claude --runtime all
+    assert_output_contains '  claude-sandbox --sandbox-doctor    to confirm image, volumes and versions'
+}
+
+@test "--runtime all: when Apptainer's half fails, what Docker has is an install that --check sees and --uninstall removes" {
+    # The manifest was written at the very end, so a build that failed left a
+    # launcher, an image and both volumes that nothing knew of.
+    FAKE_APPTAINER=1 FAKE_APPTAINER_BUILD_RC=1 run_install claude --runtime all
+    [ "$status" -ne 0 ] || fail_with "the install succeeded though the Apptainer build failed"
+    assert_file_exists "$(MANIFEST)"
+    [ "$(manifest_value runtimes)" = docker ] || fail_with "runtimes=$(manifest_value runtimes)"
+    [ "$(manifest_value def)" = '' ] && [ "$(manifest_value sif_dir)" = '' ] || fail_with "Apptainer's lines were written for an image that is not there"
+    [ "$(manifest_value dockerfile_sha)" = "$(file_sha "$HOME/claude-sandbox/Dockerfile")" ]
+    run bash "$(installer claude)" --check
+    refute_output_contains 'not installed'
+    run bash "$(installer claude)" --uninstall
+    assert_success
+    assert_output_contains 'Removing the Claude Code sandbox'
+    assert_file_missing "$(LAUNCHER)"
+    # And an Apptainer that was set up before keeps its lines through it.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer --with-apptainer
+    assert_success
+    local def_sha; def_sha=$(manifest_value def_sha)
+    FAKE_APPTAINER=1 FAKE_APPTAINER_BUILD_RC=1 run_install claude --runtime all --force
+    [ "$status" -ne 0 ]
+    [ "$(manifest_value runtimes)" = 'docker apptainer' ] || fail_with "runtimes=$(manifest_value runtimes)"
+    [ "$(manifest_value def_sha)" = "$def_sha" ] && [ "$(manifest_value apptainer_nested)" = 1 ] || fail_with "the earlier Apptainer install was forgotten"
+}
+
+@test "a run for Docker alone carries Apptainer's own choice of Apptainer in the image over" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer --with-apptainer
+    assert_success
+    [ "$(manifest_value apptainer_nested)" = 1 ]
+    run_install claude
+    assert_success
+    [ "$(manifest_value apptainer_nested)" = 1 ] || fail_with "a Docker run forgot it: apptainer_nested=$(manifest_value apptainer_nested)"
+    [ "$(manifest_value apptainer)" = '' ] || fail_with "and took it for Docker's: apptainer=$(manifest_value apptainer)"
+}
+
+@test "an install makes a profile's directory private again, as it does the other logins'" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    mkdir -p "$(STATE)/claude-profile-work"
+    chmod 755 "$(STATE)/claude-profile-work" "$(STATE)/claude-config"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    assert_file_mode 700 "$(STATE)/claude-config"
+    assert_file_mode 700 "$(STATE)/claude-profile-work"
+}
+
+@test "--help says what the options do to Apptainer's files, after everything it said before" {
+    run bash "$(installer claude)" --help
+    assert_success
+    assert_output_contains 'With --runtime apptainer or all, read the above for Apptainer'"'"'s files as well:'
+    assert_output_contains '--uninstall takes no --runtime'
+    # Every line of v1.8.1's help is still there, in order.
+    bash "$(old_installer)" --help > "$TESTDIR/old" 2>&1 || true
+    printf '%s\n' "$output" > "$TESTDIR/new"
+    [ -z "$(diff "$TESTDIR/old" "$TESTDIR/new" | grep '^<')" ] || fail_with "a line of v1.8.1's help is gone: $(diff "$TESTDIR/old" "$TESTDIR/new" | grep '^<')"
+}
+
 @test "fresh install: stdout is still the PATH line and nothing else" {
     FAKE_APPTAINER=1 FAKE_APPTAINER_BUILD_OUT='a line from the build' \
         bash "$(installer claude)" --runtime apptainer > "$TESTDIR/out" 2> "$TESTDIR/err"
@@ -956,7 +1063,8 @@ runtime is named:
     assert_output_contains "  definition file     current ($(DEF))"
     assert_output_contains '  apptainer           1.4.5'
     assert_output_contains "  image               current ($(SIF))"
-    assert_output_contains '  Apptainer inside    not in the image (--with-apptainer adds it)'
+    # The command that adds it there: bare, the flag is Docker's.
+    assert_output_contains '  Apptainer inside    not in the image (--runtime apptainer --with-apptainer adds it)'
     assert_output_contains "  seccomp profile     current ($(STATE)/seccomp-amd64.json)"
     assert_output_contains "  seccomp profile     current ($(STATE)/seccomp-nested-amd64.json)"
     assert_output_contains "  directory           private ($(STATE))"
@@ -1147,6 +1255,53 @@ runtime is named:
     [ -d "$(STATE)/codex-config" ] && [ -d "$(STATE)/codex-profile-work" ]
     FAKE_APPTAINER=1 PATH="$HOME/.local/bin:$PATH" run_install codex --check
     assert_success
+}
+
+@test "--purge finds the logins an earlier install under the other runtime left, whichever runtime is set up now" {
+    # Uninstalled without --purge, the logins stay, and the manifest that
+    # knew of them goes. Set up under the other runtime afterwards, --purge
+    # went by the new manifest alone: a credential nothing would name again.
+    run_install claude
+    assert_success
+    run bash "$(installer claude)" --uninstall
+    assert_success
+    docker_volume_exists claude-config-testuser || fail_with "the plain uninstall did not keep the volume; the test proves nothing"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    [ "$(manifest_value runtimes)" = apptainer ]
+    FAKE_APPTAINER=1 run bash "$(installer claude)" --uninstall --purge --yes
+    assert_success
+    assert_output_contains "--purge will delete these volumes too, left by an earlier install under Docker, your Claude Code login there included:"
+    assert_output_contains '    claude-config-testuser'
+    ! docker_volume_exists claude-config-testuser || fail_with "Docker's login volume is still there"
+    ! docker_volume_exists claude-local-testuser || fail_with "Docker's other volume is still there"
+    [ ! -d "$(STATE)/claude-config" ] || fail_with "Apptainer's login is still there"
+
+    # The other way round.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    echo secret > "$(STATE)/claude-config/.credentials.json"
+    FAKE_APPTAINER=1 run bash "$(installer claude)" --uninstall
+    assert_success
+    [ -f "$(STATE)/claude-config/.credentials.json" ] || fail_with "the plain uninstall did not keep the login; the test proves nothing"
+    run_install claude
+    assert_success
+    [ "$(manifest_value runtimes)" = docker ]
+    run bash "$(installer claude)" --uninstall --purge --yes
+    assert_success
+    assert_output_contains "--purge will delete these directories too, left by an earlier install under Apptainer, your Claude Code login there included:"
+    [ ! -e "$(STATE)/claude-config" ] || fail_with "Apptainer's login directory is still there"
+    ! docker_volume_exists claude-config-testuser || fail_with "Docker's login volume is still there"
+}
+
+@test "--purge of a Docker install with nothing of Apptainer's on the machine says what v1.8.1 said" {
+    bash "$(old_installer)" > /dev/null 2>&1
+    run bash "$(old_installer)" --uninstall --purge --yes
+    local old=$output
+    run_install claude
+    run bash "$(installer claude)" --uninstall --purge --yes
+    [ "$(printf '%s\n' "$output" | sed 's/[0-9]\{4\}-[0-9T:-]*Z//g')" = "$(printf '%s\n' "$old" | sed 's/[0-9]\{4\}-[0-9T:-]*Z//g')" ] \
+        || fail_with "differs from v1.8.1: $(diff <(printf '%s\n' "$old") <(printf '%s\n' "$output"))"
 }
 
 @test "--uninstall on a machine with both removes both, and --purge names volumes and directories" {
