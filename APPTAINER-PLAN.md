@@ -4179,6 +4179,15 @@ and fifth rows of the second table; no difference for a Docker user that
   with IPv6 and no IPv6 way out; CI's new step as root, until CI ran it; a
   real macOS but CI's; the owner's cluster; a logged-in session.
 
+CI for round 4's fixes: run 52104348796 on `5923a00`, all six jobs green.
+It took three runs, and none of the failures was the product's. The first
+(52098115123, on `457ddd0`) failed twice on this round's own tests: the new
+step that asks the proxy's questions as root made a user namespace too, in
+which root could not read the table's file; and the stand-in's list of open
+descriptors counted one that bash 3.2 keeps for itself, on macOS. The second
+(52100860496) was cut at the `lint-and-test` job's thirty minutes during the
+second PowerShell run, with nothing failing; the job has forty-five now.
+
 ## 9. Testing
 
 - **Fake `apptainer`** (`tests/fixtures/fakebin/apptainer`), modelled on the fake
