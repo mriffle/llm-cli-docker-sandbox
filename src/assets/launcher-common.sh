@@ -1547,6 +1547,15 @@ TMUX_FORWARD=(
 tmux_env_prefix() {
     local name
     for name in "${TMUX_FORWARD[@]}"; do
+        # Under Apptainer the state directory is handed over as it was worked
+        # out here, where the image and the login were checked. Left empty,
+        # the pane works it out again from the tmux server's XDG_DATA_HOME
+        # and HOME, which may be another install's. Docker's pane is as it
+        # was: nothing of a session's is in that directory there.
+        if [ "$name" = SANDBOX_STATE_DIR ] && [ "$RUNTIME" = apptainer ]; then
+            printf ' %s=%q' "$name" "$(state_dir)"
+            continue
+        fi
         printf ' %s=%q' "$name" "${!name:-}"
     done
     # Under Apptainer, where to find it as well. On a cluster `apptainer` is
@@ -2112,9 +2121,10 @@ An Apptainer session has no network of its own. It reaches the internet
 through a proxy the launcher runs beside it, which carries https (anything
 that speaks CONNECT) and refuses plain http, this machine's loopback, and
 this machine's own addresses. --sandbox-host-services allows the last of
-those, for a service on this machine the agent is meant to use; loopback
-stays closed. Under Docker it is an error: a Docker session is not restricted
-that way. A session's home and /tmp are kept on this machine for as long as it
+those, for a service on this machine the agent is meant to use, which has to
+speak https or be reached by CONNECT: it is still the proxy that carries it.
+Loopback stays closed. Under Docker it is an error: a Docker session is not
+restricted that way. A session's home and /tmp are kept on this machine for as long as it
 runs, in a directory under \$TMPDIR, or under /tmp where that is not set;
 SANDBOX_SESSION_DIR names another local directory.
 

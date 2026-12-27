@@ -386,6 +386,7 @@ async function liveGroup() {
         'bridge.example': ['172.18.0.1'],
         'both.example': ['93.184.216.34', '172.18.0.1'],
         'unsure.example': ['203.0.113.77'],
+        'dual.example': ['2001:db8:5::1', '93.184.216.34'],
     };
     const lookups = [];
     const connects = [];
@@ -429,6 +430,50 @@ async function liveGroup() {
     const port = server.address().port;
     const status = (s) => s.split('\r\n')[0];
     const reset = () => { lookups.length = 0; connects.length = 0; logs.length = 0; upstreamSeen.length = 0; asked.length = 0; };
+
+    // A name with both kinds of address: IPv4 is tried first, so that a
+    // machine with an IPv6 address and no IPv6 way out does not wait out the
+    // first of them at every connection.
+    reset();
+    await talk(port, ['CONNECT dual.example:443 HTTP/1.1\r\n\r\n'], /UPSTREAM-HELLO/);
+    check('live: of a name with both kinds, the IPv4 address is tried first', connects, ['93.184.216.34:443']);
+
+    // A client that connects and says nothing is not kept for ever.
+    {
+        const quick = await listen(proxy.createProxy({ headTimeoutMs: 200, interfaces: () => HOST_INTERFACES, routesToSelf: kernel }), { port: 0, host: '127.0.0.1' });
+        const silent = net.connect(quick.address().port, '127.0.0.1');
+        let closed = false;
+        silent.on('close', () => { closed = true; });
+        silent.on('error', () => {});
+        const began = Date.now();
+        while (!closed && Date.now() - began < 3000) await new Promise((r) => setTimeout(r, 20));
+        check('live: a client that sends no request is hung up on', closed, true);
+        silent.destroy();
+        await new Promise((r) => quick.close(r));
+    }
+
+    // An answer reaches a client that is still sending, and reads only when
+    // it has sent: one in the middle of an upload. What it sends is more
+    // than the connection will hold, so unless the proxy goes on reading
+    // (and dropping) it, the client is still writing when the proxy hangs
+    // up, and the answer is lost with the connection.
+    {
+        let lost = 0;
+        for (let round = 0; round < 3; round++) {
+            const got405 = await new Promise((resolve) => {
+                const c = net.connect(port, '127.0.0.1');
+                let d = '';
+                c.pause();
+                c.on('data', (x) => { d += x.toString('latin1'); });
+                c.on('error', () => {});
+                c.on('close', () => resolve(d));
+                c.write('POST /upload HTTP/1.1\r\nHost: x\r\n\r\n');
+                c.write(Buffer.alloc(48 * 1024 * 1024, 0x41), () => c.resume());
+            });
+            if (!/^HTTP\/1\.1 405 /.test(got405)) lost++;
+        }
+        check('live: a refusal reaches a client that was still sending', lost, 0);
+    }
 
     // A tunnel, end to end.
     reset();
@@ -630,8 +675,11 @@ async function downInterfaceCase(address) {
     // this machine".
     const local6 = require('child_process').spawnSync('ip', ['-6', 'route', 'show', 'table', 'local'], { encoding: 'utf8' }).stdout || '';
     if (/2001:db8:77::\/64/.test(local6)) {
+        const addrs6 = require('child_process').spawnSync('ip', ['-6', 'addr', 'show', 'dev', 'sbxup'], { encoding: 'utf8' }).stdout || '';
+        check('route: the machine has an IPv6 address of its own to send from here', /2001:db8:1::40/.test(addrs6), true);
         check('route: an IPv6 address in a range routed to this machine is its own', await ask('2001:db8:77::5'), 'own');
         check('route: and one outside the range is not', await ask('2001:db8:99::5'), 'other');
+        check('route: the machine\'s own IPv6 address is its own', await ask('2001:db8:1::40'), 'own');
     } else {
         console.log('note: no IPv6 range could be routed to this machine here; that case was not tried');
     }
@@ -680,6 +728,32 @@ async function routeGroup() {
         });
         try { check('route: a question the kernel will not answer has no answer', await ask('198.51.100.7'), 'unknown'); }
         finally { dgram.createSocket = real; }
+        // The first question answered ("from elsewhere"), and the second,
+        // the bind, failed for a reason that says nothing: no answer either.
+        dgram.createSocket = () => ({
+            on(ev, fn) { if (ev === 'error') this.failed = fn; }, close() {}, address() { return { address: '203.0.113.50' }; },
+            connect(port, address, cb) { process.nextTick(cb); },
+            bind() { const e = new Error('no'); e.code = 'EPERM'; process.nextTick(() => this.failed(e)); },
+        });
+        try { check('route: a bind that fails for no telling reason is no answer', await ask('198.51.100.7'), 'unknown'); }
+        finally { dgram.createSocket = real; }
+    }
+    // The kernel's own list of IPv6 routes, read as text.
+    {
+        const a = (s) => proxy.parseAddress(s);
+        const line = (dest, bits, flags) => dest + ' ' + bits + ' 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000001 00000000 ' + flags + '       lo\n';
+        const list = line('20010db8007700000000000000000000', '40', '80200001') + line('20010db8009900000000000000000000', '40', '00000001') +
+            line('20010db800aa00000000000000000000', '2f', '80200001');
+        const from = () => list;
+        check('routes6: an address in a local range', proxy.localRoute6(a('2001:db8:77::5'), from), 'yes');
+        check('routes6: one in a range that is routed and not local', proxy.localRoute6(a('2001:db8:99::5'), from), 'no');
+        check('routes6: one in no range', proxy.localRoute6(a('2001:db8:55::5'), from), 'no');
+        check('routes6: a prefix that ends inside a byte, inside', proxy.localRoute6(a('2001:db8:ab::1'), from), 'yes');
+        check('routes6: and outside', proxy.localRoute6(a('2001:db8:a8::1'), from), 'no');
+        check('routes6: no list is no IPv6', proxy.localRoute6(a('2001:db8:77::5'), () => { throw Object.assign(new Error('x'), { code: 'ENOENT' }); }), 'no');
+        check('routes6: a list that cannot be read is no answer', proxy.localRoute6(a('2001:db8:77::5'), () => { throw Object.assign(new Error('x'), { code: 'EACCES' }); }), 'unknown');
+        check('order: IPv4 first, each kind as it came', proxy.v4First(['2001:db8::1', '192.0.2.1', '2001:db8::2', '192.0.2.2']),
+            ['192.0.2.1', '192.0.2.2', '2001:db8::1', '2001:db8::2']);
     }
     // The proxy only ever runs on Linux, and the rest is about Linux.
     if (process.platform !== 'linux') { console.log('note: not Linux; the interface that is down was not tried'); return; }
@@ -711,9 +785,16 @@ async function routeGroup() {
     const setup = 'ip link set lo up && ip link add sbxdown type dummy && ip addr add 10.96.0.10/32 dev sbxdown' +
         ' && ip addr add 10.98.0.5/24 dev sbxdown && ip addr add 10.98.0.6/24 dev sbxdown' +
         ' && ip route add local 10.55.0.0/16 dev lo src 10.98.0.5' +
-        ' && { ip -6 route add local 2001:db8:77::/64 dev lo 2>/dev/null || true; }';
+        ' && { ip -6 route add local 2001:db8:77::/64 dev lo 2>/dev/null || true; }' +
+        // And an address of the machine's own to send from. With one, the
+        // kernel no longer answers "from ::1" for the range above.
+        ' && { { ip link add sbxup type dummy && ip link set sbxup up && ip -6 addr add 2001:db8:1::40/64 dev sbxup nodad; } 2>/dev/null || true; }';
     if (spawnSync('unshare', ['-Urn', 'sh', '-c', setup], { stdio: 'ignore' }).status !== 0) {
         console.log('note: no network namespace can be made here; the proxy against an interface that is down was not tried');
+        // Where it is asked for, that is a failure and not a note: a passing
+        // test's notes are read by nobody, and without this group nothing
+        // holds the questions the proxy asks the kernel.
+        if (process.env.SANDBOX_REQUIRE_NETNS) check('route: a network namespace can be made here (SANDBOX_REQUIRE_NETNS)', false, true);
         return;
     }
     const inside = spawnSync('unshare', ['-Urn', 'sh', '-c', setup + ' && exec "$0" "$1" route-inside', process.execPath, __filename],

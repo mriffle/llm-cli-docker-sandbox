@@ -36,6 +36,13 @@ jobs:
           # a runner without it must fail here, not skip the trust boundary.
           SANDBOX_REQUIRE_NODE: "1"
         run: tools/test.sh build lint unit intg
+      # What the proxy asks the kernel (which addresses are this machine's
+      # own) is tried against a real kernel in a network namespace, with an
+      # interface that is down and a range routed to the machine. A runner's
+      # own account may not make one, and the table then only says so in a
+      # note that a passing test hides. As root it can, and here it must.
+      - name: The proxy's questions to the kernel, in a network namespace
+        run: sudo env "PATH=$PATH" SANDBOX_REQUIRE_NETNS=1 node tests/unit/egress-proxy-table.js route
       # The suite above uses a pwsh of a fixed version. Windows users have
       # whichever is current, and one release changed what an empty environment
       # variable is.

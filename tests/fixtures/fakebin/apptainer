@@ -136,7 +136,9 @@ if [ -n "${FAKE_APPTAINER_RAWENV:-}" ]; then
 fi
 if [ -n "${FAKE_APPTAINER_FDS:-}" ]; then
     _open=''
-    for _n in 3 4 5 6 7 8 9; do
+    # And some above 9: a caller may hand a file over on any number
+    # (`flock 200> lock claude-sandbox`), and closing 3 to 9 would miss it.
+    for _n in 3 4 5 6 7 8 9 10 11 12 200; do
         if ( : >&"$_n" ) 2>/dev/null; then _open="$_open $_n"; fi
     done
     printf '%s open:%s\n' "${1:-}" "$_open" >> "$FAKE_APPTAINER_FDS"
@@ -287,10 +289,23 @@ exec|run)
     # A container's two namespaces: its own, unless a test says this site's
     # configuration will not give one. Its own is anything but the caller's.
     fake_ns() {
-        if [ -n "${FAKE_APPTAINER_HOST_PIDNS:-}" ]; then printf 'pidns=%s\n' "$(readlink /proc/self/ns/pid 2>/dev/null)"
-        else printf 'pidns=pid:[1]\n'; fi
-        if [ -n "${FAKE_APPTAINER_HOST_IPCNS:-}" ]; then printf 'ipcns=%s\n' "$(readlink /proc/self/ns/ipc 2>/dev/null)"
-        else printf 'ipcns=ipc:[2]\n'; fi
+        # "unread": the container had nothing to read its namespace from.
+        case "${FAKE_APPTAINER_HOST_PIDNS:-}" in
+            '') printf 'pidns=pid:[1]\n' ;;
+            unread) printf 'pidns=\n' ;;
+            *) printf 'pidns=%s\n' "$(readlink /proc/self/ns/pid 2>/dev/null)" ;;
+        esac
+        case "${FAKE_APPTAINER_HOST_IPCNS:-}" in
+            '') printf 'ipcns=ipc:[2]\n' ;;
+            unread) printf 'ipcns=\n' ;;
+            *) printf 'ipcns=%s\n' "$(readlink /proc/self/ns/ipc 2>/dev/null)" ;;
+        esac
+    }
+    # Whether a container is under a filter: with one given that says
+    # something. Apptainer takes `{}` for none, and says nothing of it.
+    fake_seccomp() {
+        if [ -z "$profile" ] || [ "$(tr -d ' \n\t' < "$profile" 2>/dev/null)" = '{}' ]; then printf 'seccomp=0\n'
+        else printf 'seccomp=%s\n' "${FAKE_APPTAINER_PROBE_SECCOMP:-2}"; fi
     }
     # Nothing the sandbox starts may be without this either: a site can have
     # the host's filesystems mounted into every container.
@@ -306,7 +321,7 @@ exec|run)
     case "$what" in
         *'readlink /proc/self/ns/pid'*'readlink /proc/self/ns/ipc'*)
             [ -z "${FAKE_APPTAINER_NS_ERR:-}" ] || { printf 'FATAL:   %s\n' "$FAKE_APPTAINER_NS_ERR" >&2; exit 255; }
-            case "$what" in *sandbox-probe*) ;; *) fake_ns; exit 0 ;; esac ;;
+            case "$what" in *sandbox-probe*) ;; *) fake_ns; fake_seccomp; exit 0 ;; esac ;;
     esac
     case "$what" in
         'node /opt/agent-sandbox/egress-proxy.js'*)
@@ -474,15 +489,24 @@ exec|run)
             if [ -n "$profile" ]; then printf 'seccomp=%s\n' "${FAKE_APPTAINER_PROBE_SECCOMP:-2}"
             else printf 'seccomp=0\n'; fi
             if [ -n "${FAKE_APPTAINER_PROBE_PRIVS:-}" ]; then printf 'nonewprivs=0\n'; else printf 'nonewprivs=1\n'; fi
-            if [ -n "${FAKE_APPTAINER_PROBE_CAPS:-}" ]; then printf 'capeff=000001ffffffffff\n'; else printf 'capeff=0000000000000000\n'; fi
+            case "${FAKE_APPTAINER_PROBE_CAPS:-}" in
+                '') printf 'capeff=0000000000000000\n' ;;
+                unread) printf 'capeff=\n' ;;
+                *) printf 'capeff=000001ffffffffff\n' ;;
+            esac
             if [ -n "$net" ] && [ "$network" = none ] && [ -z "${FAKE_APPTAINER_PROBE_NET:-}" ]; then
-                printf 'interfaces=lo \nroute=none\n'
+                printf 'interfaces=lo \nv4routes=0\nv6routes=0\nroute=none\n'
             else
-                # One half alone, where a test asks for it.
+                # One thing alone, where a test asks for it. "idle" is a
+                # machine with tunnel modules loaded: their devices are in
+                # every new namespace, down, and nothing is routed over them.
                 case "${FAKE_APPTAINER_PROBE_NET:-}" in
-                    interfaces) printf 'interfaces=lo eth0 \nroute=none\n' ;;
-                    route)      printf 'interfaces=lo \nroute=open\n' ;;
-                    *)          printf 'interfaces=lo eth0 \nroute=open\n' ;;
+                    idle)    printf 'interfaces=lo tunl0 sit0 \nv4routes=0\nv6routes=0\nroute=none\n' ;;
+                    route)   printf 'interfaces=lo \nv4routes=0\nv6routes=0\nroute=open\n' ;;
+                    v4route) printf 'interfaces=lo eth0 \nv4routes=1\nv6routes=0\nroute=none\n' ;;
+                    v6route) printf 'interfaces=lo eth0 \nv4routes=0\nv6routes=2\nroute=none\n' ;;
+                    unread)  printf 'interfaces=lo \nv4routes=\nv6routes=\nroute=none\n' ;;
+                    *)       printf 'interfaces=lo eth0 \nv4routes=1\nv6routes=1\nroute=open\n' ;;
                 esac
             fi
             fake_ns

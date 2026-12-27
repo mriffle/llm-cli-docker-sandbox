@@ -46,16 +46,16 @@
     "rt_sigtimedwait_time64", "rt_tgsigqueueinfo", "sched_getaffinity", "sched_getattr",
     "sched_getparam", "sched_get_priority_max", "sched_get_priority_min", "sched_getscheduler",
     "sched_rr_get_interval", "sched_rr_get_interval_time64", "sched_setaffinity",
-    "sched_setattr", "sched_setparam", "sched_setscheduler", "sched_yield", "seccomp", "select",
-    "semctl", "semget", "semop", "semtimedop", "semtimedop_time64", "send", "sendfile",
-    "sendfile64", "sendmmsg", "sendmsg", "sendto", "setfsgid", "setfsgid32", "setfsuid",
-    "setfsuid32", "setgid", "setgid32", "setgroups", "setgroups32", "setitimer", "setpgid",
-    "setpriority", "setregid", "setregid32", "setresgid", "setresgid32", "setresuid",
-    "setresuid32", "setreuid", "setreuid32", "setrlimit", "set_robust_list", "setsid",
-    "setsockopt", "set_thread_area", "set_tid_address", "setuid", "setuid32", "setxattr",
-    "setxattrat", "shmat", "shmctl", "shmdt", "shmget", "shutdown", "sigaltstack", "signalfd",
-    "signalfd4", "sigprocmask", "sigreturn", "socketcall", "socketpair", "splice", "stat",
-    "stat64", "statfs", "statfs64", "statmount", "statx", "symlink", "symlinkat", "sync",
+    "sched_setattr", "sched_setparam", "sched_setscheduler", "sched_yield", "select", "semctl",
+    "semget", "semop", "semtimedop", "semtimedop_time64", "send", "sendfile", "sendfile64",
+    "sendmmsg", "sendmsg", "sendto", "setfsgid", "setfsgid32", "setfsuid", "setfsuid32",
+    "setgid", "setgid32", "setgroups", "setgroups32", "setitimer", "setpgid", "setpriority",
+    "setregid", "setregid32", "setresgid", "setresgid32", "setresuid", "setresuid32",
+    "setreuid", "setreuid32", "setrlimit", "set_robust_list", "setsid", "setsockopt",
+    "set_thread_area", "set_tid_address", "setuid", "setuid32", "setxattr", "setxattrat",
+    "shmat", "shmctl", "shmdt", "shmget", "shutdown", "sigaltstack", "signalfd", "signalfd4",
+    "sigprocmask", "sigreturn", "socketcall", "socketpair", "splice", "stat", "stat64",
+    "statfs", "statfs64", "statmount", "statx", "symlink", "symlinkat", "sync",
     "sync_file_range", "syncfs", "sysinfo", "tee", "tgkill", "time", "timer_create",
     "timer_delete", "timer_getoverrun", "timer_gettime", "timer_gettime64", "timer_settime",
     "timer_settime64", "timerfd_create", "timerfd_gettime", "timerfd_gettime64",
@@ -542,6 +542,11 @@
     "ptrace"
    ],
    "action": "SCMP_ACT_ALLOW",
-   "args": [{"index": 0, "value": 16902, "op": "SCMP_CMP_EQ"}, {"index": 3, "value": 128, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]}
+   "args": [{"index": 0, "value": 16902, "op": "SCMP_CMP_EQ"}, {"index": 3, "value": 128, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "seccomp"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 8, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]}
  ]
 }

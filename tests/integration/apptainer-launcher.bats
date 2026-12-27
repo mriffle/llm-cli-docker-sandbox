@@ -793,6 +793,34 @@ has_ns() { [ -r /proc/self/ns/pid ] || skip "no /proc/self/ns here to compare a 
     refute_output_contains 'namespace'
 }
 
+@test "session: a filter file that says nothing is no filter, and no session is started on it" {
+    # Apptainer takes `{}` for "no filter" and starts the container without
+    # one. The file is in the user's own directory; that it is there was all
+    # a launch looked at.
+    local f
+    for f in "$STATE"/seccomp-a*.json; do printf '{}\n' > "$f"; done
+    launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'a container started with the system-call filter is not under it (Seccomp: 0).'
+    assert_output_contains 'A session is not started without it.'
+    refute_session
+    [ -z "$(proxy_n)" ] || fail_with "the proxy was started for a session that was refused"
+    no_session_left
+}
+
+@test "session: a namespace that could not be read is no answer, for either of the two" {
+    has_ns
+    FAKE_APPTAINER_HOST_PIDNS=unread launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'a container could not be asked which processes it sees'
+    refute_session
+    FAKE_APPTAINER_HOST_IPCNS=unread launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'a container could not be asked which processes it sees'
+    refute_session
+    no_session_left
+}
+
 @test "session: every container is started with the host's filesystems kept out, whatever the site mounts" {
     # `mount hostfs = yes` puts every filesystem of the host into a container
     # at its own path, --containall or not.
@@ -812,10 +840,13 @@ has_ns() { [ -r /proc/self/ns/pid ] || skip "no /proc/self/ns here to compare a 
 @test "session: no descriptor of the launcher's is open in the proxy or in the session" {
     # bats holds 3; the launcher itself holds 8 (its lock) and 9 (the lifeline).
     forget
-    run bash "$LAUNCH" --sandbox-runtime=apptainer 5</dev/null 7</dev/null
+    # 12 and 200 as well: a caller may hand a file over on any number
+    # (`flock 200> lock claude-sandbox ...`), and closing 3 to 9 alone would
+    # leave it open in the session.
+    run bash "$LAUNCH" --sandbox-runtime=apptainer 5</dev/null 7</dev/null 12</dev/null 200</dev/null
     assert_success
     # The check on the check: what is not a container was started with them.
-    grep -q '^--version open: .*5 7' "$FAKE_APPTAINER_FDS" || fail_with "the stand-in did not see the descriptors this test opened: $(cat "$FAKE_APPTAINER_FDS")"
+    grep -q '^--version open: .*5 7 12 200' "$FAKE_APPTAINER_FDS" || fail_with "the stand-in did not see the descriptors this test opened: $(cat "$FAKE_APPTAINER_FDS")"
     ! grep -E -q '^(run|exec) open: ' "$FAKE_APPTAINER_FDS" \
         || fail_with "a container was started with descriptors open: $(sort -u "$FAKE_APPTAINER_FDS" | tr '\n' ';')"
     # Three of them: the one that is asked about its namespaces, the proxy,
@@ -1806,6 +1837,44 @@ $TESTDIR/elsewhere" launch --sandbox-runtime=apptainer
     no_session_left
 }
 
+@test "proxy: a session directory that could not be removed keeps its lock file, and the next launch removes both" {
+    command -v flock >/dev/null 2>&1 || skip "no flock here"
+    # The lock file is how a later launch finds a directory to sweep. Removed
+    # while the directory stayed, nothing ever tried again.
+    mkdir -p "$TESTDIR/bin"
+    local real; real=$(command -v rm)
+    cat > "$TESTDIR/bin/rm" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do
+    case "\$a" in "$BASE"/s.*.d) echo refused >> "$TESTDIR/rm.log"; exit 1 ;; esac
+done
+exec "$real" "\$@"
+EOF
+    chmod 755 "$TESTDIR/bin/rm"
+    PATH="$TESTDIR/bin:$PATH" launch --sandbox-runtime=apptainer
+    assert_success
+    [ -s "$TESTDIR/rm.log" ] || fail_with "the stand-in never refused; the test proves nothing"
+    local left; left=$(ls "$BASE" | grep -c '\.d$' || true)
+    [ "$left" -eq 1 ] || fail_with "expected the directory to be left: $(ls -A "$BASE")"
+    [ "$(ls "$BASE" | grep -c -v '\.d$' || true)" -eq 1 ] || fail_with "its lock file went, so nothing will find it again: $(ls -A "$BASE")"
+    # With a working rm, the next launch sweeps it.
+    launch --sandbox-runtime=apptainer
+    assert_success
+    no_session_left
+}
+
+@test "session: a directory for sessions' files that is already there and open to others is closed" {
+    mkdir -p "$BASE"
+    chmod 755 "$BASE"
+    export FAKE_APPTAINER_SESSION_SLEEP=3 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
+    bash "$LAUNCH" --sandbox-runtime=apptainer > "$TESTDIR/out" 2>&1 3>&- &
+    local launcher=$!
+    wait_for "$TESTDIR/session.pid"
+    local mode; mode=$(stat -c '%a' "$BASE" 2>/dev/null || stat -f '%Lp' "$BASE")
+    kill -TERM "$launcher"; gone "$launcher"
+    [ "$mode" = 700 ] || fail_with "a session's home was kept in a directory of mode $mode"
+}
+
 @test "proxy: a session that is running is not swept by another launch" {
     command -v flock >/dev/null 2>&1 || skip "no flock here"
     export FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
@@ -2127,6 +2196,20 @@ EOF
     launch --sandbox-tmux-detached
     assert_success
     ! grep -q ' PATH=' "$FAKE_TMUX_LOG" || fail_with "a Docker pane was given a PATH: $(cat "$FAKE_TMUX_LOG")"
+}
+
+@test "tmux: the pane uses the install the launch checked, whatever data directory the tmux server was started with" {
+    # The pane worked the state directory out again, from the server's
+    # XDG_DATA_HOME and HOME: with a second install on the machine, the
+    # session ran under other logins than the launch had announced.
+    mkdir -p "$TESTDIR/other-data"
+    export FAKE_TMUX_SERVER_ENV="XDG_DATA_HOME=$TESTDIR/other-data"
+    launch --sandbox-runtime=apptainer --sandbox-tmux-detached
+    assert_success
+    [ -n "$(session_n)" ] || fail_with "no session was started in the pane: $(cat "$FAKE_TMUX_STATE/pane.out" 2>/dev/null)"
+    session_has "$(mount_arg "$STATE_P/claude-config" /home/agent/.claude)" 2>/dev/null \
+        || session_has "$(mount_arg "$STATE/claude-config" /home/agent/.claude)"
+    ! grep -q 'does not exist' "$FAKE_TMUX_STATE/pane.out" || fail_with "the pane said: $(cat "$FAKE_TMUX_STATE/pane.out")"
 }
 
 @test "tmux: a server started under Docker settings does not undo an Apptainer launch" {
@@ -2582,13 +2665,19 @@ EOF
         assert_status 1
         assert_output_contains '  processes           SHARED WITH THIS MACHINE (ipc)'
     fi
-    # Either half of "no network" by itself.
-    FAKE_APPTAINER_PROBE_NET=interfaces launch --sandbox-runtime=apptainer --sandbox-doctor
-    assert_status 1
-    assert_output_contains '  network of its own  PRESENT (interfaces: lo eth0 )'
-    FAKE_APPTAINER_PROBE_NET=route launch --sandbox-runtime=apptainer --sandbox-doctor
-    assert_status 1
-    assert_output_contains '  network of its own  PRESENT (interfaces: lo )'
+    # A connection, or a route of either kind, each by itself; and a count
+    # that could not be read.
+    local what
+    for what in route v4route v6route unread; do
+        FAKE_APPTAINER_PROBE_NET=$what launch --sandbox-runtime=apptainer --sandbox-doctor
+        assert_status 1
+        assert_output_contains '  network of its own  PRESENT (interfaces: lo '
+    done
+    # Idle tunnel devices are no network: they are in every new namespace of
+    # a machine that has the modules loaded, and nothing is routed over them.
+    FAKE_APPTAINER_PROBE_NET=idle launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains '  network of its own  none (it has lo tunl0 sit0, with no route: idle devices the kernel puts in every namespace)'
+    refute_output_contains 'network of its own  PRESENT'
     FAKE_APPTAINER_PROBE_NET=1 launch --sandbox-runtime=apptainer --sandbox-doctor
     assert_status 1
     assert_output_contains '  network of its own  PRESENT (interfaces: lo eth0 )'

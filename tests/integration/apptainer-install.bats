@@ -614,17 +614,65 @@ runtime is named:
     assert_nothing_installed
 }
 
-@test "either half of a network of its own is enough to refuse: an interface, or a route" {
-    # The stand-in used to give both or neither, so nothing held the two
+@test "a network of its own is a connection or a route, each by itself, and a count that could not be read" {
+    # The stand-in used to give all or nothing, so nothing held the
     # questions apart.
-    FAKE_APPTAINER=1 FAKE_APPTAINER_PROBE_NET=interfaces run_install claude --runtime apptainer
+    local what
+    for what in route v4route v6route unread; do
+        FAKE_APPTAINER=1 FAKE_APPTAINER_PROBE_NET=$what run_install claude --runtime apptainer
+        assert_status 11
+        assert_output_contains 'has a network of its own although it was started without one (interfaces: lo '
+        assert_nothing_installed
+    done
+}
+
+@test "idle tunnel devices in a container's network namespace do not make a network of it" {
+    # With sit, ipip or ip_gre loaded the kernel puts sit0, tunl0 and the
+    # like into every new namespace: down, no address, nothing routed. A
+    # machine was refused for them, with no remedy its user could apply.
+    FAKE_APPTAINER=1 FAKE_APPTAINER_PROBE_NET=idle run_install claude --runtime apptainer
+    assert_success
+    refute_output_contains 'has a network of its own'
+    assert_file_exists "$(SIF)"
+}
+
+@test "an answer the container could not give is not a pass: its namespaces, its capabilities" {
+    [ -r /proc/self/ns/pid ] || skip "no /proc/self/ns here to compare a container's namespaces with"
+    FAKE_APPTAINER=1 FAKE_APPTAINER_HOST_PIDNS=unread run_install claude --runtime apptainer
     assert_status 11
-    assert_output_contains 'has a network of its own although it was started without one (interfaces: lo eth0 )'
+    assert_output_contains 'is not given a process namespace of its own'
     assert_nothing_installed
-    FAKE_APPTAINER=1 FAKE_APPTAINER_PROBE_NET=route run_install claude --runtime apptainer
+    FAKE_APPTAINER=1 FAKE_APPTAINER_HOST_IPCNS=unread run_install claude --runtime apptainer
     assert_status 11
-    assert_output_contains 'has a network of its own although it was started without one (interfaces: lo )'
+    assert_output_contains 'is not given an IPC namespace of its own'
     assert_nothing_installed
+    FAKE_APPTAINER=1 FAKE_APPTAINER_PROBE_CAPS=unread run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains 'holds capabilities (CapEff: unknown, expected none)'
+    assert_nothing_installed
+}
+
+@test "a build directory Apptainer cannot be given is refused before it is made" {
+    # --bind splits its value at a comma and a colon. Refused after the
+    # directory was made, it was left behind as a lock nobody held.
+    mkdir -p "$TESTDIR/a,b"
+    FAKE_APPTAINER=1 SANDBOX_APPTAINER_TMPDIR="$TESTDIR/a,b" run_install claude --runtime apptainer
+    [ "$status" -ne 0 ] || fail_with "an install went ahead in a directory with a comma in its path"
+    assert_output_contains 'Apptainer cannot be given a path with a comma or a colon in it'
+    [ -z "$(ls -A "$TESTDIR/a,b")" ] || fail_with "left behind: $(ls -A "$TESTDIR/a,b")"
+    assert_nothing_installed
+}
+
+@test "an image's record with no image beside it is not an image that is current" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    rm -f "$(SIF)"
+    [ -f "$(SIF).labels" ] || fail_with "the record went with the image; the test proves nothing"
+    : > "$FAKE_APPTAINER_LOG"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    assert_file_exists "$(SIF)"
+    [ "$(real_builds)" -eq 1 ] || fail_with "the image was not built again: $(grep -c ' build ' "$FAKE_APPTAINER_LOG") builds"
 }
 
 @test "with all of them in order it goes on to build, having asked under a session's own options" {

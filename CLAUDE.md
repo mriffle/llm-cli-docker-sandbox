@@ -866,6 +866,42 @@ seam must never be a way past a refusal.
   rules, because libseccomp will not compare one argument twice.
   `check_ptrace` in `tools/gen-seccomp.sh` evaluates the rules for every
   request, upper bits included. Do not shorten them.
+- **A filter's answer is only as good as nothing outranking it.** `clone3`
+  is under `SCMP_ACT_TRACE`, which says "not implemented" while no tracer is
+  attached. Every filter on a process is run and the lowest answer wins, and
+  "ask a listener" (`SECCOMP_RET_USER_NOTIF`) is lower than TRACE: a filter
+  of the session's own with a listener, answered "carry on", would run the
+  call. The ptrace rules had closed the tracer and left this. `seccomp` is
+  allowed only without `SECCOMP_FILTER_FLAG_NEW_LISTENER` now, in the two
+  session profiles (the nested ones allow `clone3` anyway). When a rule
+  relies on an action's rank, list what ranks below it and does not end the
+  call. The fake applies no filter: the real tier's probe asks for a
+  listener and expects EPERM.
+- **A file that is there is not a filter that is in force.** Apptainer takes
+  a seccomp file that says `{}` for "no filter" and starts the container
+  without a word. The file is in the user's own directory, and a launch
+  looked only at its being there. The container that is asked for its
+  namespaces at every launch is started with the session's filter and asked
+  for `Seccomp:` too.
+- **An interface is not a network.** The installer's check and doctor took
+  "no network of its own" for "no interface but `lo`". A machine with a
+  tunnel module loaded (`sit`, `ipip`, `ip_gre`) has that module's idle
+  device in every new network namespace, down and with no address, and was
+  refused with nothing its user could do. The question is what connects and
+  what is routed: `route=none`, and no route in `/proc/net/route` or, off
+  `lo`, in `/proc/net/ipv6_route`. A count that could not be read is not a
+  pass.
+- **The kernel answers "which address would you send from" with whatever it
+  has.** A range routed to the machine answered "from `::1`" only while the
+  machine had no other IPv6 address; with a global one the kernel names
+  that, and no socket binds in the range, so both of the proxy's questions
+  said "elsewhere". For IPv6 the kernel's route list is read as well
+  (`localRoute6`: the local flag in `/proc/net/ipv6_route`). The table's
+  namespace had no global address, which is how the test passed.
+- **A tmux pane works a path out again unless it is handed the path.** The
+  state directory comes from `XDG_DATA_HOME` and `HOME`, and in a pane those
+  are the tmux server's. Under Apptainer the pane is given the directory the
+  launch resolved, as it is given the launching shell's `PATH`.
 - **Without the site's binds a container has no `/etc/hosts` worth the
   name.** `--no-mount bind-paths` takes the host's away, the image's is
   empty, and a session has no DNS: `localhost` did not resolve, and node,

@@ -35,6 +35,11 @@ int main(void) {
     if (p == 0) { say("unshare(CLONE_NEWUSER)", unshare(CLONE_NEWUSER)); _exit(0); }
     waitpid(p, 0, 0);
 
+    /* A filter of its own with a listener (SECCOMP_FILTER_FLAG_NEW_LISTENER, 8) is the
+       other way round the rule: asked for with no filter at all, so that nothing is
+       installed whatever the answer. EPERM is the session's filter; EFAULT the kernel. */
+    say("seccomp asking for a listener", syscall(SYS_seccomp, 1L, 8L, (void *)0));
+
     /* The same call from a child whose tracer asked for seccomp events. */
     pid_t c = fork();
     if (c == 0) { raise(SIGSTOP); say("traced clone3(CLONE_NEWUSER)", clone3_with(CLONE_NEWUSER)); _exit(0); }

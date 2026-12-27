@@ -17,10 +17,12 @@
 #       and cannot take the default as it is (APPTAINER-PLAN.md, Appendix B),
 #       so this is the default resolved the way Docker resolves it for a
 #       container that holds no capabilities, one file an architecture, with
-#       two rules rewritten: clone3 is answered with ENOSYS by a TRACE rule,
-#       because Apptainer ignores a rule's own errno, and ptrace may not ask
+#       three rules rewritten: clone3 is answered with ENOSYS by a TRACE
+#       rule, because Apptainer ignores a rule's own errno; ptrace may not ask
 #       for seccomp events, because a tracer that did could wave that clone3
-#       through.
+#       through; and seccomp may not be asked for a listener, because a
+#       filter of the session's own that answers "ask the listener" outranks
+#       the TRACE rule, and the listener could wave it through as well.
 #
 #   seccomp-apptainer-nested-<arch>.json
 #       seccomp-nested.json resolved the same way, for --sandbox-apptainer
@@ -303,14 +305,18 @@ def resolve(source, arch, session):
             if "args" in r:
                 sys.exit("gen-seccomp: ptrace has gained a conditional rule; review")
             r["names"] = [x for x in r["names"] if x != "ptrace"]
+        if session and "seccomp" in r["names"]:
+            if "args" in r:
+                sys.exit("gen-seccomp: seccomp has gained a conditional rule; review")
+            r["names"] = [x for x in r["names"] if x != "seccomp"]
         res["syscalls"].append(r)
     ioctl_rules(res)
     if not session:
         return res
 
     names = [n for r in res["syscalls"] for n in r["names"]]
-    if "clone3" in names or "ptrace" in names:
-        sys.exit("gen-seccomp: clone3 or ptrace is still allowed outright")
+    if "clone3" in names or "ptrace" in names or "seccomp" in names:
+        sys.exit("gen-seccomp: clone3, ptrace or seccomp is still allowed outright")
     # With no tracer attached the kernel answers a TRACE rule with ENOSYS,
     # which is what Docker's errnoRet: 38 gives.
     res["syscalls"].append({"names": ["clone3"], "action": "SCMP_ACT_TRACE"})
@@ -341,6 +347,23 @@ def resolve(source, arch, session):
         ptrace({"index": 0, "value": req, "op": "SCMP_CMP_EQ"},
                {"index": 3, "value": 0x80, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"})
     check_ptrace([r for r in res["syscalls"] if r["names"] == ["ptrace"]], guarded)
+
+    # And the other way round the TRACE rule, which needs no tracer. Every
+    # filter on a process is run and the lowest answer wins, and "ask a
+    # listener" (SECCOMP_RET_USER_NOTIF) is lower than TRACE. A process in
+    # the session could add a filter of its own that answers clone3 that
+    # way, hand itself the listener (SECCOMP_FILTER_FLAG_NEW_LISTENER, bit 3
+    # of seccomp's second argument), and have a second process tell the
+    # kernel to carry on (SECCOMP_USER_NOTIF_FLAG_CONTINUE): the call then
+    # runs, CLONE_NEWUSER and all. The kernel's own header says so of TRACE.
+    # Docker's rule is an errno, which is lower still, and is not affected.
+    # So seccomp is allowed without that flag only. prctl(PR_SET_SECCOMP)
+    # takes no flags and makes no listener; a filter that answers "ask a
+    # listener" with none to ask gets ENOSYS, which is what was wanted. The
+    # flags are an unsigned int and the bit is in the low half, so one
+    # masked comparison says it whatever the upper bits are.
+    res["syscalls"].append({"names": ["seccomp"], "action": "SCMP_ACT_ALLOW",
+                            "args": [{"index": 1, "value": 8, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]})
     return res
 
 

@@ -397,16 +397,56 @@ function canBind(family, address, cb) {
     }
 }
 
+// A third question, for IPv6 alone, when the first two have said "not this
+// machine's": is the address inside a route the kernel calls local? A range
+// routed to the machine (`ip -6 route add local ...`) answers the first
+// question "from ::1" only while the machine has no other IPv6 address to
+// send from; once it has a global one the kernel names that, and no socket
+// can be bound in the range either. The kernel's own list of IPv6 routes is
+// one line a route, in a form that has not changed: destination, prefix
+// length, and in the ninth place its flags, of which 0x80000000 is "local".
+// 'yes', 'no', or 'unknown' when the list is there and cannot be read.
+const RTF_LOCAL = 0x80000000;
+function localRoute6(a, read) {
+    let text;
+    try { text = (read || fs.readFileSync)('/proc/net/ipv6_route', 'latin1'); } catch (e) {
+        // No such file: no IPv6 on this machine, or no Linux under it.
+        return e && e.code === 'ENOENT' ? 'no' : 'unknown';
+    }
+    for (const line of String(text).split('\n')) {
+        const f = line.trim().split(/\s+/);
+        if (f.length < 10 || !/^[0-9a-f]{32}$/i.test(f[0])) continue;
+        if (((parseInt(f[8], 16) >>> 0) & RTF_LOCAL) === 0) continue;
+        const bits = parseInt(f[1], 16);
+        if (!(bits >= 0 && bits <= 128)) continue;
+        let same = true;
+        for (let i = 0; i < 16 && same; i++) {
+            const want = bits >= (i + 1) * 8 ? 0xff : bits <= i * 8 ? 0 : (0xff << (8 - (bits - i * 8))) & 0xff;
+            if ((a.bytes[i] & want) !== (parseInt(f[0].substr(i * 2, 2), 16) & want)) same = false;
+        }
+        if (same) return 'yes';
+    }
+    return 'no';
+}
+
 function routesToSelf(address, cb) {
     routeAnswer(address, (answer) => {
         if (answer !== 'other') return cb(answer);
         const a = parseAddress(address);
         const text = formatAddress(a);
+        // "Elsewhere", by the first two questions: for IPv6 the third is
+        // asked before that is believed.
+        const elsewhere = () => {
+            if (a.family !== 6) return cb('other');
+            const local = localRoute6(a);
+            cb(local === 'yes' ? 'own' : local === 'no' ? 'other' : 'unknown');
+        };
         canBind(a.family, text, (bound) => {
-            if (bound !== 'yes') return cb(bound === 'no' ? 'other' : 'unknown');
+            if (bound !== 'yes') return bound === 'no' ? elsewhere() : cb('unknown');
             canBind(a.family, NOBODYS[a.family], (any) => {
                 if (any === 'unknown') return cb('unknown');
-                cb(any === 'yes' && text !== NOBODYS[a.family] ? 'other' : 'own');
+                if (any === 'yes' && text !== NOBODYS[a.family]) return elsewhere();
+                cb('own');
             });
         });
     });
@@ -446,6 +486,16 @@ function routeAnswer(address, cb) {
     } catch (e) {
         failed(e);
     }
+}
+
+// The order a name's addresses are tried in: IPv4 before IPv6, each kind in
+// the order the resolver gave. They are tried one after another, each for
+// CONNECT_TIMEOUT_MS, and a machine that has an IPv6 address and no IPv6
+// way out (a filtered one is common on a cluster) made every connection to a
+// name with both kinds wait out the first. A Docker container's bridge is
+// IPv4 alone and never meets this. All of them have been judged by then.
+function v4First(addresses) {
+    return addresses.filter((x) => !x.includes(':')).concat(addresses.filter((x) => x.includes(':')));
 }
 
 // Judge everything a name resolved to. One refused address refuses the name:
@@ -587,6 +637,7 @@ function createProxy(opts) {
     const toSelf = opts.routesToSelf || routesToSelf;
     const lookup = opts.lookup || ((host, cb) => dns.lookup(host, { all: true, verbatim: true }, cb));
     const connect = opts.connect || ((port, host) => net.connect({ port, host, allowHalfOpen: true }));
+    const headTimeout = opts.headTimeoutMs || HEAD_TIMEOUT_MS;
 
     // Read at every request, not once: interfaces come and go in a session's
     // life (a VPN, a docker bridge). null when the list cannot be had, which
@@ -629,7 +680,7 @@ function createProxy(opts) {
         let buf = Buffer.alloc(0);
         let upstream = null;
         let gone = false;
-        const headTimer = setTimeout(() => client.destroy(), HEAD_TIMEOUT_MS);
+        const headTimer = setTimeout(() => client.destroy(), headTimeout);
         client.on('error', () => {});
         client.on('close', () => { gone = true; clearTimeout(headTimer); if (upstream) upstream.destroy(); });
 
@@ -701,7 +752,7 @@ function createProxy(opts) {
             }
             // With the setting, this machine's own addresses are allowed
             // and there is nothing to ask.
-            if (allowHost) return dial(target, port, d.addresses, 0, rest);
+            if (allowHost) return dial(target, port, v4First(d.addresses), 0, rest);
             kernelAnswers((works) => {
                 if (gone) return;
                 if (!works) {
@@ -710,7 +761,7 @@ function createProxy(opts) {
                 }
                 firstOwn(d.addresses, 0, (address, answer) => {
                     if (gone) return;
-                    if (address === null) return dial(target, port, d.addresses, 0, rest);
+                    if (address === null) return dial(target, port, v4First(d.addresses), 0, rest);
                     if (answer === 'own') {
                         log('REFUSED', target, address, 'rule=own-address' +
                             " (this machine's own address, on an interface that is not up; --sandbox-host-services allows it)");
@@ -839,7 +890,7 @@ function main() {
 
 module.exports = {
     MAX_HEAD, parseIPv4Strict, parseIPv4Loose, parseIPv6, parseAddress, formatAddress,
-    refusal, ownAddresses, routesToSelf, decide, splitHead, parseRequestLine, parseArgs, createProxy,
+    refusal, ownAddresses, routesToSelf, localRoute6, v4First, decide, splitHead, parseRequestLine, parseArgs, createProxy,
 };
 
 if (require.main === module) main();

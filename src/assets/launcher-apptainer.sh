@@ -651,12 +651,13 @@ copy_in() {
 
 apptainer_off_tty() {
     local rc pid
-    # One that the caller closed (`>&-`) is /dev/null from here on, which is
-    # what Apptainer would put there: a closed one cannot be copied to, and
-    # the plumbing below failed on it before a session was started.
-    [ -e /dev/fd/0 ] || exec 0< /dev/null
+    # An output that the caller closed (`>&-`) is /dev/null from here on,
+    # which is what Apptainer would put there: the plumbing below, which
+    # keeps the output where it was while the errors go through a pipe,
+    # failed on a closed one before a session was started. A closed input,
+    # and closed errors, are passed on as they are (fd_passes), and need
+    # nothing.
     [ -e /dev/fd/1 ] || exec 1> /dev/null
-    [ -e /dev/fd/2 ] || exec 2> /dev/null
     if [ -t 0 ]; then apptainer_off_out "$@" < /dev/null
     elif fd_passes 0; then apptainer_off_out "$@"
     else
@@ -815,7 +816,9 @@ apptainer_remove_session() {
         chmod -R u+rwX "$dir" 2>/dev/null || true
         rm -rf "$dir" 2>/dev/null || true
     done
-    rm -f "$lock"
+    # The lock file is how a later launch finds the directory: one that could
+    # not be removed keeps it, or nothing would ever try again.
+    [ -e "$lock.d" ] || rm -f "$lock"
 }
 
 # This machine's name, as it may appear in a file name.
@@ -1478,8 +1481,20 @@ apptainer_ns_shared() {
 apptainer_ns_check() {
     local out shared
     # shellcheck disable=SC2016  # for the shell in the container to expand
-    out=$(let_go; apptainer_container exec "${APPTAINER_FLAGS[@]}" "$APT_SIF" \
-            sh -c 'echo "pidns=$(readlink /proc/self/ns/pid)"; echo "ipcns=$(readlink /proc/self/ns/ipc)"' 2>&1) || true
+    out=$(let_go; apptainer_container exec "${APPTAINER_FLAGS[@]}" --security "seccomp:$APT_SECCOMP" "$APT_SIF" \
+            sh -c 'echo "pidns=$(readlink /proc/self/ns/pid)"; echo "ipcns=$(readlink /proc/self/ns/ipc)"; sed -n "s/^Seccomp:[[:space:]]*/seccomp=/p" /proc/self/status' 2>&1) || true
+    # The filter, while a container is being asked anyway. Apptainer takes a
+    # file that says nothing (`{}`) for "no filter" and starts the container
+    # without one; the file is in the user's own directory, and a session is
+    # never started on the strength of its being there.
+    case "$out" in
+        *pidns=*)
+            if [ "$(probe_field "$out" seccomp)" != 2 ]; then
+                lwarn "a container started with the system-call filter is not under it (Seccomp: $(probe_field "$out" seccomp))."
+                lwarn "  The filter's file may be damaged: $(apptainer_state_dir)/seccomp-$(host_arch).json"
+                ldie "  A session is not started without it. Reinstall with: $(launcher_cmd) --sandbox-upgrade --force"
+            fi ;;
+    esac
     shared=$(apptainer_ns_shared "$(probe_field "$out" pidns)" "$(probe_field "$out" ipcns)")
     [ -n "$shared" ] || return 0
     # No answer, or an empty one (a site that mounts no /proc in a container
@@ -1694,6 +1709,8 @@ cat <<'PROBE'
 echo sandbox-probe
 sed -n -e 's/^Seccomp:[[:space:]]*/seccomp=/p' -e 's/^NoNewPrivs:[[:space:]]*/nonewprivs=/p' -e 's/^CapEff:[[:space:]]*/capeff=/p' /proc/self/status
 printf 'interfaces='; awk -F: 'NR > 2 { gsub(/ /, "", $1); printf "%s ", $1 }' /proc/net/dev; echo
+printf 'v4routes=%s\n' "$(awk 'NR > 1' /proc/net/route 2>/dev/null | wc -l | tr -d ' ')"
+printf 'v6routes=%s\n' "$(awk '$NF != "lo"' /proc/net/ipv6_route 2>/dev/null | wc -l | tr -d ' ')"
 printf 'pidns=%s\n' "$(readlink /proc/self/ns/pid 2>/dev/null)"
 printf 'ipcns=%s\n' "$(readlink /proc/self/ns/ipc 2>/dev/null)"
 printf 'sysfs='; awk '$5 == "/sys" || $5 ~ /^\/sys\// { o[$5] = $6 } END { for (m in o) if (o[m] ~ /^rw(,|$)/) print m }' /proc/self/mountinfo | { n=read-only; while read -r m; do [ ! -e "$m" ] || n="$m"; done; echo "$n"; }
@@ -1886,9 +1903,17 @@ $out"
     else
         printf "  processes           SHARED WITH THIS MACHINE (%s) — a session here would see your other processes, and could signal them\n" "$field"; rc=1
     fi
+    # By what connects and what is routed, not by which devices are listed:
+    # an idle tunnel device (sit0, tunl0) is in every new network namespace
+    # of a machine that has the module loaded, and leads nowhere.
     field=$(probe_field "$out" interfaces)
-    if [ "$field" = 'lo ' ] && [ "$(probe_field "$out" route)" = none ]; then
-        printf '  network of its own  none\n'
+    if [ "$(probe_field "$out" route)" = none ] && [ "$(probe_field "$out" v4routes)" = 0 ] \
+        && [ "$(probe_field "$out" v6routes)" = 0 ]; then
+        if [ "$field" = 'lo ' ]; then
+            printf '  network of its own  none\n'
+        else
+            printf '  network of its own  none (it has %s, with no route: idle devices the kernel puts in every namespace)\n' "$(printf '%s' "$field" | sed 's/ $//')"
+        fi
     else
         printf '  network of its own  PRESENT (interfaces: %s) — a session here would not be confined to the proxy\n' "${field:-unknown}"; rc=1
     fi

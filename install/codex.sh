@@ -1391,16 +1391,16 @@ cat <<'__SANDBOX_ASSET_EOF__'
     "rt_sigtimedwait_time64", "rt_tgsigqueueinfo", "sched_getaffinity", "sched_getattr",
     "sched_getparam", "sched_get_priority_max", "sched_get_priority_min", "sched_getscheduler",
     "sched_rr_get_interval", "sched_rr_get_interval_time64", "sched_setaffinity",
-    "sched_setattr", "sched_setparam", "sched_setscheduler", "sched_yield", "seccomp", "select",
-    "semctl", "semget", "semop", "semtimedop", "semtimedop_time64", "send", "sendfile",
-    "sendfile64", "sendmmsg", "sendmsg", "sendto", "setfsgid", "setfsgid32", "setfsuid",
-    "setfsuid32", "setgid", "setgid32", "setgroups", "setgroups32", "setitimer", "setpgid",
-    "setpriority", "setregid", "setregid32", "setresgid", "setresgid32", "setresuid",
-    "setresuid32", "setreuid", "setreuid32", "setrlimit", "set_robust_list", "setsid",
-    "setsockopt", "set_thread_area", "set_tid_address", "setuid", "setuid32", "setxattr",
-    "setxattrat", "shmat", "shmctl", "shmdt", "shmget", "shutdown", "sigaltstack", "signalfd",
-    "signalfd4", "sigprocmask", "sigreturn", "socketcall", "socketpair", "splice", "stat",
-    "stat64", "statfs", "statfs64", "statmount", "statx", "symlink", "symlinkat", "sync",
+    "sched_setattr", "sched_setparam", "sched_setscheduler", "sched_yield", "select", "semctl",
+    "semget", "semop", "semtimedop", "semtimedop_time64", "send", "sendfile", "sendfile64",
+    "sendmmsg", "sendmsg", "sendto", "setfsgid", "setfsgid32", "setfsuid", "setfsuid32",
+    "setgid", "setgid32", "setgroups", "setgroups32", "setitimer", "setpgid", "setpriority",
+    "setregid", "setregid32", "setresgid", "setresgid32", "setresuid", "setresuid32",
+    "setreuid", "setreuid32", "setrlimit", "set_robust_list", "setsid", "setsockopt",
+    "set_thread_area", "set_tid_address", "setuid", "setuid32", "setxattr", "setxattrat",
+    "shmat", "shmctl", "shmdt", "shmget", "shutdown", "sigaltstack", "signalfd", "signalfd4",
+    "sigprocmask", "sigreturn", "socketcall", "socketpair", "splice", "stat", "stat64",
+    "statfs", "statfs64", "statmount", "statx", "symlink", "symlinkat", "sync",
     "sync_file_range", "syncfs", "sysinfo", "tee", "tgkill", "time", "timer_create",
     "timer_delete", "timer_getoverrun", "timer_gettime", "timer_gettime64", "timer_settime",
     "timer_settime64", "timerfd_create", "timerfd_gettime", "timerfd_gettime64",
@@ -1890,7 +1890,12 @@ cat <<'__SANDBOX_ASSET_EOF__'
     "ptrace"
    ],
    "action": "SCMP_ACT_ALLOW",
-   "args": [{"index": 0, "value": 16902, "op": "SCMP_CMP_EQ"}, {"index": 3, "value": 128, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]}
+   "args": [{"index": 0, "value": 16902, "op": "SCMP_CMP_EQ"}, {"index": 3, "value": 128, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "seccomp"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 8, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]}
  ]
 }
 __SANDBOX_ASSET_EOF__
@@ -1946,16 +1951,16 @@ cat <<'__SANDBOX_ASSET_EOF__'
     "rt_sigtimedwait_time64", "rt_tgsigqueueinfo", "sched_getaffinity", "sched_getattr",
     "sched_getparam", "sched_get_priority_max", "sched_get_priority_min", "sched_getscheduler",
     "sched_rr_get_interval", "sched_rr_get_interval_time64", "sched_setaffinity",
-    "sched_setattr", "sched_setparam", "sched_setscheduler", "sched_yield", "seccomp", "select",
-    "semctl", "semget", "semop", "semtimedop", "semtimedop_time64", "send", "sendfile",
-    "sendfile64", "sendmmsg", "sendmsg", "sendto", "setfsgid", "setfsgid32", "setfsuid",
-    "setfsuid32", "setgid", "setgid32", "setgroups", "setgroups32", "setitimer", "setpgid",
-    "setpriority", "setregid", "setregid32", "setresgid", "setresgid32", "setresuid",
-    "setresuid32", "setreuid", "setreuid32", "setrlimit", "set_robust_list", "setsid",
-    "setsockopt", "set_thread_area", "set_tid_address", "setuid", "setuid32", "setxattr",
-    "setxattrat", "shmat", "shmctl", "shmdt", "shmget", "shutdown", "sigaltstack", "signalfd",
-    "signalfd4", "sigprocmask", "sigreturn", "socketcall", "socketpair", "splice", "stat",
-    "stat64", "statfs", "statfs64", "statmount", "statx", "symlink", "symlinkat", "sync",
+    "sched_setattr", "sched_setparam", "sched_setscheduler", "sched_yield", "select", "semctl",
+    "semget", "semop", "semtimedop", "semtimedop_time64", "send", "sendfile", "sendfile64",
+    "sendmmsg", "sendmsg", "sendto", "setfsgid", "setfsgid32", "setfsuid", "setfsuid32",
+    "setgid", "setgid32", "setgroups", "setgroups32", "setitimer", "setpgid", "setpriority",
+    "setregid", "setregid32", "setresgid", "setresgid32", "setresuid", "setresuid32",
+    "setreuid", "setreuid32", "setrlimit", "set_robust_list", "setsid", "setsockopt",
+    "set_thread_area", "set_tid_address", "setuid", "setuid32", "setxattr", "setxattrat",
+    "shmat", "shmctl", "shmdt", "shmget", "shutdown", "sigaltstack", "signalfd", "signalfd4",
+    "sigprocmask", "sigreturn", "socketcall", "socketpair", "splice", "stat", "stat64",
+    "statfs", "statfs64", "statmount", "statx", "symlink", "symlinkat", "sync",
     "sync_file_range", "syncfs", "sysinfo", "tee", "tgkill", "time", "timer_create",
     "timer_delete", "timer_getoverrun", "timer_gettime", "timer_gettime64", "timer_settime",
     "timer_settime64", "timerfd_create", "timerfd_gettime", "timerfd_gettime64",
@@ -2442,7 +2447,12 @@ cat <<'__SANDBOX_ASSET_EOF__'
     "ptrace"
    ],
    "action": "SCMP_ACT_ALLOW",
-   "args": [{"index": 0, "value": 16902, "op": "SCMP_CMP_EQ"}, {"index": 3, "value": 128, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]}
+   "args": [{"index": 0, "value": 16902, "op": "SCMP_CMP_EQ"}, {"index": 3, "value": 128, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+  {"names": [
+    "seccomp"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 1, "value": 8, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]}
  ]
 }
 __SANDBOX_ASSET_EOF__
@@ -3397,6 +3407,12 @@ build_begin() {
     base=${SANDBOX_APPTAINER_TMPDIR:-/tmp}
     dir=$(build_dir_path)
     { [ -d "$base" ] && [ -w "$base" ]; } || die "cannot build in $base: not a writable directory (SANDBOX_APPTAINER_TMPDIR names another)"
+    # --bind, which gives the build's steps a /tmp of their own below, splits
+    # its value at a colon and a comma. Said before anything is made: after,
+    # the directory was left behind as a lock nobody held.
+    case "$dir" in
+        *[,:]*) die "cannot build in $dir: Apptainer cannot be given a path with a comma or a colon in it (SANDBOX_APPTAINER_TMPDIR names another local directory)" ;;
+    esac
     if ! mkdir -m 700 "$dir" 2>/dev/null; then
         # Somebody else's file at a name anybody could have guessed is not
         # something to build in.
@@ -3425,10 +3441,6 @@ build_begin() {
     # file in a sticky directory, whoever made one could change what was run
     # as the user who was building.
     mkdir "$dir/post" "$dir/post/tmp" "$dir/post/var-tmp" || die "cannot create $dir/post"
-    # --bind splits its value at a colon and a comma.
-    case "$dir" in
-        *[,:]*) die "cannot build in $dir: Apptainer cannot be given a path with a comma or a colon in it (SANDBOX_APPTAINER_TMPDIR names another local directory)" ;;
-    esac
     BUILD_BINDS=(--bind "$dir/post/tmp:/tmp" --bind "$dir/post/var-tmp:/var/tmp")
     SANDBOX_BUILD_DIR=$dir
     trap 'build_end' EXIT
@@ -3532,6 +3544,8 @@ cat <<'PROBE'
 echo sandbox-probe
 sed -n -e 's/^Seccomp:[[:space:]]*/seccomp=/p' -e 's/^NoNewPrivs:[[:space:]]*/nonewprivs=/p' -e 's/^CapEff:[[:space:]]*/capeff=/p' /proc/self/status
 printf 'interfaces='; awk -F: 'NR > 2 { gsub(/ /, "", $1); printf "%s ", $1 }' /proc/net/dev; echo
+printf 'v4routes=%s\n' "$(awk 'NR > 1' /proc/net/route 2>/dev/null | wc -l | tr -d ' ')"
+printf 'v6routes=%s\n' "$(awk '$NF != "lo"' /proc/net/ipv6_route 2>/dev/null | wc -l | tr -d ' ')"
 printf 'pidns=%s\n' "$(readlink /proc/self/ns/pid 2>/dev/null)"
 printf 'ipcns=%s\n' "$(readlink /proc/self/ns/ipc 2>/dev/null)"
 node -e 'const s = require("net").connect({ host: "1.1.1.1", port: 443, timeout: 3000 }); const say = (r) => { console.log("route=" + r); process.exit(0); }; s.on("connect", () => say("open")); s.on("error", () => say("none")); s.on("timeout", () => say("none"));'
@@ -3635,8 +3649,15 @@ protections_check() {
             protections_refuse
         fi
     fi
+    # Off the network: nothing connects, and there is no route but loopback's.
+    # Not "no interface but lo": where a tunnel module is loaded (sit, ipip,
+    # ip_gre, ip6_tunnel), the kernel puts its idle device into every new
+    # network namespace, down and with no address, and a machine was refused
+    # for that with nothing its user could do about it. A count that could
+    # not be read is no answer, and no answer is not a pass.
     v=$(probe_field "$out" interfaces)
-    if [ "$v" != 'lo ' ] || [ "$(probe_field "$out" route)" != none ]; then
+    if [ "$(probe_field "$out" route)" != none ] || [ "$(probe_field "$out" v4routes)" != 0 ] \
+        || [ "$(probe_field "$out" v6routes)" != 0 ]; then
         oops "A container on this machine has a network of its own although it was started without one (interfaces: ${v:-unknown})."
         say ''
         say "A session is meant to reach the internet only through the sandbox's proxy,"
@@ -7003,12 +7024,13 @@ copy_in() {
 
 apptainer_off_tty() {
     local rc pid
-    # One that the caller closed (`>&-`) is /dev/null from here on, which is
-    # what Apptainer would put there: a closed one cannot be copied to, and
-    # the plumbing below failed on it before a session was started.
-    [ -e /dev/fd/0 ] || exec 0< /dev/null
+    # An output that the caller closed (`>&-`) is /dev/null from here on,
+    # which is what Apptainer would put there: the plumbing below, which
+    # keeps the output where it was while the errors go through a pipe,
+    # failed on a closed one before a session was started. A closed input,
+    # and closed errors, are passed on as they are (fd_passes), and need
+    # nothing.
     [ -e /dev/fd/1 ] || exec 1> /dev/null
-    [ -e /dev/fd/2 ] || exec 2> /dev/null
     if [ -t 0 ]; then apptainer_off_out "$@" < /dev/null
     elif fd_passes 0; then apptainer_off_out "$@"
     else
@@ -7167,7 +7189,9 @@ apptainer_remove_session() {
         chmod -R u+rwX "$dir" 2>/dev/null || true
         rm -rf "$dir" 2>/dev/null || true
     done
-    rm -f "$lock"
+    # The lock file is how a later launch finds the directory: one that could
+    # not be removed keeps it, or nothing would ever try again.
+    [ -e "$lock.d" ] || rm -f "$lock"
 }
 
 # This machine's name, as it may appear in a file name.
@@ -7830,8 +7854,20 @@ apptainer_ns_shared() {
 apptainer_ns_check() {
     local out shared
     # shellcheck disable=SC2016  # for the shell in the container to expand
-    out=$(let_go; apptainer_container exec "${APPTAINER_FLAGS[@]}" "$APT_SIF" \
-            sh -c 'echo "pidns=$(readlink /proc/self/ns/pid)"; echo "ipcns=$(readlink /proc/self/ns/ipc)"' 2>&1) || true
+    out=$(let_go; apptainer_container exec "${APPTAINER_FLAGS[@]}" --security "seccomp:$APT_SECCOMP" "$APT_SIF" \
+            sh -c 'echo "pidns=$(readlink /proc/self/ns/pid)"; echo "ipcns=$(readlink /proc/self/ns/ipc)"; sed -n "s/^Seccomp:[[:space:]]*/seccomp=/p" /proc/self/status' 2>&1) || true
+    # The filter, while a container is being asked anyway. Apptainer takes a
+    # file that says nothing (`{}`) for "no filter" and starts the container
+    # without one; the file is in the user's own directory, and a session is
+    # never started on the strength of its being there.
+    case "$out" in
+        *pidns=*)
+            if [ "$(probe_field "$out" seccomp)" != 2 ]; then
+                lwarn "a container started with the system-call filter is not under it (Seccomp: $(probe_field "$out" seccomp))."
+                lwarn "  The filter's file may be damaged: $(apptainer_state_dir)/seccomp-$(host_arch).json"
+                ldie "  A session is not started without it. Reinstall with: $(launcher_cmd) --sandbox-upgrade --force"
+            fi ;;
+    esac
     shared=$(apptainer_ns_shared "$(probe_field "$out" pidns)" "$(probe_field "$out" ipcns)")
     [ -n "$shared" ] || return 0
     # No answer, or an empty one (a site that mounts no /proc in a container
@@ -8046,6 +8082,8 @@ cat <<'PROBE'
 echo sandbox-probe
 sed -n -e 's/^Seccomp:[[:space:]]*/seccomp=/p' -e 's/^NoNewPrivs:[[:space:]]*/nonewprivs=/p' -e 's/^CapEff:[[:space:]]*/capeff=/p' /proc/self/status
 printf 'interfaces='; awk -F: 'NR > 2 { gsub(/ /, "", $1); printf "%s ", $1 }' /proc/net/dev; echo
+printf 'v4routes=%s\n' "$(awk 'NR > 1' /proc/net/route 2>/dev/null | wc -l | tr -d ' ')"
+printf 'v6routes=%s\n' "$(awk '$NF != "lo"' /proc/net/ipv6_route 2>/dev/null | wc -l | tr -d ' ')"
 printf 'pidns=%s\n' "$(readlink /proc/self/ns/pid 2>/dev/null)"
 printf 'ipcns=%s\n' "$(readlink /proc/self/ns/ipc 2>/dev/null)"
 printf 'sysfs='; awk '$5 == "/sys" || $5 ~ /^\/sys\// { o[$5] = $6 } END { for (m in o) if (o[m] ~ /^rw(,|$)/) print m }' /proc/self/mountinfo | { n=read-only; while read -r m; do [ ! -e "$m" ] || n="$m"; done; echo "$n"; }
@@ -8238,9 +8276,17 @@ $out"
     else
         printf "  processes           SHARED WITH THIS MACHINE (%s) — a session here would see your other processes, and could signal them\n" "$field"; rc=1
     fi
+    # By what connects and what is routed, not by which devices are listed:
+    # an idle tunnel device (sit0, tunl0) is in every new network namespace
+    # of a machine that has the module loaded, and leads nowhere.
     field=$(probe_field "$out" interfaces)
-    if [ "$field" = 'lo ' ] && [ "$(probe_field "$out" route)" = none ]; then
-        printf '  network of its own  none\n'
+    if [ "$(probe_field "$out" route)" = none ] && [ "$(probe_field "$out" v4routes)" = 0 ] \
+        && [ "$(probe_field "$out" v6routes)" = 0 ]; then
+        if [ "$field" = 'lo ' ]; then
+            printf '  network of its own  none\n'
+        else
+            printf '  network of its own  none (it has %s, with no route: idle devices the kernel puts in every namespace)\n' "$(printf '%s' "$field" | sed 's/ $//')"
+        fi
     else
         printf '  network of its own  PRESENT (interfaces: %s) — a session here would not be confined to the proxy\n' "${field:-unknown}"; rc=1
     fi
@@ -8481,6 +8527,15 @@ TMUX_FORWARD=(
 tmux_env_prefix() {
     local name
     for name in "${TMUX_FORWARD[@]}"; do
+        # Under Apptainer the state directory is handed over as it was worked
+        # out here, where the image and the login were checked. Left empty,
+        # the pane works it out again from the tmux server's XDG_DATA_HOME
+        # and HOME, which may be another install's. Docker's pane is as it
+        # was: nothing of a session's is in that directory there.
+        if [ "$name" = SANDBOX_STATE_DIR ] && [ "$RUNTIME" = apptainer ]; then
+            printf ' %s=%q' "$name" "$(state_dir)"
+            continue
+        fi
         printf ' %s=%q' "$name" "${!name:-}"
     done
     # Under Apptainer, where to find it as well. On a cluster `apptainer` is
@@ -9046,9 +9101,10 @@ An Apptainer session has no network of its own. It reaches the internet
 through a proxy the launcher runs beside it, which carries https (anything
 that speaks CONNECT) and refuses plain http, this machine's loopback, and
 this machine's own addresses. --sandbox-host-services allows the last of
-those, for a service on this machine the agent is meant to use; loopback
-stays closed. Under Docker it is an error: a Docker session is not restricted
-that way. A session's home and /tmp are kept on this machine for as long as it
+those, for a service on this machine the agent is meant to use, which has to
+speak https or be reached by CONNECT: it is still the proxy that carries it.
+Loopback stays closed. Under Docker it is an error: a Docker session is not
+restricted that way. A session's home and /tmp are kept on this machine for as long as it
 runs, in a directory under \$TMPDIR, or under /tmp where that is not set;
 SANDBOX_SESSION_DIR names another local directory.
 
@@ -9852,16 +9908,56 @@ function canBind(family, address, cb) {
     }
 }
 
+// A third question, for IPv6 alone, when the first two have said "not this
+// machine's": is the address inside a route the kernel calls local? A range
+// routed to the machine (`ip -6 route add local ...`) answers the first
+// question "from ::1" only while the machine has no other IPv6 address to
+// send from; once it has a global one the kernel names that, and no socket
+// can be bound in the range either. The kernel's own list of IPv6 routes is
+// one line a route, in a form that has not changed: destination, prefix
+// length, and in the ninth place its flags, of which 0x80000000 is "local".
+// 'yes', 'no', or 'unknown' when the list is there and cannot be read.
+const RTF_LOCAL = 0x80000000;
+function localRoute6(a, read) {
+    let text;
+    try { text = (read || fs.readFileSync)('/proc/net/ipv6_route', 'latin1'); } catch (e) {
+        // No such file: no IPv6 on this machine, or no Linux under it.
+        return e && e.code === 'ENOENT' ? 'no' : 'unknown';
+    }
+    for (const line of String(text).split('\n')) {
+        const f = line.trim().split(/\s+/);
+        if (f.length < 10 || !/^[0-9a-f]{32}$/i.test(f[0])) continue;
+        if (((parseInt(f[8], 16) >>> 0) & RTF_LOCAL) === 0) continue;
+        const bits = parseInt(f[1], 16);
+        if (!(bits >= 0 && bits <= 128)) continue;
+        let same = true;
+        for (let i = 0; i < 16 && same; i++) {
+            const want = bits >= (i + 1) * 8 ? 0xff : bits <= i * 8 ? 0 : (0xff << (8 - (bits - i * 8))) & 0xff;
+            if ((a.bytes[i] & want) !== (parseInt(f[0].substr(i * 2, 2), 16) & want)) same = false;
+        }
+        if (same) return 'yes';
+    }
+    return 'no';
+}
+
 function routesToSelf(address, cb) {
     routeAnswer(address, (answer) => {
         if (answer !== 'other') return cb(answer);
         const a = parseAddress(address);
         const text = formatAddress(a);
+        // "Elsewhere", by the first two questions: for IPv6 the third is
+        // asked before that is believed.
+        const elsewhere = () => {
+            if (a.family !== 6) return cb('other');
+            const local = localRoute6(a);
+            cb(local === 'yes' ? 'own' : local === 'no' ? 'other' : 'unknown');
+        };
         canBind(a.family, text, (bound) => {
-            if (bound !== 'yes') return cb(bound === 'no' ? 'other' : 'unknown');
+            if (bound !== 'yes') return bound === 'no' ? elsewhere() : cb('unknown');
             canBind(a.family, NOBODYS[a.family], (any) => {
                 if (any === 'unknown') return cb('unknown');
-                cb(any === 'yes' && text !== NOBODYS[a.family] ? 'other' : 'own');
+                if (any === 'yes' && text !== NOBODYS[a.family]) return elsewhere();
+                cb('own');
             });
         });
     });
@@ -9901,6 +9997,16 @@ function routeAnswer(address, cb) {
     } catch (e) {
         failed(e);
     }
+}
+
+// The order a name's addresses are tried in: IPv4 before IPv6, each kind in
+// the order the resolver gave. They are tried one after another, each for
+// CONNECT_TIMEOUT_MS, and a machine that has an IPv6 address and no IPv6
+// way out (a filtered one is common on a cluster) made every connection to a
+// name with both kinds wait out the first. A Docker container's bridge is
+// IPv4 alone and never meets this. All of them have been judged by then.
+function v4First(addresses) {
+    return addresses.filter((x) => !x.includes(':')).concat(addresses.filter((x) => x.includes(':')));
 }
 
 // Judge everything a name resolved to. One refused address refuses the name:
@@ -10042,6 +10148,7 @@ function createProxy(opts) {
     const toSelf = opts.routesToSelf || routesToSelf;
     const lookup = opts.lookup || ((host, cb) => dns.lookup(host, { all: true, verbatim: true }, cb));
     const connect = opts.connect || ((port, host) => net.connect({ port, host, allowHalfOpen: true }));
+    const headTimeout = opts.headTimeoutMs || HEAD_TIMEOUT_MS;
 
     // Read at every request, not once: interfaces come and go in a session's
     // life (a VPN, a docker bridge). null when the list cannot be had, which
@@ -10084,7 +10191,7 @@ function createProxy(opts) {
         let buf = Buffer.alloc(0);
         let upstream = null;
         let gone = false;
-        const headTimer = setTimeout(() => client.destroy(), HEAD_TIMEOUT_MS);
+        const headTimer = setTimeout(() => client.destroy(), headTimeout);
         client.on('error', () => {});
         client.on('close', () => { gone = true; clearTimeout(headTimer); if (upstream) upstream.destroy(); });
 
@@ -10156,7 +10263,7 @@ function createProxy(opts) {
             }
             // With the setting, this machine's own addresses are allowed
             // and there is nothing to ask.
-            if (allowHost) return dial(target, port, d.addresses, 0, rest);
+            if (allowHost) return dial(target, port, v4First(d.addresses), 0, rest);
             kernelAnswers((works) => {
                 if (gone) return;
                 if (!works) {
@@ -10165,7 +10272,7 @@ function createProxy(opts) {
                 }
                 firstOwn(d.addresses, 0, (address, answer) => {
                     if (gone) return;
-                    if (address === null) return dial(target, port, d.addresses, 0, rest);
+                    if (address === null) return dial(target, port, v4First(d.addresses), 0, rest);
                     if (answer === 'own') {
                         log('REFUSED', target, address, 'rule=own-address' +
                             " (this machine's own address, on an interface that is not up; --sandbox-host-services allows it)");
@@ -10294,7 +10401,7 @@ function main() {
 
 module.exports = {
     MAX_HEAD, parseIPv4Strict, parseIPv4Loose, parseIPv6, parseAddress, formatAddress,
-    refusal, ownAddresses, routesToSelf, decide, splitHead, parseRequestLine, parseArgs, createProxy,
+    refusal, ownAddresses, routesToSelf, localRoute6, v4First, decide, splitHead, parseRequestLine, parseArgs, createProxy,
 };
 
 if (require.main === module) main();

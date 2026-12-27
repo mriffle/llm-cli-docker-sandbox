@@ -42,11 +42,29 @@ cluster_check_profile() {
     done
 }
 
-@test "seccomp: 98 rules for amd64 and 97 for arm64" {
-    # Docker's own, resolved, are 41 and 40; ptrace's 22 and clone3's one
-    # make 63 and 62; ioctl's 35 make these.
-    [ "$(rules "$ASSETS/seccomp-apptainer-amd64.json")" -eq 98 ]
-    [ "$(rules "$ASSETS/seccomp-apptainer-arm64.json")" -eq 97 ]
+@test "seccomp: 99 rules for amd64 and 98 for arm64" {
+    # Docker's own, resolved, are 41 and 40; ptrace's 22, clone3's one and
+    # seccomp's one make 64 and 63; ioctl's 35 make these.
+    [ "$(rules "$ASSETS/seccomp-apptainer-amd64.json")" -eq 99 ]
+    [ "$(rules "$ASSETS/seccomp-apptainer-arm64.json")" -eq 98 ]
+}
+
+@test "seccomp: a session may not ask for a listener on a filter of its own" {
+    # Every filter on a process is run and the lowest answer wins. "Ask a
+    # listener" is lower than the TRACE that answers clone3, so a filter of
+    # the session's own, with a listener that says "carry on", ran the call.
+    local f
+    for f in "$ASSETS/seccomp-apptainer-amd64.json" "$ASSETS/seccomp-apptainer-arm64.json"; do
+        [ "$(rules_for "$f" seccomp)" -eq 1 ] || fail_with "$f names seccomp $(rules_for "$f" seccomp) times"
+        # Alone in its rule, and only with SECCOMP_FILTER_FLAG_NEW_LISTENER
+        # (8, in the second argument) clear.
+        grep -A3 '^    "seccomp"$' "$f" | grep -qF '"args": [{"index": 1, "value": 8, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]' \
+            || fail_with "$f allows seccomp with a listener: $(grep -A3 '"seccomp"' "$f" | tr -d '\n')"
+        ! grep -q '"seccomp",' "$f" && ! grep -q ', "seccomp"' "$f" || fail_with "$f still allows seccomp outright, among other calls"
+    done
+    # With nesting asked for, clone3 is allowed outright and there is nothing
+    # to get round: seccomp is as Docker has it.
+    grep -q '"seccomp"' "$ASSETS/seccomp-apptainer-nested-amd64.json"
 }
 
 # A session under Apptainer is on the user's own terminal, and input it put

@@ -344,6 +344,9 @@ ASK='ask() { node -e "const s = require(\"net\").connect(3128, \"127.0.0.1\"); l
     assert_output_contains 'PTRACE_SEIZE asking for seccomp events: errno=1 '
     assert_output_contains 'plain PTRACE_SEIZE: OK'
     assert_output_contains 'PTRACE_SETOPTIONS asking for seccomp events: errno=1 '
+    # And no listener on a filter of the session's own, which outranks the
+    # rule that answers clone3 and could say "carry on".
+    assert_output_contains 'seccomp asking for a listener: errno=1 '
     # Request 21, which x86 still takes for PTRACE_SETOPTIONS.
     assert_output_contains 'PTRACE_OLDSETOPTIONS asking for seccomp events: errno=1 '
     assert_output_contains 'traced clone3(CLONE_NEWUSER): errno=38'
@@ -459,6 +462,31 @@ site_apptainer() {
     assert_success
     [ "$(printf '%s\n' "$output" | sed -n 's/^mounts=//p')" = "$plain" ] \
         || fail_with "a session has $(printf '%s\n' "$output" | sed -n 's/^mounts=//p') mounts under that configuration, and $plain without it"
+    nothing_left
+}
+
+@test "confined: a filter file that says nothing is no filter to Apptainer, and no session is started on it" {
+    # Apptainer starts a container without a filter when the file is `{}`,
+    # and says nothing of it. A launch only looked for the file.
+    local f="$STATE/seccomp-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/').json"
+    [ -f "$f" ] || fail_with "no filter at $f"
+    cp "$f" "$E2E_TMP/filter.keep"
+    # The check on the check: under such a file a container is not filtered.
+    printf '{}\n' > "$E2E_TMP/empty.json"
+    run apptainer exec --containall --security "seccomp:$E2E_TMP/empty.json" "$STATE/claude.sif" grep '^Seccomp:' /proc/self/status
+    case "$output" in *0) ;; *) cp "$E2E_TMP/filter.keep" "$f"; skip "this Apptainer does not take {} for no filter: $output" ;; esac
+    printf '{}\n' > "$f"
+    stand_in 'echo "ran=yes"'
+    run "$LAUNCH"
+    cp "$E2E_TMP/filter.keep" "$f"
+    assert_status 1
+    refute_output_contains 'ran=yes'
+    assert_output_contains 'a container started with the system-call filter is not under it (Seccomp: 0).'
+    nothing_left
+    # And with the filter back, a session.
+    run "$LAUNCH"
+    assert_success
+    assert_output_contains 'ran=yes'
     nothing_left
 }
 

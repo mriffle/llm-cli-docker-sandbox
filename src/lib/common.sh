@@ -1380,6 +1380,12 @@ build_begin() {
     base=${SANDBOX_APPTAINER_TMPDIR:-/tmp}
     dir=$(build_dir_path)
     { [ -d "$base" ] && [ -w "$base" ]; } || die "cannot build in $base: not a writable directory (SANDBOX_APPTAINER_TMPDIR names another)"
+    # --bind, which gives the build's steps a /tmp of their own below, splits
+    # its value at a colon and a comma. Said before anything is made: after,
+    # the directory was left behind as a lock nobody held.
+    case "$dir" in
+        *[,:]*) die "cannot build in $dir: Apptainer cannot be given a path with a comma or a colon in it (SANDBOX_APPTAINER_TMPDIR names another local directory)" ;;
+    esac
     if ! mkdir -m 700 "$dir" 2>/dev/null; then
         # Somebody else's file at a name anybody could have guessed is not
         # something to build in.
@@ -1408,10 +1414,6 @@ build_begin() {
     # file in a sticky directory, whoever made one could change what was run
     # as the user who was building.
     mkdir "$dir/post" "$dir/post/tmp" "$dir/post/var-tmp" || die "cannot create $dir/post"
-    # --bind splits its value at a colon and a comma.
-    case "$dir" in
-        *[,:]*) die "cannot build in $dir: Apptainer cannot be given a path with a comma or a colon in it (SANDBOX_APPTAINER_TMPDIR names another local directory)" ;;
-    esac
     BUILD_BINDS=(--bind "$dir/post/tmp:/tmp" --bind "$dir/post/var-tmp:/var/tmp")
     SANDBOX_BUILD_DIR=$dir
     trap 'build_end' EXIT
@@ -1515,6 +1517,8 @@ cat <<'PROBE'
 echo sandbox-probe
 sed -n -e 's/^Seccomp:[[:space:]]*/seccomp=/p' -e 's/^NoNewPrivs:[[:space:]]*/nonewprivs=/p' -e 's/^CapEff:[[:space:]]*/capeff=/p' /proc/self/status
 printf 'interfaces='; awk -F: 'NR > 2 { gsub(/ /, "", $1); printf "%s ", $1 }' /proc/net/dev; echo
+printf 'v4routes=%s\n' "$(awk 'NR > 1' /proc/net/route 2>/dev/null | wc -l | tr -d ' ')"
+printf 'v6routes=%s\n' "$(awk '$NF != "lo"' /proc/net/ipv6_route 2>/dev/null | wc -l | tr -d ' ')"
 printf 'pidns=%s\n' "$(readlink /proc/self/ns/pid 2>/dev/null)"
 printf 'ipcns=%s\n' "$(readlink /proc/self/ns/ipc 2>/dev/null)"
 node -e 'const s = require("net").connect({ host: "1.1.1.1", port: 443, timeout: 3000 }); const say = (r) => { console.log("route=" + r); process.exit(0); }; s.on("connect", () => say("open")); s.on("error", () => say("none")); s.on("timeout", () => say("none"));'
@@ -1618,8 +1622,15 @@ protections_check() {
             protections_refuse
         fi
     fi
+    # Off the network: nothing connects, and there is no route but loopback's.
+    # Not "no interface but lo": where a tunnel module is loaded (sit, ipip,
+    # ip_gre, ip6_tunnel), the kernel puts its idle device into every new
+    # network namespace, down and with no address, and a machine was refused
+    # for that with nothing its user could do about it. A count that could
+    # not be read is no answer, and no answer is not a pass.
     v=$(probe_field "$out" interfaces)
-    if [ "$v" != 'lo ' ] || [ "$(probe_field "$out" route)" != none ]; then
+    if [ "$(probe_field "$out" route)" != none ] || [ "$(probe_field "$out" v4routes)" != 0 ] \
+        || [ "$(probe_field "$out" v6routes)" != 0 ]; then
         oops "A container on this machine has a network of its own although it was started without one (interfaces: ${v:-unknown})."
         say ''
         say "A session is meant to reach the internet only through the sandbox's proxy,"
