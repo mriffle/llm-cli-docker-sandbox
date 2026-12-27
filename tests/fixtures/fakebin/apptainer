@@ -138,7 +138,10 @@ if [ -n "${FAKE_APPTAINER_FDS:-}" ]; then
     _open=''
     # And some above 9: a caller may hand a file over on any number
     # (`flock 200> lock claude-sandbox`), and closing 3 to 9 would miss it.
-    for _n in 3 4 5 6 7 8 9 10 11 12 200; do
+    # Not 10 and 11: that is where bash keeps the descriptors it has to put
+    # back after a redirection, and bash 3.2 leaves them open in the subshell
+    # that asks, so on macOS 10 was "open" in everything.
+    for _n in 3 4 5 6 7 8 9 12 200; do
         if ( : >&"$_n" ) 2>/dev/null; then _open="$_open $_n"; fi
     done
     printf '%s open:%s\n' "${1:-}" "$_open" >> "$FAKE_APPTAINER_FDS"

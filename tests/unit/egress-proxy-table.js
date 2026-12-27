@@ -782,6 +782,13 @@ async function routeGroup() {
     console.log('note: addresses on this machine that node leaves out: ' + hostCases);
 
     // And one made for the purpose, where a namespace may be made.
+    // As root, a network namespace alone. With a user namespace as well,
+    // root is root only over files whose owner is mapped into it, and the
+    // owner of this file is not: node could not read the table it was
+    // started for, which is how CI's first run of this group failed.
+    const NS = process.getuid && process.getuid() === 0 ? ['-n'] : ['-Urn'];
+    // What the checks inside said, when they said nothing that counts.
+    const said = (r) => 'status ' + r.status + (r.stderr ? ': ' + String(r.stderr).trim().split('\n').slice(-3).join(' | ') : '');
     const setup = 'ip link set lo up && ip link add sbxdown type dummy && ip addr add 10.96.0.10/32 dev sbxdown' +
         ' && ip addr add 10.98.0.5/24 dev sbxdown && ip addr add 10.98.0.6/24 dev sbxdown' +
         ' && ip route add local 10.55.0.0/16 dev lo src 10.98.0.5' +
@@ -789,7 +796,7 @@ async function routeGroup() {
         // And an address of the machine's own to send from. With one, the
         // kernel no longer answers "from ::1" for the range above.
         ' && { { ip link add sbxup type dummy && ip link set sbxup up && ip -6 addr add 2001:db8:1::40/64 dev sbxup nodad; } 2>/dev/null || true; }';
-    if (spawnSync('unshare', ['-Urn', 'sh', '-c', setup], { stdio: 'ignore' }).status !== 0) {
+    if (spawnSync('unshare', [...NS, 'sh', '-c', setup], { stdio: 'ignore' }).status !== 0) {
         console.log('note: no network namespace can be made here; the proxy against an interface that is down was not tried');
         // Where it is asked for, that is a failure and not a note: a passing
         // test's notes are read by nobody, and without this group nothing
@@ -797,23 +804,25 @@ async function routeGroup() {
         if (process.env.SANDBOX_REQUIRE_NETNS) check('route: a network namespace can be made here (SANDBOX_REQUIRE_NETNS)', false, true);
         return;
     }
-    const inside = spawnSync('unshare', ['-Urn', 'sh', '-c', setup + ' && exec "$0" "$1" route-inside', process.execPath, __filename],
+    const inside = spawnSync('unshare', [...NS, 'sh', '-c', setup + ' && exec "$0" "$1" route-inside', process.execPath, __filename],
         { encoding: 'utf8', timeout: 30000 });
     process.stdout.write(inside.stdout || '');
     const m = /^(\d+) checks, (\d+) failed$/m.exec(inside.stdout || '');
+    if (!m) console.log('note: inside the namespace: ' + said(inside));
     check('route: the checks inside the namespace ran', !!m && Number(m[1]) > 0, true);
     if (m) { ran += Number(m[1]); failed += Number(m[2]); }
     console.log('note: the proxy was run against an interface that is down');
 
     const nonlocal = setup + ' && echo 1 > /proc/sys/net/ipv4/ip_nonlocal_bind';
-    if (spawnSync('unshare', ['-Urn', 'sh', '-c', nonlocal], { stdio: 'ignore' }).status !== 0) {
+    if (spawnSync('unshare', [...NS, 'sh', '-c', nonlocal], { stdio: 'ignore' }).status !== 0) {
         console.log('note: ip_nonlocal_bind cannot be set here, and was not tried');
         return;
     }
-    const any = spawnSync('unshare', ['-Urn', 'sh', '-c', nonlocal + ' && exec "$0" "$1" route-nonlocal', process.execPath, __filename],
+    const any = spawnSync('unshare', [...NS, 'sh', '-c', nonlocal + ' && exec "$0" "$1" route-nonlocal', process.execPath, __filename],
         { encoding: 'utf8', timeout: 30000 });
     process.stdout.write(any.stdout || '');
     const a = /^(\d+) checks, (\d+) failed$/m.exec(any.stdout || '');
+    if (!a) console.log('note: with ip_nonlocal_bind: ' + said(any));
     check('route: the checks with ip_nonlocal_bind ran', !!a && Number(a[1]) > 0, true);
     if (a) { ran += Number(a[1]); failed += Number(a[2]); }
 }
