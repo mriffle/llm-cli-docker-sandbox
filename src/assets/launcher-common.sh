@@ -7,6 +7,8 @@ have() { command -v "$1" >/dev/null 2>&1; }
 ldie() { printf 'sandbox: %s\n' "$*" >&2; exit 1; }
 lwarn() { printf 'sandbox: %s\n' "$*" >&2; }
 
+# @include lib/shared.sh
+
 sandbox_user() {
     if [ -n "${SANDBOX_FAKE_USER:-}" ]; then printf '%s' "$SANDBOX_FAKE_USER"
     elif [ -n "${USER:-}" ]; then printf '%s' "$USER"
@@ -19,17 +21,9 @@ sandbox_user() {
 # and nothing else. Both agents keep a login, and everything recorded under
 # it, in one directory (CLAUDE_CONFIG_DIR, CODEX_HOME), and that directory is
 # the config volume, so a different volume is a different account. Nothing
-# is shared or copied between profiles.
-#
-# The characters are spelled out, not written as a-z: in some locales a range
-# in a case pattern also matches capitals. No dash is allowed, because the
-# volume name below is parsed back apart at its dashes.
-profile_valid() {
-    case "$1" in
-        ''|_*|*[!abcdefghijklmnopqrstuvwxyz0123456789_]*) return 1 ;;
-    esac
-    [ "${#1}" -le 32 ]
-}
+# is shared or copied between profiles. What a profile may be called is
+# profile_valid, in src/lib/shared.sh: the installer goes by the same rule
+# when it lists the profiles there are.
 
 # The default login keeps the name it has always had. A profile gets a prefix
 # of its own rather than a suffix on that name: user names go into these

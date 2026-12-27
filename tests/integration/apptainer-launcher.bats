@@ -1646,7 +1646,7 @@ EOF
     linux_only
     mkdir -p "$TESTDIR/s.d/rt"; : > "$TESTDIR/s"; mkfifo "$TESTDIR/s.d/rt/life.fifo"
     cat > "$TESTDIR/dying" <<EOF
-. "$REPO_ROOT/src/assets/launcher-common.sh"; . "$REPO_ROOT/src/assets/launcher-apptainer.sh"
+. "$REPO_ROOT/src/lib/shared.sh"; . "$REPO_ROOT/src/assets/launcher-common.sh"; . "$REPO_ROOT/src/assets/launcher-apptainer.sh"
 AGENT=claude; APT_LOCK="$TESTDIR/s"; APT_SESS="$TESTDIR/s.d"; APT_RT="$TESTDIR/s.d/rt"
 exec 9<> "\$APT_RT/life.fifo"
 apptainer_watch

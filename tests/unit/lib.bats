@@ -17,6 +17,10 @@ setup() {
     BIN_DIR="$HOME/.local/bin"
     SRC_DIR="$SRC_DIR_DEFAULT"
     IMAGE="claude-sandbox-testuser"
+    # What the installer and the launcher share, which the build splices
+    # into common.sh, and common.sh itself.
+    # shellcheck source=/dev/null
+    source "$REPO_ROOT/src/lib/shared.sh"
     # shellcheck source=/dev/null
     source "$REPO_ROOT/src/lib/common.sh"
 }
@@ -333,12 +337,12 @@ apptainer_says() {
     version_gt "$APPTAINER_MIN" 1.0.3
 }
 
-@test "apptainer_arch knows the two architectures a profile exists for" {
-    [ "$(SANDBOX_FAKE_UNAME_M=x86_64 apptainer_arch)" = amd64 ]
-    [ "$(SANDBOX_FAKE_UNAME_M=aarch64 apptainer_arch)" = arm64 ]
-    [ "$(SANDBOX_FAKE_UNAME_M=arm64 apptainer_arch)" = arm64 ]
-    [ -z "$(SANDBOX_FAKE_UNAME_M=riscv64 apptainer_arch)" ]
-    [ -z "$(SANDBOX_FAKE_UNAME_M=i686 apptainer_arch)" ]
+@test "host_arch knows the two architectures a profile exists for" {
+    [ "$(SANDBOX_FAKE_UNAME_M=x86_64 host_arch)" = amd64 ]
+    [ "$(SANDBOX_FAKE_UNAME_M=aarch64 host_arch)" = arm64 ]
+    [ "$(SANDBOX_FAKE_UNAME_M=arm64 host_arch)" = arm64 ]
+    [ -z "$(SANDBOX_FAKE_UNAME_M=riscv64 host_arch)" ]
+    [ -z "$(SANDBOX_FAKE_UNAME_M=i686 host_arch)" ]
 }
 
 @test "a manifest with no runtimes line is a Docker install; no manifest is no install" {

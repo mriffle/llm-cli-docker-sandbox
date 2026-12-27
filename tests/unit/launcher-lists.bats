@@ -14,6 +14,10 @@ load '../helper'
 setup() {
     common_setup
     AGENT=claude
+    # What the launcher shares with the installer, which the build splices
+    # into launcher-common.sh, and launcher-common.sh itself.
+    # shellcheck disable=SC1091
+    source "$REPO_ROOT/src/lib/shared.sh"
     # shellcheck disable=SC1091
     source "$REPO_ROOT/src/assets/launcher-common.sh"
 }

@@ -613,10 +613,14 @@ dockerfiles_differ() {
 
 @test "the same profile-name rule is written in both launchers and both installers, and for Apptainer's directories too" {
     # A name the launcher would make and the installer's --purge would not
-    # recognise is a login left behind.
+    # recognise is a login left behind. In bash the rule is written once,
+    # where both are built from, and the installer goes by it for volumes
+    # and for directories.
     local rule="''|_*|*[!abcdefghijklmnopqrstuvwxyz0123456789_]*"
-    [ "$(grep -cF -- "$rule" "$REPO_ROOT/src/assets/launcher-common.sh")" -ge 1 ]
-    [ "$(grep -cF -- "$rule" "$REPO_ROOT/src/lib/common.sh")" -ge 2 ] || fail_with "the installer does not apply the rule to volumes and to directories"
+    [ "$(grep -cF -- "$rule" "$REPO_ROOT/src/lib/shared.sh")" -eq 1 ]
+    grep -qx '# @include lib/shared.sh' "$REPO_ROOT/src/assets/launcher-common.sh"
+    grep -qx '# @include lib/shared.sh' "$REPO_ROOT/src/lib/common.sh"
+    [ "$(grep -c 'profile_valid "$name" || continue' "$REPO_ROOT/src/lib/common.sh")" -eq 2 ] || fail_with "the installer does not apply the rule to volumes and to directories"
     # The launcher's directory names go through profile_valid itself.
     grep -A8 '^apptainer_profile_names() {' "$REPO_ROOT/src/assets/launcher-apptainer.sh" | grep -q 'profile_valid "$name"'
 }
@@ -683,7 +687,9 @@ session_lacks() {
 @test "MANUAL.md's Apptainer session is started with the options the launcher uses" {
     local f="$REPO_ROOT/MANUAL.md" launcher="$REPO_ROOT/src/assets/launcher-apptainer.sh"
     assert_file_contains "$f" "BASE=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs')"
-    grep -qx "APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs')" "$launcher"
+    # The launcher's and the installer's alike: written once, in the file
+    # both are built from.
+    grep -qx "APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs')" "$REPO_ROOT/src/lib/shared.sh"
     assert_file_contains "$f" '--net --network=none'
     grep -q -- '--net --network=none --security "seccomp:\$APT_SECCOMP"' "$launcher"
     # The proxy's three options, which are fixed by what is in the image.

@@ -10,7 +10,7 @@ load '../helper'
 setup() { common_setup; }
 teardown() { common_teardown; }
 
-SOURCES="$REPO_ROOT/src/assets/launcher-common.sh $REPO_ROOT/src/assets/launcher-apptainer.sh $REPO_ROOT/src/assets/claude-sandbox $REPO_ROOT/src/assets/codex-sandbox"
+SOURCES="$REPO_ROOT/src/lib/shared.sh $REPO_ROOT/src/assets/launcher-common.sh $REPO_ROOT/src/assets/launcher-apptainer.sh $REPO_ROOT/src/assets/claude-sandbox $REPO_ROOT/src/assets/codex-sandbox"
 
 forwarded() {
     sed -n '/^TMUX_FORWARD=(/,/^)/p' "$REPO_ROOT/src/assets/launcher-common.sh" \

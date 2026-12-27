@@ -522,6 +522,7 @@ EOF
     cat > "$BATS_TEST_TMPDIR/build.sh" <<EOF
 set -u
 AGENT=claude; AGENT_NAME='Claude Code'
+. "$REPO_ROOT/src/lib/shared.sh"
 . "$REPO_ROOT/src/lib/common.sh"
 build_begin
 printf 'Bootstrap: docker\nFrom: node:24-slim\n\n%%post\n    touch /tmp/$marker /var/tmp/$marker\n    ls -A /tmp | grep -v -x -e $marker -e seen > /tmp/seen || true\n' > "\$SANDBOX_BUILD_DIR/t.def"

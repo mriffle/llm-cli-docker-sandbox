@@ -73,79 +73,101 @@ setting() { grep "^$2=" "$1"; }
 # ---------------------------------------------------------------------------
 # bash: the launcher and the installer
 # ---------------------------------------------------------------------------
+# Most of what the two share is no longer two copies: it is written once, in
+# src/lib/shared.sh, and tools/build.sh splices that file into both. What is
+# held here is that it stays so: each of those rules is defined in that file
+# and nowhere else under src/, under one name, and both sides take the file
+# in. A rule that is still written twice is compared as before.
 
-@test "copies: the oldest Apptainer and the options every container is started with are the launcher's and the installer's alike" {
-    same 'APPTAINER_MIN' "$(setting "$LAUNCHER_APT" APPTAINER_MIN)" "$(setting "$INSTALLER" APPTAINER_MIN)"
-    same 'APPTAINER_FLAGS' "$(setting "$LAUNCHER_APT" APPTAINER_FLAGS)" "$(setting "$INSTALLER" APPTAINER_FLAGS)"
-    # One line each, and the whole of it: a list that went on over a second
-    # line would be compared by its first.
-    case "$(setting "$INSTALLER" APPTAINER_FLAGS)" in
+SHARED="$REPO_ROOT/src/lib/shared.sh"
+SHARED_FUNCTIONS='profile_valid host_arch sif_path sidecar_get apptainer_version singularity_version path_mode mode_private apptainer_probe_script probe_field'
+SHARED_SETTINGS='APPTAINER_MIN APPTAINER_FLAGS'
+
+# Every file under src/ that defines the shell function, or sets the
+# variable, NAME at the start of a line.
+defined_in() {
+    grep -rlE "^$1(\\(\\) \\{|=)" "$REPO_ROOT/src" | sed "s|^$REPO_ROOT/||" | sort | tr '\n' ' '
+}
+
+@test "shared: the installer and the launcher both take in the one file, once each" {
+    [ -f "$SHARED" ] || fail_with "there is no src/lib/shared.sh"
+    [ "$(grep -cx '# @include lib/shared.sh' "$INSTALLER")" -eq 1 ] \
+        || fail_with "src/lib/common.sh does not include lib/shared.sh exactly once"
+    [ "$(grep -cx '# @include lib/shared.sh' "$LAUNCHER")" -eq 1 ] \
+        || fail_with "src/assets/launcher-common.sh does not include lib/shared.sh exactly once"
+    # And nothing else does: a third place would be a third copy in whatever
+    # is built from it.
+    [ "$(grep -rlx '# @include lib/shared.sh' "$REPO_ROOT/src" | wc -l | tr -d ' ')" -eq 2 ] \
+        || fail_with "included from: $(grep -rlx '# @include lib/shared.sh' "$REPO_ROOT/src" | tr '\n' ' ')"
+}
+
+@test "shared: each rule the two sides share is written once under src/, in that file" {
+    local name where
+    for name in $SHARED_FUNCTIONS $SHARED_SETTINGS; do
+        where=$(defined_in "$name")
+        [ "$where" = 'src/lib/shared.sh ' ] \
+            || fail_with "$name is defined in [ $where], not in src/lib/shared.sh alone: a second copy is how a fix goes half in"
+    done
+    # APPTAINER_FLAGS is one line, and the whole of it: a list that went on
+    # over a second line would be read by its first (docs.bats holds this
+    # line to the manual's).
+    case "$(setting "$SHARED" APPTAINER_FLAGS)" in
         'APPTAINER_FLAGS=('*')') ;;
-        *) fail_with "APPTAINER_FLAGS is no longer one line: $(setting "$INSTALLER" APPTAINER_FLAGS)" ;;
+        *) fail_with "APPTAINER_FLAGS is no longer one line: $(setting "$SHARED" APPTAINER_FLAGS)" ;;
     esac
 }
 
-@test "copies: which program is Apptainer and which is SingularityCE is decided alike" {
-    same_sh apptainer_version
-    same_sh singularity_version
+@test "shared: the names the installer used to have for three of them are gone, and not a second copy under another name" {
+    local name
+    for name in file_mode apptainer_arch __probe_script; do
+        [ -z "$(defined_in "$name")" ] || fail_with "$name is defined again, in $(defined_in "$name")"
+        ! grep -rqE "(^|[^A-Za-z0-9_])$name([^A-Za-z0-9_]|\$)" "$REPO_ROOT/src" \
+            || fail_with "$name is still named under src/: $(grep -rnE "(^|[^A-Za-z0-9_])$name([^A-Za-z0-9_]|\$)" "$REPO_ROOT/src" | head -3)"
+    done
 }
 
-@test "copies: where the image is and what was recorded beside it are read alike" {
-    same_sh sif_path
-    same_sh sidecar_get
+@test "shared: the installer lists profiles by the launcher's own rule, for volumes and for directories" {
+    # The pattern was written out twice in the installer and once in the
+    # launcher. A name one side would make and the other not recognise is a
+    # login that --purge leaves behind.
+    [ "$(grep -c 'profile_valid "$name" || continue' "$INSTALLER")" -eq 2 ] \
+        || fail_with "the installer does not ask profile_valid in both places it lists profiles"
+    ! grep -n "^[[:space:]]*''|_\\*|" "$INSTALLER" "$LAUNCHER" "$LAUNCHER_APT" \
+        || fail_with "a profile's name is judged somewhere by a pattern of its own"
 }
 
-@test "copies: what a private directory's mode is, and how a mode is read, are alike" {
-    same_sh mode_private
-    # One body under two names.
-    same_sh path_mode file_mode
+@test "shared: reading the file runs nothing, and defines what it says and no more" {
+    # It is spliced into two piped scripts above their last line: anything
+    # that ran when it was read would run in a download that was cut short.
+    local want got
+    want=$(printf '%s\n' $SHARED_FUNCTIONS | LC_ALL=C sort | tr '\n' ' ')
+    # With no program to run: only the shell's own words are to hand, so a
+    # line of the file that ran one would say so. declare -F lists by name.
+    run env -i PATH=/nonexistent LC_ALL=C "$BASH" -uc 'source "$1"; declare -F | while read -r _ _ f; do printf "%s " "$f"; done
+        printf "|%s|%s\n" "$APPTAINER_MIN" "${APPTAINER_FLAGS[*]}"' _ "$SHARED"
+    assert_success
+    got=${output%%|*}
+    [ "$got" = "$want" ] || fail_with "the file defines [ $got], and is said to define [ $want]"
+    case "$output" in
+        *"|1.2|--containall --no-eval --no-privs --no-mount bind-paths,hostfs") ;;
+        *) fail_with "the two settings are not what a container is started with: $output" ;;
+    esac
+}
+
+@test "shared: a built installer has each rule in its own text and again in the launcher it carries" {
+    local agent name n
+    for agent in claude codex; do
+        for name in $SHARED_FUNCTIONS; do
+            n=$(grep -c "^$name() {" "$REPO_ROOT/install/$agent.sh")
+            [ "$n" -eq 2 ] || fail_with "install/$agent.sh defines $name $n times: once for the installer and once in the launcher is what the build should give"
+        done
+    done
 }
 
 @test "copies: the state directory is the same directory to the launcher and to the installer" {
-    # One body under two names.
+    # One body under two names, and still two copies: each is its side's own
+    # name for it, from before there was anything to share.
     same_sh state_dir manifest_dir "$LAUNCHER"
-}
-
-@test "copies: the two architectures are named alike, whichever way the machine's name is read" {
-    # The names go into the filter files' names, which the installer writes
-    # and the launcher reads. The one line that differs is the one that asks
-    # for the machine's name: the installer has a function for it.
-    local a b
-    a=$(sh_body "$LAUNCHER_APT" host_arch | grep -v '^[[:space:]]*case ')
-    b=$(sh_body "$INSTALLER" apptainer_arch | grep -v '^[[:space:]]*case ')
-    same 'host_arch and apptainer_arch, but for the line that reads the machine' "$a" "$b"
-    # And that line is still the only one left out.
-    [ "$(sh_body "$LAUNCHER_APT" host_arch | grep -c '^[[:space:]]*case ')" -eq 1 ]
-    [ "$(sh_body "$INSTALLER" apptainer_arch | grep -c '^[[:space:]]*case ')" -eq 1 ]
-}
-
-@test "copies: a container is asked the same about itself at install and by doctor, and one field is read the same way" {
-    same_sh probe_field
-    # The launcher's report has one line more: what under /sys is writable,
-    # which only a session's own binds can answer for. Everything else is
-    # line for line the installer's.
-    local a b
-    a=$(sh_body "$LAUNCHER_APT" apptainer_probe_script)
-    b=$(sh_body "$INSTALLER" __probe_script)
-    [ "$(printf '%s\n' "$a" | grep -c "^printf 'sysfs='")" -eq 1 ] \
-        || fail_with "the launcher's report no longer has exactly one sysfs= line"
-    ! printf '%s\n' "$b" | grep -q 'sysfs=' || fail_with "the installer's report has a sysfs= line now: hold the two whole"
-    same 'apptainer_probe_script and __probe_script, but for sysfs=' "$(printf '%s\n' "$a" | grep -v "^printf 'sysfs='")" "$b"
-}
-
-@test "copies: a profile's name is judged by one pattern, in the launcher and both places the installer lists profiles" {
-    local pattern length n
-    pattern=$(sh_body "$LAUNCHER" profile_valid | sed -n "s/^[[:space:]]*\\(''|[^)]*\\)).*/\\1/p")
-    [ -n "$pattern" ] || fail_with "profile_valid has no pattern to compare: $(sh_body "$LAUNCHER" profile_valid)"
-    n=$(grep -cF -- "$pattern) continue ;;" "$INSTALLER")
-    [ "$n" -eq 2 ] || fail_with "the installer has the launcher's pattern $n times, not twice: $pattern"
-    # No other pattern of that kind beside them.
-    [ "$(grep -c "^[[:space:]]*''|_\\*|" "$INSTALLER")" -eq 2 ] \
-        || fail_with "the installer judges a profile's name somewhere by another pattern: $(grep -n "^[[:space:]]*''|_\\*|" "$INSTALLER")"
-    length=$(sh_body "$LAUNCHER" profile_valid | sed -n 's/.*-le \([0-9][0-9]*\).*/\1/p')
-    [ -n "$length" ] || fail_with "profile_valid has no longest name"
-    [ "$(grep -c "\"\${#name}\" -le $length \\] || continue" "$INSTALLER")" -eq 2 ] \
-        || fail_with "the installer does not hold a profile's name to $length characters in both places"
 }
 
 # ---------------------------------------------------------------------------

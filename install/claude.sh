@@ -87,6 +87,131 @@ remedy() {
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# --- what the installer and the launcher both need --------------------------
+# Rules that have to be the same on both sides, written once. An installer
+# and a launcher are each a single piped file and cannot source a sibling, so
+# tools/build.sh splices this file into both: into src/lib/common.sh for the
+# installers, and into src/assets/launcher-common.sh for the launchers.
+#
+# Definitions only. Nothing here runs when it is read, so the rule that a
+# download cut short does nothing holds wherever the file is spliced in.
+# Each side supplies what these call and do not define: `have`, AGENT, and
+# its own apptainer_state_dir.
+
+# --- login profiles --------------------------------------------------------
+# Whether NAME is a profile's name: lowercase letters, digits and _, not
+# beginning with _, at most 32 characters. The characters are spelled out,
+# not written as a-z: in some locales a range in a case pattern also matches
+# capitals. No dash is allowed, because a volume's name is parsed back apart
+# at its dashes.
+profile_valid() {
+    case "$1" in
+        ''|_*|*[!abcdefghijklmnopqrstuvwxyz0123456789_]*) return 1 ;;
+    esac
+    [ "${#1}" -le 32 ]
+}
+
+# --- the Apptainer runtime -------------------------------------------------
+# The oldest Apptainer a session can be run on: 1.1 ignores
+# `--no-mount bind-paths` with a warning and applies binds in the order
+# given, and 1.0 has no --no-eval.
+# shellcheck disable=SC2034  # read where this file is spliced in
+APPTAINER_MIN=1.2
+
+# The options every container gets: a session's, the launcher's own and the
+# installer's. Apptainer's defaults are the opposite of a sandbox: without
+# these the host's home directory, environment and site binds all come in.
+# hostfs with it: a site whose configuration says `mount hostfs = yes` has
+# every filesystem of the host mounted into a container at its own path,
+# --containall or not, and Apptainer says nothing of it.
+# shellcheck disable=SC2034  # read where this file is spliced in
+APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs')
+
+# amd64 | arm64, the architectures there is a system-call filter for. Nothing
+# for any other.
+host_arch() {
+    case "${SANDBOX_FAKE_UNAME_M:-$(uname -m)}" in
+        x86_64|amd64)  printf 'amd64' ;;
+        aarch64|arm64) printf 'arm64' ;;
+    esac
+}
+
+sif_path() { printf '%s/%s.sif' "$(apptainer_state_dir)" "$AGENT"; }
+
+# What the installer recorded beside the image, as plain key=value. Read
+# without apptainer: `apptainer inspect` would start one for a question a
+# file answers.
+sidecar_get() {
+    local key=$1 file line
+    file="$(sif_path).labels"
+    [ -r "$file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in "$key="*) printf '%s' "${line#*=}"; return 0 ;; esac
+    done < "$file"
+    return 0
+}
+
+# The version of the `apptainer` on PATH. Fails when there is none or it does
+# not run. This, and never `command -v`, is the test for "Apptainer is here":
+# a name on PATH is not a program that works.
+apptainer_version() {
+    local out
+    have apptainer || return 1
+    out=$(apptainer --version 2>/dev/null) || return 1
+    out=$(printf '%s\n' "$out" | head -1)
+    # By what it says it is, not by its name: an `apptainer` that is a link
+    # to SingularityCE answers "singularity-ce version ...". A bare number
+    # names nothing else.
+    case "$out" in apptainer*|Apptainer*|[0-9]*) ;; *) return 1 ;; esac
+    out=$(printf '%s\n' "$out" | sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p')
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+
+# What a `singularity` command says it is. Only asked when there is no
+# apptainer: an Apptainer install usually has a `singularity` too, as a link
+# to itself, so the name alone proves nothing.
+singularity_version() {
+    local out=''
+    if have singularity; then out=$(singularity --version 2>/dev/null | head -1) || out=''; fi
+    # Or under Apptainer's name.
+    if [ -z "$out" ] && have apptainer; then
+        out=$(apptainer --version 2>/dev/null | head -1) || out=''
+        case "$out" in singularity*|Singularity*) ;; *) out='' ;; esac
+    fi
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+
+path_mode() { stat -L -c '%a' "$1" 2>/dev/null || stat -L -f '%Lp' "$1" 2>/dev/null; }
+
+# Whether a mode is a private directory's: everything for its owner, nothing
+# for anybody else. A bit in front of those three says nothing about who can
+# get in: a directory made under a project space has the set-group-ID bit
+# (2700), and chmod leaves it there. The mode is read through a link
+# (path_mode), since a link's own is 777 whatever it leads to.
+mode_private() { case "$1" in 700|[0-7]700) return 0 ;; *) return 1 ;; esac; }
+
+# What a container says about itself, from inside. One answer a line. The
+# installer asks it of a trial container and the launcher's doctor of a
+# session's; `sysfs=` is read by doctor alone.
+apptainer_probe_script() {
+cat <<'PROBE'
+echo sandbox-probe
+sed -n -e 's/^Seccomp:[[:space:]]*/seccomp=/p' -e 's/^NoNewPrivs:[[:space:]]*/nonewprivs=/p' -e 's/^CapEff:[[:space:]]*/capeff=/p' /proc/self/status
+printf 'interfaces='; awk -F: 'NR > 2 { gsub(/ /, "", $1); printf "%s ", $1 }' /proc/net/dev; echo
+printf 'v4routes=%s\n' "$(awk 'NR > 1' /proc/net/route 2>/dev/null | wc -l | tr -d ' ')"
+printf 'v6routes=%s\n' "$(awk '$NF != "lo"' /proc/net/ipv6_route 2>/dev/null | wc -l | tr -d ' ')"
+printf 'pidns=%s\n' "$(readlink /proc/self/ns/pid 2>/dev/null)"
+printf 'ipcns=%s\n' "$(readlink /proc/self/ns/ipc 2>/dev/null)"
+printf 'sysfs='; awk '$5 == "/sys" || $5 ~ /^\/sys\// { o[$5] = $6 } END { for (m in o) if (o[m] ~ /^rw(,|$)/) print m }' /proc/self/mountinfo | { n=read-only; while read -r m; do [ ! -e "$m" ] || n="$m"; done; echo "$n"; }
+node -e 'const s = require("net").connect({ host: "1.1.1.1", port: 443, timeout: 3000 }); const say = (r) => { console.log("route=" + r); process.exit(0); }; s.on("connect", () => say("open")); s.on("error", () => say("none")); s.on("timeout", () => say("none"));'
+PROBE
+}
+
+# One answer out of what a container said about itself.
+probe_field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -1 | tr -d '\r'; }
+
 # ---- identity -------------------------------------------------------------
 
 host_uid() { printf '%s' "${SANDBOX_FAKE_UID:-$(id -u)}"; }
@@ -375,9 +500,8 @@ ensure_volume() {
 
 # The login profiles the launcher's --sandbox-profile has created for this
 # user and agent, as volume names, one per line. The launcher names them
-# <agent>-profile-<name>-<user>, and a profile name is lowercase letters,
-# digits and _ only: the characters are spelled out because a range in a case
-# pattern also matches capitals in some locales. A name with a dash in it is
+# <agent>-profile-<name>-<user>, and a profile name is what profile_valid
+# takes (src/lib/shared.sh: the launcher's own rule). A name with a dash in it is
 # another user's volume (for bob, claude-profile-a-work-bob is profile "a" of
 # the user work-bob), and is left alone.
 profile_volumes() {
@@ -388,10 +512,7 @@ profile_volumes() {
         case "$vol" in "$prefix"*"$suffix") ;; *) continue ;; esac
         name=${vol#"$prefix"}
         name=${name%"$suffix"}
-        case "$name" in
-            ''|_*|*[!abcdefghijklmnopqrstuvwxyz0123456789_]*) continue ;;
-        esac
-        [ "${#name}" -le 32 ] || continue
+        profile_valid "$name" || continue
         printf '%s\n' "$vol"
     done
 }
@@ -1054,52 +1175,14 @@ wants_apptainer() { case "${RUNTIME:-docker}" in apptainer|all) return 0 ;; *) r
 
 # ---- apptainer: presence, and what this machine's Apptainer can do --------
 
-# The oldest Apptainer a session can be run on: 1.1 ignores
-# `--no-mount bind-paths` with a warning and applies binds in the order
-# given, and 1.0 has no --no-eval.
-APPTAINER_MIN=1.2
+# APPTAINER_MIN (the oldest Apptainer a session can be run on),
+# apptainer_version and singularity_version (the cheap test for "Apptainer
+# is here": the command, and what it says it is) and host_arch are the
+# launcher's as well, and are in src/lib/shared.sh.
 
-# The version of the `apptainer` on PATH. Fails when there is none, or it
-# does not run: this is the whole of the cheap test for "Apptainer is here".
-apptainer_version() {
-    local out
-    have apptainer || return 1
-    out=$(apptainer --version 2>/dev/null) || return 1
-    out=$(printf '%s\n' "$out" | head -1)
-    # By what it says it is, not by its name: an `apptainer` that is a link
-    # to SingularityCE answers "singularity-ce version ...". A bare number
-    # names nothing else.
-    case "$out" in apptainer*|Apptainer*|[0-9]*) ;; *) return 1 ;; esac
-    out=$(printf '%s\n' "$out" | sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p')
-    [ -n "$out" ] || return 1
-    printf '%s' "$out"
-}
-
-# What a `singularity` command says it is. Only asked when there is no
-# apptainer: an Apptainer install usually provides `singularity` as well, as
-# a link to itself, so the name alone proves nothing.
-singularity_version() {
-    local out=''
-    if have singularity; then out=$(singularity --version 2>/dev/null | head -1) || out=''; fi
-    # Or under Apptainer's name.
-    if [ -z "$out" ] && have apptainer; then
-        out=$(apptainer --version 2>/dev/null | head -1) || out=''
-        case "$out" in singularity*|Singularity*) ;; *) out='' ;; esac
-    fi
-    [ -n "$out" ] || return 1
-    printf '%s' "$out"
-}
-
+# The machine's own name for what it is, for a message. host_arch is what
+# the sandbox makes of it.
 uname_m() { printf '%s' "${SANDBOX_FAKE_UNAME_M:-$(uname -m)}"; }
-
-# amd64 | arm64, the architectures a seccomp profile exists for. Nothing for
-# any other.
-apptainer_arch() {
-    case "$(uname_m)" in
-        x86_64|amd64)  printf 'amd64' ;;
-        aarch64|arm64) printf 'arm64' ;;
-    esac
-}
 
 # After "Docker cannot be used": say that Apptainer is on this machine, and
 # how to use it. Information, not a fallback: the caller exits with Docker's
@@ -1201,7 +1284,7 @@ apptainer_check() {
             "Then re-run this installer with --runtime apptainer."
         return 3
     fi
-    if [ -z "$(apptainer_arch)" ]; then
+    if [ -z "$(host_arch)" ]; then
         oops "The Apptainer runtime is not available on this kind of machine ($(uname_m))."
         say ''
         say "A session's system-call filter exists for x86_64 and for arm64 only, and a"
@@ -1228,13 +1311,8 @@ apptainer_clean() {
     )
 }
 
-# The options every container gets, a session's and the installer's own.
-# Apptainer's defaults are the opposite of a sandbox: without these the
-# host's home directory, environment and site binds all come in.
-# hostfs with it: a site whose configuration says `mount hostfs = yes` has
-# every filesystem of the host mounted into a container at its own path,
-# --containall or not.
-APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs')
+# The options every container gets, a session's and the installer's own,
+# are APPTAINER_FLAGS, in src/lib/shared.sh.
 
 # ---- apptainer: where things are kept -------------------------------------
 
@@ -1242,21 +1320,10 @@ APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs
 # and, in place of Docker's named volumes, a directory for each login.
 apptainer_state_dir() { printf '%s/apptainer' "$(manifest_dir)"; }
 apptainer_cache_dir() { printf '%s/agent-sandbox/apptainer' "${XDG_CACHE_HOME:-$HOME/.cache}"; }
-sif_path() { printf '%s/%s.sif' "$(apptainer_state_dir)" "$AGENT"; }
 def_path() { printf '%s/%s.def' "$SRC_DIR" "$AGENT"; }
 
-# What the image was built from. Kept beside it as plain key=value, read
-# without apptainer: `apptainer inspect` would start one for a question a
-# file answers.
-sidecar_get() {
-    local key=$1 file line
-    file="$(sif_path).labels"
-    [ -r "$file" ] || return 0
-    while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in "$key="*) printf '%s' "${line#*=}"; return 0 ;; esac
-    done < "$file"
-    return 0
-}
+# Where the image is (sif_path) and what it was built from, kept beside it
+# as plain key=value (sidecar_get), are in src/lib/shared.sh.
 
 sif_is_current() {
     [ -f "$(sif_path)" ] && [ "$(sidecar_get def_sha)" = "$1" ]
@@ -1294,15 +1361,6 @@ def_content() {
 # that makes is then one the real build needs anyway.
 def_base_image() { printf '%s\n' "$ASSET_DEF" | sed -n 's/^From: //p' | head -1; }
 
-file_mode() { stat -L -c '%a' "$1" 2>/dev/null || stat -L -f '%Lp' "$1" 2>/dev/null; }
-
-# Whether a mode is a private directory's: everything for its owner, nothing
-# for anybody else. A bit in front of those three says nothing about who can
-# get in: a directory made under a project space has the set-group-ID bit
-# (2700), and chmod leaves it there. The mode is read through a link
-# (file_mode), since a link's own is 777 whatever it leads to.
-mode_private() { case "$1" in 700|[0-7]700) return 0 ;; *) return 1 ;; esac; }
-
 # A directory nobody else can read. A login is a file in one of these, and
 # unlike a Docker volume, which is root's, this is in the user's own home.
 private_dir() {
@@ -1313,7 +1371,7 @@ private_dir() {
         ok "created $dir"
         return 0
     fi
-    mode=$(file_mode "$dir")
+    mode=$(path_mode "$dir")
     if ! mode_private "$mode"; then
         chmod 700 "$dir" || die "cannot make $dir private"
         warn "$dir was open to other users (mode $mode); it is private again"
@@ -1331,10 +1389,7 @@ profile_dirs() {
         [ -d "$dir" ] || continue
         name=${dir##*/}
         name=${name#"$prefix"}
-        case "$name" in
-            ''|_*|*[!abcdefghijklmnopqrstuvwxyz0123456789_]*) continue ;;
-        esac
-        [ "${#name}" -le 32 ] || continue
+        profile_valid "$name" || continue
         printf '%s\n' "$prefix$name"
     done
 }
@@ -3538,21 +3593,8 @@ trial_build() {
     apptainer_clean build --fakeroot --ignore-fakeroot-command "${BUILD_BINDS[@]}" "$out" "$def" > "$SANDBOX_BUILD_DIR/trial.log" 2>&1
 }
 
-# What a container says about itself, from inside. One answer a line.
-__probe_script() {
-cat <<'PROBE'
-echo sandbox-probe
-sed -n -e 's/^Seccomp:[[:space:]]*/seccomp=/p' -e 's/^NoNewPrivs:[[:space:]]*/nonewprivs=/p' -e 's/^CapEff:[[:space:]]*/capeff=/p' /proc/self/status
-printf 'interfaces='; awk -F: 'NR > 2 { gsub(/ /, "", $1); printf "%s ", $1 }' /proc/net/dev; echo
-printf 'v4routes=%s\n' "$(awk 'NR > 1' /proc/net/route 2>/dev/null | wc -l | tr -d ' ')"
-printf 'v6routes=%s\n' "$(awk '$NF != "lo"' /proc/net/ipv6_route 2>/dev/null | wc -l | tr -d ' ')"
-printf 'pidns=%s\n' "$(readlink /proc/self/ns/pid 2>/dev/null)"
-printf 'ipcns=%s\n' "$(readlink /proc/self/ns/ipc 2>/dev/null)"
-node -e 'const s = require("net").connect({ host: "1.1.1.1", port: 443, timeout: 3000 }); const say = (r) => { console.log("route=" + r); process.exit(0); }; s.on("connect", () => say("open")); s.on("error", () => say("none")); s.on("timeout", () => say("none"));'
-PROBE
-}
-
-probe_field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -1 | tr -d '\r'; }
+# What a container says about itself (apptainer_probe_script), and one
+# answer out of it (probe_field), are in src/lib/shared.sh.
 
 # A container could not be started under a session's options, or did not
 # report. Find which option this Apptainer will not take, by starting one
@@ -3593,7 +3635,7 @@ explain_no_container() {
 protections_check() {
     local sif=$1 profile=$2 out v own
     if ! out=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" --net --network=none \
-                --security "seccomp:$profile" "$sif" sh -c "$(__probe_script)" 2>&1); then
+                --security "seccomp:$profile" "$sif" sh -c "$(apptainer_probe_script)" 2>&1); then
         explain_no_container "$sif" "$profile" "$out"
     fi
     case "$out" in *sandbox-probe*) ;; *) explain_no_container "$sif" "$profile" "$out" ;; esac
@@ -3685,7 +3727,7 @@ apptainer_preflight() {
     step "Checking what Apptainer ${APPTAINER_FOUND:-} can do on this machine"
     build_begin
     profile="$SANDBOX_BUILD_DIR/seccomp.json"
-    seccomp_asset "$(apptainer_arch)" session > "$profile"
+    seccomp_asset "$(host_arch)" session > "$profile"
 
     sif=$(sif_path)
     if [ -n "${FORCE:-}" ] || ! sif_is_current "$(asset_sha "$DEF_TEXT")"; then
@@ -3816,7 +3858,7 @@ apptainer_setup() {
     for name in $VOLUME_BASENAMES $STORE_BASENAMES; do private_dir "$state/$name"; done
     # The launcher makes a profile's directory; the mode is checked here too.
     for name in $(profile_dirs); do private_dir "$state/$name"; done
-    install_seccomp "$(apptainer_arch)"
+    install_seccomp "$(host_arch)"
     apptainer_build_image
     build_end
     agent_apptainer_post_build
@@ -4139,7 +4181,7 @@ docker_check_report() {
 # Whether anybody but the owner may write to a file or directory.
 others_can_write() {
     local mode group other
-    mode=$(file_mode "$1")
+    mode=$(path_mode "$1")
     [ "${#mode}" -ge 3 ] || return 1
     group=${mode: -2:1}; other=${mode: -1}
     [ $((group & 2)) -ne 0 ] || [ $((other & 2)) -ne 0 ]
@@ -4194,7 +4236,7 @@ apptainer_check_report() {
         printf '  image               %smissing%s (%s)\n' "$C_RED" "$C_RESET" "$sif"; rc=1
     fi
 
-    arch=$(apptainer_arch)
+    arch=$(host_arch)
     if [ -z "$arch" ]; then
         printf '  seccomp profile     %snone for this kind of machine (%s)%s\n' "$C_RED" "$(uname_m)" "$C_RESET"; rc=1
     else
@@ -4218,7 +4260,7 @@ apptainer_check_report() {
             printf '  directory           %smissing%s (%s)\n' "$C_YELLOW" "$C_RESET" "$file"; rc=1
             continue
         fi
-        mode=$(file_mode "$file")
+        mode=$(path_mode "$file")
         if mode_private "$mode"; then
             printf '  directory           %sprivate%s (%s)\n' "$C_GREEN" "$C_RESET" "$file"
         else
@@ -4855,6 +4897,131 @@ have() { command -v "$1" >/dev/null 2>&1; }
 ldie() { printf 'sandbox: %s\n' "$*" >&2; exit 1; }
 lwarn() { printf 'sandbox: %s\n' "$*" >&2; }
 
+# --- what the installer and the launcher both need --------------------------
+# Rules that have to be the same on both sides, written once. An installer
+# and a launcher are each a single piped file and cannot source a sibling, so
+# tools/build.sh splices this file into both: into src/lib/common.sh for the
+# installers, and into src/assets/launcher-common.sh for the launchers.
+#
+# Definitions only. Nothing here runs when it is read, so the rule that a
+# download cut short does nothing holds wherever the file is spliced in.
+# Each side supplies what these call and do not define: `have`, AGENT, and
+# its own apptainer_state_dir.
+
+# --- login profiles --------------------------------------------------------
+# Whether NAME is a profile's name: lowercase letters, digits and _, not
+# beginning with _, at most 32 characters. The characters are spelled out,
+# not written as a-z: in some locales a range in a case pattern also matches
+# capitals. No dash is allowed, because a volume's name is parsed back apart
+# at its dashes.
+profile_valid() {
+    case "$1" in
+        ''|_*|*[!abcdefghijklmnopqrstuvwxyz0123456789_]*) return 1 ;;
+    esac
+    [ "${#1}" -le 32 ]
+}
+
+# --- the Apptainer runtime -------------------------------------------------
+# The oldest Apptainer a session can be run on: 1.1 ignores
+# `--no-mount bind-paths` with a warning and applies binds in the order
+# given, and 1.0 has no --no-eval.
+# shellcheck disable=SC2034  # read where this file is spliced in
+APPTAINER_MIN=1.2
+
+# The options every container gets: a session's, the launcher's own and the
+# installer's. Apptainer's defaults are the opposite of a sandbox: without
+# these the host's home directory, environment and site binds all come in.
+# hostfs with it: a site whose configuration says `mount hostfs = yes` has
+# every filesystem of the host mounted into a container at its own path,
+# --containall or not, and Apptainer says nothing of it.
+# shellcheck disable=SC2034  # read where this file is spliced in
+APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs')
+
+# amd64 | arm64, the architectures there is a system-call filter for. Nothing
+# for any other.
+host_arch() {
+    case "${SANDBOX_FAKE_UNAME_M:-$(uname -m)}" in
+        x86_64|amd64)  printf 'amd64' ;;
+        aarch64|arm64) printf 'arm64' ;;
+    esac
+}
+
+sif_path() { printf '%s/%s.sif' "$(apptainer_state_dir)" "$AGENT"; }
+
+# What the installer recorded beside the image, as plain key=value. Read
+# without apptainer: `apptainer inspect` would start one for a question a
+# file answers.
+sidecar_get() {
+    local key=$1 file line
+    file="$(sif_path).labels"
+    [ -r "$file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in "$key="*) printf '%s' "${line#*=}"; return 0 ;; esac
+    done < "$file"
+    return 0
+}
+
+# The version of the `apptainer` on PATH. Fails when there is none or it does
+# not run. This, and never `command -v`, is the test for "Apptainer is here":
+# a name on PATH is not a program that works.
+apptainer_version() {
+    local out
+    have apptainer || return 1
+    out=$(apptainer --version 2>/dev/null) || return 1
+    out=$(printf '%s\n' "$out" | head -1)
+    # By what it says it is, not by its name: an `apptainer` that is a link
+    # to SingularityCE answers "singularity-ce version ...". A bare number
+    # names nothing else.
+    case "$out" in apptainer*|Apptainer*|[0-9]*) ;; *) return 1 ;; esac
+    out=$(printf '%s\n' "$out" | sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p')
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+
+# What a `singularity` command says it is. Only asked when there is no
+# apptainer: an Apptainer install usually has a `singularity` too, as a link
+# to itself, so the name alone proves nothing.
+singularity_version() {
+    local out=''
+    if have singularity; then out=$(singularity --version 2>/dev/null | head -1) || out=''; fi
+    # Or under Apptainer's name.
+    if [ -z "$out" ] && have apptainer; then
+        out=$(apptainer --version 2>/dev/null | head -1) || out=''
+        case "$out" in singularity*|Singularity*) ;; *) out='' ;; esac
+    fi
+    [ -n "$out" ] || return 1
+    printf '%s' "$out"
+}
+
+path_mode() { stat -L -c '%a' "$1" 2>/dev/null || stat -L -f '%Lp' "$1" 2>/dev/null; }
+
+# Whether a mode is a private directory's: everything for its owner, nothing
+# for anybody else. A bit in front of those three says nothing about who can
+# get in: a directory made under a project space has the set-group-ID bit
+# (2700), and chmod leaves it there. The mode is read through a link
+# (path_mode), since a link's own is 777 whatever it leads to.
+mode_private() { case "$1" in 700|[0-7]700) return 0 ;; *) return 1 ;; esac; }
+
+# What a container says about itself, from inside. One answer a line. The
+# installer asks it of a trial container and the launcher's doctor of a
+# session's; `sysfs=` is read by doctor alone.
+apptainer_probe_script() {
+cat <<'PROBE'
+echo sandbox-probe
+sed -n -e 's/^Seccomp:[[:space:]]*/seccomp=/p' -e 's/^NoNewPrivs:[[:space:]]*/nonewprivs=/p' -e 's/^CapEff:[[:space:]]*/capeff=/p' /proc/self/status
+printf 'interfaces='; awk -F: 'NR > 2 { gsub(/ /, "", $1); printf "%s ", $1 }' /proc/net/dev; echo
+printf 'v4routes=%s\n' "$(awk 'NR > 1' /proc/net/route 2>/dev/null | wc -l | tr -d ' ')"
+printf 'v6routes=%s\n' "$(awk '$NF != "lo"' /proc/net/ipv6_route 2>/dev/null | wc -l | tr -d ' ')"
+printf 'pidns=%s\n' "$(readlink /proc/self/ns/pid 2>/dev/null)"
+printf 'ipcns=%s\n' "$(readlink /proc/self/ns/ipc 2>/dev/null)"
+printf 'sysfs='; awk '$5 == "/sys" || $5 ~ /^\/sys\// { o[$5] = $6 } END { for (m in o) if (o[m] ~ /^rw(,|$)/) print m }' /proc/self/mountinfo | { n=read-only; while read -r m; do [ ! -e "$m" ] || n="$m"; done; echo "$n"; }
+node -e 'const s = require("net").connect({ host: "1.1.1.1", port: 443, timeout: 3000 }); const say = (r) => { console.log("route=" + r); process.exit(0); }; s.on("connect", () => say("open")); s.on("error", () => say("none")); s.on("timeout", () => say("none"));'
+PROBE
+}
+
+# One answer out of what a container said about itself.
+probe_field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -1 | tr -d '\r'; }
+
 sandbox_user() {
     if [ -n "${SANDBOX_FAKE_USER:-}" ]; then printf '%s' "$SANDBOX_FAKE_USER"
     elif [ -n "${USER:-}" ]; then printf '%s' "$USER"
@@ -4867,17 +5034,9 @@ sandbox_user() {
 # and nothing else. Both agents keep a login, and everything recorded under
 # it, in one directory (CLAUDE_CONFIG_DIR, CODEX_HOME), and that directory is
 # the config volume, so a different volume is a different account. Nothing
-# is shared or copied between profiles.
-#
-# The characters are spelled out, not written as a-z: in some locales a range
-# in a case pattern also matches capitals. No dash is allowed, because the
-# volume name below is parsed back apart at its dashes.
-profile_valid() {
-    case "$1" in
-        ''|_*|*[!abcdefghijklmnopqrstuvwxyz0123456789_]*) return 1 ;;
-    esac
-    [ "${#1}" -le 32 ]
-}
+# is shared or copied between profiles. What a profile may be called is
+# profile_valid, in src/lib/shared.sh: the installer goes by the same rule
+# when it lists the profiles there are.
 
 # The default login keeps the name it has always had. A profile gets a prefix
 # of its own rather than a suffix on that name: user names go into these
@@ -6629,86 +6788,23 @@ pre_run_hook() { :; }
 # Unlike Docker's path this one cannot `exec` the session: the launcher owns
 # the proxy, and the proxy must not outlive it.
 
-# The oldest Apptainer a session can be run on: 1.1 ignores
-# `--no-mount bind-paths` with a warning and applies binds in the order
-# given, and 1.0 has no --no-eval.
-APPTAINER_MIN=1.2
-
 # The oldest release whose image this launcher can start a session from. The
 # proxy and the relay are in the image and the launcher is not, so this goes
 # up whenever how the two are started changes. Nothing older exists: this is
 # the first release with an Apptainer image.
 SIF_OLDEST=1.8.1
 
-# The options every container gets, a session's and the launcher's own.
-# hostfs with it: a site whose configuration says `mount hostfs = yes` has
-# every filesystem of the host mounted into a container at its own path,
-# --containall or not, and Apptainer says nothing of it.
-APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs')
+# APPTAINER_MIN, the oldest Apptainer a session can be run on, and
+# APPTAINER_FLAGS, the options every container gets, are the installer's as
+# well, and so are the functions that read what it left beside the image
+# (sif_path, sidecar_get), that ask which Apptainer is here
+# (apptainer_version, singularity_version), and host_arch, path_mode,
+# mode_private, apptainer_probe_script and probe_field: all in
+# src/lib/shared.sh, which is spliced in at the top of launcher-common.sh.
 
 host_os() { printf '%s' "${SANDBOX_FAKE_UNAME_S:-$(uname -s)}"; }
 
-# amd64 | arm64, the architectures there is a system-call filter for.
-host_arch() {
-    case "${SANDBOX_FAKE_UNAME_M:-$(uname -m)}" in
-        x86_64|amd64)  printf 'amd64' ;;
-        aarch64|arm64) printf 'arm64' ;;
-    esac
-}
-
 apptainer_state_dir() { printf '%s/apptainer' "$(state_dir)"; }
-sif_path() { printf '%s/%s.sif' "$(apptainer_state_dir)" "$AGENT"; }
-
-# What the installer recorded beside the image, as plain key=value.
-sidecar_get() {
-    local key=$1 file line
-    file="$(sif_path).labels"
-    [ -r "$file" ] || return 0
-    while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in "$key="*) printf '%s' "${line#*=}"; return 0 ;; esac
-    done < "$file"
-    return 0
-}
-
-# The version of the `apptainer` on PATH. Fails when there is none or it does
-# not run. This, and never `command -v`, is the test for "Apptainer is here":
-# a name on PATH is not a program that works.
-apptainer_version() {
-    local out
-    have apptainer || return 1
-    out=$(apptainer --version 2>/dev/null) || return 1
-    out=$(printf '%s\n' "$out" | head -1)
-    # By what it says it is, not by its name: an `apptainer` that is a link
-    # to SingularityCE answers "singularity-ce version ...". A bare number
-    # names nothing else.
-    case "$out" in apptainer*|Apptainer*|[0-9]*) ;; *) return 1 ;; esac
-    out=$(printf '%s\n' "$out" | sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p')
-    [ -n "$out" ] || return 1
-    printf '%s' "$out"
-}
-
-# Only asked when there is no apptainer: an Apptainer install usually has a
-# `singularity` too, as a link to itself, so the name alone proves nothing.
-singularity_version() {
-    local out=''
-    if have singularity; then out=$(singularity --version 2>/dev/null | head -1) || out=''; fi
-    # Or under Apptainer's name.
-    if [ -z "$out" ] && have apptainer; then
-        out=$(apptainer --version 2>/dev/null | head -1) || out=''
-        case "$out" in singularity*|Singularity*) ;; *) out='' ;; esac
-    fi
-    [ -n "$out" ] || return 1
-    printf '%s' "$out"
-}
-
-path_mode() { stat -L -c '%a' "$1" 2>/dev/null || stat -L -f '%Lp' "$1" 2>/dev/null; }
-
-# Whether a mode is a private directory's: everything for its owner, nothing
-# for anybody else. A bit in front of those three says nothing about who can
-# get in: a directory made under a project space has the set-group-ID bit
-# (2700), and chmod leaves it there. The mode is read through a link
-# (path_mode), since a link's own is 777 whatever it leads to.
-mode_private() { case "$1" in 700|[0-7]700) return 0 ;; *) return 1 ;; esac; }
 
 # The launcher as it has to be typed to reach this runtime again. A launch
 # that names no runtime uses Docker, so under Apptainer every command printed
@@ -8390,20 +8486,9 @@ apptainer_delete_profile() {
 }
 
 # --- doctor, under Apptainer ---------------------------------------------------
-# What a container says about itself, from inside. One answer a line.
-apptainer_probe_script() {
-cat <<'PROBE'
-echo sandbox-probe
-sed -n -e 's/^Seccomp:[[:space:]]*/seccomp=/p' -e 's/^NoNewPrivs:[[:space:]]*/nonewprivs=/p' -e 's/^CapEff:[[:space:]]*/capeff=/p' /proc/self/status
-printf 'interfaces='; awk -F: 'NR > 2 { gsub(/ /, "", $1); printf "%s ", $1 }' /proc/net/dev; echo
-printf 'v4routes=%s\n' "$(awk 'NR > 1' /proc/net/route 2>/dev/null | wc -l | tr -d ' ')"
-printf 'v6routes=%s\n' "$(awk '$NF != "lo"' /proc/net/ipv6_route 2>/dev/null | wc -l | tr -d ' ')"
-printf 'pidns=%s\n' "$(readlink /proc/self/ns/pid 2>/dev/null)"
-printf 'ipcns=%s\n' "$(readlink /proc/self/ns/ipc 2>/dev/null)"
-printf 'sysfs='; awk '$5 == "/sys" || $5 ~ /^\/sys\// { o[$5] = $6 } END { for (m in o) if (o[m] ~ /^rw(,|$)/) print m }' /proc/self/mountinfo | { n=read-only; while read -r m; do [ ! -e "$m" ] || n="$m"; done; echo "$n"; }
-node -e 'const s = require("net").connect({ host: "1.1.1.1", port: 443, timeout: 3000 }); const say = (r) => { console.log("route=" + r); process.exit(0); }; s.on("connect", () => say("open")); s.on("error", () => say("none")); s.on("timeout", () => say("none"));'
-PROBE
-}
+# What a container says about itself is apptainer_probe_script, read a field
+# at a time with probe_field: both in src/lib/shared.sh, since the installer
+# asks the same of a trial container.
 
 # A CONNECT through the relay and the proxy, to the agent's own API. The
 # proxy has to resolve the name, which is what breaks when it has lost the
@@ -8420,8 +8505,6 @@ s.on("close", () => say("no answer"));
 setTimeout(() => say("no answer in 20 s"), 20000);
 SELFTEST
 }
-
-probe_field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -1 | tr -d '\r'; }
 
 # Which of a session's options this Apptainer will not take, found by
 # starting a container with each in turn. Only after one with all of them
