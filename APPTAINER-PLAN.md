@@ -3805,6 +3805,12 @@ so put to him now:**
   the refusal); real Windows with a real docker; the owner's cluster; a
   logged-in session.
 
+**CI at `2d07d06`**, with round 2's fixes: five of six jobs pass (run
+52057402924). `macos` failed in one test of this round's own, which asked
+that doctor end with success after its look at a directory's mode: on a Mac,
+which has neither `script` nor `setsid`, doctor ends non-zero for that. The
+test asks for the line and not the status now.
+
 ## 9. Testing
 
 - **Fake `apptainer`** (`tests/fixtures/fakebin/apptainer`), modelled on the fake

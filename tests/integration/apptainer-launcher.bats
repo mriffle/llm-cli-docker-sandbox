@@ -2359,8 +2359,9 @@ EOF
     launch --sandbox-runtime=apptainer
     assert_success
     refute_output_contains 'was open to other users'
+    # (Not its status: on a machine without script and setsid, a Mac, doctor
+    # ends non-zero for that.)
     launch --sandbox-runtime=apptainer --sandbox-doctor
-    assert_success
     assert_output_contains "  login directory     $STATE/claude-config (private)"
     refute_output_contains 'OPEN TO OTHER USERS'
     # One that is open is still closed.
