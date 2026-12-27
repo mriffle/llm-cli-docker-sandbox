@@ -10651,7 +10651,7 @@ function main() {
 }
 
 module.exports = {
-    MAX_HEAD, parseIPv4Strict, parseIPv4Loose, parseIPv6, parseAddress, formatAddress,
+    parseIPv4Strict, parseIPv6, parseAddress, formatAddress,
     refusal, ownAddresses, routesToSelf, localRoute6, v4First, decide, splitHead, parseRequestLine, parseArgs, createProxy,
 };
 

@@ -231,6 +231,55 @@ errors in place of the refusal. `irm ... | iex` is what is documented.)
 the refusal. The first can only make a PowerShell older than it is: a test
 seam must never be a way past a refusal.
 
+## Rules that are written more than once
+
+An installer and a launcher are each one piped file, and there are two
+languages, so some rules exist in two or four places. Half of what the
+reviews of the Apptainer work found was a rule corrected in one of its
+places and not in the other. Before changing any function below, open its
+twin.
+
+**Launcher and installer, bash** (`src/assets/launcher-apptainer.sh` or
+`launcher-common.sh`, and `src/lib/common.sh`). `tests/unit/copies.bats`
+fails when the code of one of these changes and the other's does not:
+`APPTAINER_MIN`, `APPTAINER_FLAGS`, `apptainer_version`,
+`singularity_version`, `sidecar_get`, `probe_field`, `sif_path`,
+`mode_private`, `path_mode` / `file_mode`, `state_dir` / `manifest_dir`,
+`host_arch` / `apptainer_arch`, `apptainer_probe_script` / `__probe_script`
+(the launcher's asks one thing more), and the pattern for a profile's name.
+The same file holds the PowerShell pairs between `src/ps/lib.ps1` and
+`src/ps/assets/launcher-common.ps1`: `Get-BatchFile`, `Get-SandboxUser` /
+`Get-User`, `Get-VolumeUser`, `Get-ImageUser`, `Get-PowerShellVersion`,
+`Compare-Version` / `Compare-SandboxVersion`, the profile pattern.
+
+Same rule, different shape, and held by nothing but each side's own tests:
+`private_dir`; deleting a login through a link (`led_to`, `link_unread`,
+`no_login_dir`, `remove_through` in the installer, written out in
+`apptainer_delete_profile` in the launcher); the login lock
+(`apptainer_login_hold` and the installer's `apptainer_login_in_use`);
+which option Apptainer refuses (`apptainer_doctor_why`,
+`explain_no_container`); whether a container shares the host's namespaces
+(`apptainer_ns_shared`, and inline in `protections_check`); cutting the
+environment down before `apptainer` (`apptainer_env_scrub`,
+`apptainer_clean`); Codex's latest version (twice in `codex-sandbox`, once
+in `src/codex.sh`).
+
+**bash and PowerShell.** The PowerShell launcher and installer mirror the
+bash ones for everything a Docker user on Windows meets. A fix to one of
+these is a fix to both, with a test in `tests/integration/powershell.bats`
+beside the one in the bash file:
+
+| bash | PowerShell |
+|---|---|
+| `workdir_refusal`, `host_workdir`, `container_workdir`, `reserved_container_path` | `Get-WorkdirRefusal`, `Get-HostWorkdir`, `Get-ContainerWorkdir`, `Test-ReservedContainerPath` |
+| `resolve_host_path`, `host_mount_check`, `host_mount_note`, `host_mount_args` | `Resolve-HostPath` and `Resolve-LinkPath`, `Get-HostMountReason`, `Get-HostMountNote`, `Get-HostMountArgs` |
+| `git_url_host`, `git_find_hosts`, `git_cred_settings`, `git_host_fill` (with `git_knows`, `git_asks_alike`), `git_repo_passed`, `git_repo_note`, `git_session_env` | `Get-GitUrlHost`, `Get-GitOriginHosts`, `Get-GitCredentialSettings`, `Get-GitCredential` (with `Get-GitCredentialView`, `Get-GitAskDir`), `Get-GitRepoPassedOver`, `Write-GitRepoHelperNote`, `Get-GitEnvArgs` |
+| `profile_valid`, `config_volume_name`, `profile_names`, `ensure_profile_volume`, `agent_profile_prepare`, `list_profiles`, `delete_profile` | `Test-ProfileName`, `Get-ConfigVolumeName`, `Get-ProfileNames`, `Assert-ProfileVolume`, `Initialize-AgentProfile`, `Show-Profiles`, `Remove-Profile` |
+| `gpu_probe`, `gpu_args`, `nest_probe`, `nest_resolve`, `nest_args` | `Invoke-GpuProbe`, `Get-GpuArgs`, `Invoke-NestProbe`, `Resolve-NestArgs`, `Get-NestArgs` |
+| `runtime_refusal`, `doctor`, `do_upgrade`, `update_check`, `launcher_main` | `Get-RuntimeRefusal`, `Show-Doctor`, `Invoke-Upgrade`, `Test-SandboxUpdate`, `Invoke-LauncherMain` |
+| `codex_src_dir` (`codex-sandbox`) | `Get-CodexSrcDir` (`codex-sandbox.ps1`) |
+| installer: `remembered_dir`, `shadowing_launcher`, `manifest_write`, `install_asset`, `build_image`, `do_install`, `do_check`, `do_uninstall` | `Get-InstallDir`, `Get-OtherLauncher`, `Write-Manifest`, `Install-Asset`, `Invoke-Build`, `Invoke-Install`, `Invoke-Check`, `Invoke-Uninstall` |
+
 ## Bugs worth not reintroducing
 
 - `useradd -u 1000` fails on `node:24-slim`: it already ships a `node` user at

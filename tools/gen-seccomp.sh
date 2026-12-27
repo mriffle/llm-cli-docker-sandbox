@@ -175,10 +175,11 @@ TIOCSTI, TIOCLINUX = 0x5412, 0x541C
 def ioctl_rules(res):
     """ioctl, for any request but those two.
 
-    A session under Apptainer runs on the user's own terminal, where Docker
-    gives a container one of its own. Input a session left in that terminal
-    is read by the user's shell once the session has ended, and run there:
-    outside every protection. So the session may not make those requests.
+    Input that a session put into the user's own terminal would be read by
+    the user's shell once the session had ended, and run there: outside
+    every protection. The launcher gives a session a terminal of its own, as
+    Docker does a container; refusing the two requests is the second lock,
+    for a session that should ever find itself on the user's.
 
     The kernel takes the request as 32 bits and seccomp compares all 64, so
     "not equal to 0x5412" would be passed by 0x100005412, which the kernel
@@ -327,10 +328,10 @@ def resolve(source, arch, session):
     # Every request, but that the three which can set PTRACE_O_TRACESECCOMP
     # (0x80 in the fourth argument) may not: PTRACE_SETOPTIONS, 0x4200,
     # PTRACE_SEIZE, 0x4206, and PTRACE_OLDSETOPTIONS, 21, which x86 still has
-    # and which the kernel takes for PTRACE_SETOPTIONS. The first version of
-    # these rules allowed everything below 0x4200, 21 with it, and a tracer
-    # that asked the old way was given seccomp events after all. arm64 has no
-    # request 21 and loses nothing by the rule.
+    # and which the kernel takes for PTRACE_SETOPTIONS. A rule for
+    # "everything below 0x4200" would let 21 through, and with it a tracer
+    # that asks the old way. arm64 has no request 21 and loses nothing by
+    # the rule.
     #
     # libseccomp will not compare one argument twice in a rule, so "between
     # 21 and 0x4200" cannot be said as a range: it is said as the blocks of
