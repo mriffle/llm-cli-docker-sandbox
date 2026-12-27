@@ -787,7 +787,7 @@ exec 9<>"$S/life.fifo"                              # held open for as long as t
 
 # Nothing of the host's home, environment, processes or site binds; no shell
 # evaluation of a variable's value; no capability a site grants.
-BASE=(--containall --no-eval --no-privs --no-mount bind-paths,hostfs)
+BASE=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs')
 
 # The proxy: the session's only way out. It runs on the host's network, from
 # the same image, and ends when descriptor 9 closes, which is when this script

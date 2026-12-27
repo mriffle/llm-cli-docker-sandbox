@@ -79,7 +79,7 @@ setup() {
     case "$(uname -m)" in x86_64) ARCH=amd64 ;; *) ARCH=arm64 ;; esac
     PROFILE="$STATE/seccomp-$ARCH.json"
     NESTED="$STATE/seccomp-nested-$ARCH.json"
-    BASE=(--containall --no-eval --no-privs --no-mount bind-paths,hostfs)
+    BASE=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs')
     SESSION=("${BASE[@]}" --net --network=none --security "seccomp:$PROFILE")
     PROXY_PID=''
 }

@@ -1163,7 +1163,7 @@ apptainer_clean() {
 # hostfs with it: a site whose configuration says `mount hostfs = yes` has
 # every filesystem of the host mounted into a container at its own path,
 # --containall or not.
-APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount bind-paths,hostfs)
+APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs')
 
 # ---- apptainer: where things are kept -------------------------------------
 

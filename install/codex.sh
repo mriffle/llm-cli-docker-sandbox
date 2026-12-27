@@ -1194,7 +1194,7 @@ apptainer_clean() {
 # hostfs with it: a site whose configuration says `mount hostfs = yes` has
 # every filesystem of the host mounted into a container at its own path,
 # --containall or not.
-APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount bind-paths,hostfs)
+APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs')
 
 # ---- apptainer: where things are kept -------------------------------------
 
@@ -6224,7 +6224,7 @@ SIF_OLDEST=1.8.1
 # hostfs with it: a site whose configuration says `mount hostfs = yes` has
 # every filesystem of the host mounted into a container at its own path,
 # --containall or not, and Apptainer says nothing of it.
-APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount bind-paths,hostfs)
+APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs')
 
 host_os() { printf '%s' "${SANDBOX_FAKE_UNAME_S:-$(uname -s)}"; }
 
@@ -7625,6 +7625,7 @@ apptainer_ns_shared() {
 
 apptainer_ns_check() {
     local out shared
+    # shellcheck disable=SC2016  # for the shell in the container to expand
     out=$(let_go; apptainer_container exec "${APPTAINER_FLAGS[@]}" "$APT_SIF" \
             sh -c 'echo "pidns=$(readlink /proc/self/ns/pid)"; echo "ipcns=$(readlink /proc/self/ns/ipc)"' 2>&1) || true
     shared=$(apptainer_ns_shared "$(probe_field "$out" pidns)" "$(probe_field "$out" ipcns)")

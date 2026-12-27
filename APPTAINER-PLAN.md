@@ -217,7 +217,13 @@
 > nothing significant. The first round said not to release: a session could
 > write into a pipe the launcher was started with, and `--sandbox-ro` left a
 > filesystem mounted below the path writable. Both are fixed, with what else
-> the round found, in both launchers and the installers. Nothing is released.
+> the round found, in both launchers and the installers. **Round 2 said not
+> to release either**, for narrower things: a site's Apptainer configuration
+> could take a session's process namespace away with nothing noticing, an
+> image build used the machine's shared `/tmp`, one legacy `ptrace` request
+> got past the filter, `localhost` did not resolve, and a link to a file
+> given to `--sandbox-ro` was judged by its name and mounted by its target.
+> Those are fixed too. Nothing is released.
 
 ---
 
@@ -826,6 +832,54 @@ implementer's:
     git credential's variables are taken out of the window again when
     docker has returned, and a value the window had before is put back; the
     working directory is the file system's own path (`ProviderPath`).
+- **In the fifth review's second round (§8.9).** On the same footing:
+  - **Namespaces are asked for at every launch, by one more container.** A
+    tenth of a second where it was measured. The alternatives were to ask at
+    install and in doctor only, which is what D20 names and leaves a site
+    free to change its configuration afterwards, and to have the proxy
+    report them, which would have changed what an image and a launcher
+    agree on. An answer that cannot be had refuses the launch.
+  - **A machine without them is refused, not warned.** D20's rule; see the
+    question put to the owner in §8.9.
+  - **The build's own `/tmp` is given with `--bind`**, which every Apptainer
+    the sandbox supports has for a build, and a build directory with a comma
+    or a colon in its path is refused for it. The directories are in the
+    build directory and go with it.
+  - **Request 21 is held to the bit on arm64 as well**, where there is no
+    such request: one set of rules for both.
+  - **The session's `/etc/hosts`** has `127.0.0.1 localhost`, `::1 localhost
+    ip6-localhost ip6-loopback`, and the machine's own name on 127.0.1.1
+    when it is a plain host name: the session's name is the machine's, and
+    some programs look their own name up first. It is a file in the session
+    directory, bound read-only.
+  - **A link given to `--sandbox-ro`/`--sandbox-rw` is followed, not
+    refused.** The target's path is what is mounted, at the target's path,
+    and what the "read-only:" line names, as for a linked directory.
+    A link that goes nowhere, or round in a circle, "does not exist".
+    Under PowerShell the home directory and the project are compared by
+    their resolved names as well; the project is still mounted by the path
+    PowerShell reports.
+  - **Where the two directories come from:** the flag, then `BIN_DIR` or
+    `SRC_DIR` in the caller's environment (v1.8.1 read them, so that stays),
+    then the manifest, then the default. A directory named again moves the
+    install, and the launcher at the earlier place is not removed, as before.
+  - **"Docker's half was not touched" is said** when the manifest names
+    Docker, the run was for Apptainer alone, and the Dockerfile recorded is
+    not this release's by its hash; so not for one the user edited, and on
+    every such run for as long as it is true.
+  - **`SANDBOX_WORKDIR` is judged without its trailing and doubled slashes**
+    and still passed on as written. `.` and `..` in it are not resolved.
+  - **A runtime name that is none holds up everything but `--sandbox-help`
+    and `--sandbox-version`.**
+  - **A tmux pane under Apptainer is given `PATH`**, and nothing else of the
+    launching shell's beyond the settings it already had.
+  - **A failed trial build is "this account cannot build" only when the
+    machine says why** (`explain_userns`); otherwise the headline says a
+    trial build failed, and names where it unpacks.
+  - **Doctor ends non-zero for a mount a launch would be refused for**, under
+    Apptainer. Under Docker its report is v1.8.1's.
+  - **A destination the kernel would reach from loopback is the machine's
+    own**, for the proxy.
 
 ## 3. What was measured (evidence)
 
@@ -2329,6 +2383,22 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
     in the current directory, and after `--sandbox-git` the credential is no
     longer left in the environment of the window that typed the launcher's
     name.
+- **From the fifth review's second round (§8.9), each a fix to v1.8.1:**
+  - **A link to a file given to `--sandbox-ro` or `--sandbox-rw` is mounted
+    as the file it names, at that file's path**, and the "read-only:" line
+    names it; a link to a file the flag refuses is refused. v1.8.1 mounted
+    it under the link's own name, whatever it pointed at. Somebody who
+    passes such a link on purpose finds the file at its real path in the
+    session. On Windows the same for a link or a junction to a directory.
+  - **A plain re-run of the installer, and `--sandbox-upgrade`, write to the
+    `--prefix` and `--src-dir` the install was given** (`-Prefix`, `-SrcDir`),
+    and `--check` and `--uninstall` look there. v1.8.1 wrote to the defaults
+    and left the old launcher where it was. The installer's `--help` says
+    so: two lines more, and two in PowerShell's.
+  - `--sandbox-list-profiles` shows what each login says without control
+    characters.
+  - `SANDBOX_WORKDIR=/opt/`, `/opt//agent-sandbox` and the like are refused
+    as `/opt` is (D33).
 - **From M2, and each held by a test that names it**
   (`tests/integration/docker-differences.bats`):
   - `--sandbox-help` has every line it had, in order, and more: two
@@ -3626,6 +3696,114 @@ the first `--sandbox-git` row below.
   behaviour is the reviewer's measurement); the real Git Credential Manager;
   a real docker on Windows; Apptainer 1.6.1 and macOS until CI has run;
   the owner's cluster; a logged-in session.
+
+**CI at `b09987c`**, with round 1's fixes: all six jobs pass (run
+52036706106).
+
+#### Round 2, of the branch at `b09987c`
+
+Two reviewers that had seen nothing of round 1, under the same narrowed brief
+and the same split, each with sub-reviewers of its own.
+
+**The verdicts.** For the Apptainer runtime: not to release, for the first
+four rows below, "all small". For the rest: "not quite as it stands", for the
+fifth row alone; no regression for a Docker user that §5.10 does not list,
+over about 90 more scenarios side by side with v1.8.1 on bash and 37 an agent
+on PowerShell, and the parity tests tried and found not loosened.
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| **A site's `apptainer.conf` takes protections away whatever a container is started with**, and Apptainer only warns. `allow pid ns = no` (which its own configuration file suggests for clusters) and `allow ipc ns = no` put a session in the host's namespaces; `mount hostfs = yes` mounts every filesystem of the host into it. The installer's check, doctor and every launch passed such a machine. | Run, through the installed launcher with `apptainer -c FILE` standing for a site file: under the first, a session listed the reviewer's own processes by name and ended one outside it; under the third it had 429 host mounts for none, `/mnt/c` writable among them; doctor reported every protection on. A setuid install, where there would be no user namespace in the way either: from reading. | `hostfs` is in `--no-mount`. A container is asked what its two namespaces are and they are compared with the launcher's own: at install (`protections_check`), at every launch (`apptainer_ns_check`), and by doctor. A machine that does not give them is refused. |
+| **An image build gave its steps the host's `/tmp`.** They download to fixed names there and run them (`/tmp/rustup-init.sh`, `/tmp/claude-install.sh`): the Dockerfiles' steps, written for Docker, where a step's `/tmp` is the build's own. On a machine others use, two builds collide, anybody can stop every build, and where the kernel does not protect a file in a sticky directory, whoever made the file first decides what the installing user runs. | That `%post` has the host's `/tmp`: run. The rest from reading (it needs a second user). | Both builds bind a directory of the build's own over `/tmp` and `/var/tmp`. The Dockerfiles are untouched (§5.10, rule 8). |
+| **On x86-64 the filter let a tracer switch on seccomp events**, which Appendix B says is closed: request 21 is `PTRACE_OLDSETOPTIONS`, the kernel takes it for `PTRACE_SETOPTIONS`, and the rules allowed every request below 0x4200. Not a way out by itself: `unshare`, `mount` and `setns` stay refused. | Run in a real session, up to the option being accepted; the `clone3` that follows was not tried. | Request 21 is held to the same bit. 22 rules for `ptrace` where there were nine, checked by the generator against every request. |
+| `localhost` did not resolve in a session: the image's `/etc/hosts` is empty, the site's bind of the host's is switched off, and there is no DNS. A project's own server on 127.0.0.1 could be reached by number only. | Run: `getent`, node, Python. | Every container with a session's options has an `/etc/hosts` that names its loopback. |
+| **A link to a file, given to `--sandbox-ro` or `--sandbox-rw`, was judged by its own name and mounted as its target.** `--sandbox-rw ./out.log`, where a session had left a link to `~/.bashrc` at that name, got past the refusal that `--sandbox-rw ~/.bashrc` meets; under Apptainer a link to a login's credentials got past the refusal of the state directory. In PowerShell a link to a directory as well. In v1.8.1 too. | Run, both launchers against the stand-ins and v1.8.1's beside them; and against real Docker with files of the reviewer's own, where a line written through the link arrived in its target. | The path is resolved to the file itself, in both launchers; refusals, the mount and the line that names it all use that. |
+| `--prefix` and `--src-dir` were not remembered. The plain install command, which is the documented upgrade, wrote the new launcher to the default directory and left the old one where `PATH` may find it first (in v1.8.1 too); and a run for the second runtime rewrote `src_dir=`, after which every Docker launch following a Codex release said "no Dockerfile". | Run, both. | The flag, then the manifest, then the default, in install, `--check` and `--uninstall`, in both installers. |
+| The proxy's own-address rule: an IPv6 range routed to the machine passed it (the kernel answers "from `::1`", and will bind no socket in the range); and a question the kernel refused was read as "from elsewhere". | Run, in network namespaces. | A destination reached from loopback is the machine's own; `connect`'s error is read. A third, `ip_nonlocal_bind`, is a limit and is said in the README. |
+| A login directory whose mode is 2700 (made under a set-group-ID parent), or that is a link to one elsewhere, was "open to other users" at every launch and in every `--check`, and never closed. | Run. | Judged by the owner's, group's and others' bits, through a link. |
+| Doctor printed `project mount X -> X` and ended 0 for a directory every launch from there is refused for. | Run. | Doctor asks the same function a launch does. |
+| A tmux pane had the `PATH` of the tmux server, so with `module load apptainer` after the server started, the launch said "started" and the pane's launch failed. | Run, against the stand-in. | Under Apptainer the pane is given the launching shell's `PATH`. Docker's pane is as it was. |
+| Adding Apptainer to an older Docker install said "upgrading to vN" and "is at vN" while Docker's half stayed as it was, which is right (D15, D17) and was said nowhere. | Run. | Two lines after it, with the command that upgrades Docker's half. |
+| `--sandbox-list-profiles` printed what each login's own copy of the agent said, control characters and all. In v1.8.1 too. | Run. | Shown without them, in both launchers. |
+| `SANDBOX_WORKDIR=/opt/` got past D33's refusal by its slash; a runtime name that is none stopped `--sandbox-help` in bash and not in PowerShell; a failed trial build said "this account cannot build an image" whatever had failed. | Run. | Each corrected. |
+| **Lines that no test held**, round 2's count: thirteen on the Docker side of the bash launcher and installer (the account-name guard and the leading empty helper of §8.9's own round 1 among them, which had tests in PowerShell only), and five of the Apptainer path. | Each line taken out in a copy. | Seventeen have a test now. One cannot: git itself stops at a credential setting with no value, wherever it is asked, so the guard for one has no effect to show; its comment says so. |
+| Docs: the README named `script` alone as what the runtime needs; CLAUDE.md named a function that is gone. | Read. | Corrected. |
+
+**Set aside, with the reason:**
+
+- **`--uninstall --purge` looks whether a login is in use and deletes it
+  without holding its lock.** The moment between the two is a few
+  milliseconds, after the user has answered the question.
+- **The directory above the state directory is made with the caller's
+  umask** (775 under umask 002). The directories that hold logins are 0700
+  inside it, and `~/.local/bin` is made the same way in v1.8.1.
+- **Codex's `config.toml` is seeded with `link(2)`**, which some cluster
+  filesystems refuse between two directories (from reading). The installer
+  then warns at every run, and the image's own `/etc/codex/config.toml`
+  still answers.
+- **Nothing in CI regenerates the filter files** to see that they are what
+  the generator makes. They are today (a reviewer regenerated them).
+- **Every `--sandbox-upgrade` under Apptainer is a full rebuild**, because
+  the release's number is in the definition file's header. A cost.
+- **A plain upgrade rewrites the launcher and not the Apptainer filters
+  beside the image.** Nothing older than this release has them.
+- **`HTTPS://` in capitals is no https remote for the bash launcher and is
+  one for PowerShell; `https://a@b@host/` is read two ways.** Neither is a
+  URL anybody has.
+- **PowerShell puts the git token into its own environment before the GPU
+  and nesting probes, bash after.** No container is given it either way.
+- **With `net.ipv4.ip_nonlocal_bind=1`**, a second address in one subnet on
+  an interface that is down passes the proxy's rule again. Said in the
+  README.
+
+**Done without asking, which the owner's brief says to ask about first, and
+so put to him now:**
+
+4. **Two refusals are new, both under Apptainer only.** A launch at a
+   terminal, and the listing of logins, without `setsid` (round 1; doctor
+   already called it missing). And a machine whose Apptainer does not give a
+   container a process or an IPC namespace of its own (round 2), at install,
+   at every launch and in doctor: D20's rule, applied to a protection D20
+   did not list. Some clusters are configured that way on purpose, and on
+   those the sandbox now cannot be used at all. The alternative is a warning
+   at every launch.
+5. **Three things a v1.8.1 user can notice, each a fix** (§5.10): a link to a
+   file given to `--sandbox-ro`/`--sandbox-rw` is mounted as its target and
+   refused where its target is; a plain upgrade goes to the `--prefix` and
+   `--src-dir` the install was given; and on Windows a project on a network
+   share is mounted at its own path.
+
+**What was run after round 2's fixes** (the same machine):
+
+- `tools/test.sh build lint unit intg`, in a copy of the merged tree: 174
+  unit and 737 integration tests, 157 of them the PowerShell file, all
+  passing. Lint failed on two shellcheck findings in this round's own lines
+  (a comma in an array, a quoted `$(`); those put right, the build check and
+  lint pass, and the tests that read those lines were run again.
+- The Darwin sweep of the unit and integration tiers: 911 of 911.
+- `tools/test.sh e2e-apptainer`: 54 of 54 on Apptainer 1.4.5. New there: a
+  site configuration put in front of the real apptainer with `-c` (a launch
+  refused for `allow pid ns = no`, and doctor saying so; `mount hostfs = yes`
+  adding nothing to a session), a build whose `%post` leaves a marker in
+  `/tmp` and finds this machine's `/tmp` nowhere, request 21 refused, and
+  `localhost` resolving and reaching a server started in the session.
+  `tools/test.sh e2e`: 76 of 76 against real Docker.
+- The PowerShell file whole under pwsh 7.3.12, 7.4.6 and 7.6.11, and
+  `tests/windows/launcher.ps1` on real Windows under Windows PowerShell 5.1,
+  pwsh 7.3.12 and pwsh 7.6.11, the junction among its new checks.
+- **Each new test against the code without its line:** 24 runs for the
+  Apptainer runtime, 26 for the Docker side, and each PowerShell test, the
+  junction's on Windows. Two did not fail: the valueless credential setting
+  (above), and one half of "no answer is not a pass", where the other
+  namespace's half refuses the same launch. The real-session `ptrace` probe
+  was run against the filter as it was reviewed: "OK" for request 21 there,
+  EPERM now.
+- **Not run:** a real site file or a setuid install (the site settings were
+  given with `apptainer -c` on an unprivileged one); a build beside another
+  user's; the proxy's new rule under the image's node outside the real tier;
+  a link followed by a real Apptainer at a bind's source (the stand-in holds
+  the refusal); real Windows with a real docker; the owner's cluster; a
+  logged-in session.
 
 ## 9. Testing
 

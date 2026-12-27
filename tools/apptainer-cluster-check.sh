@@ -536,7 +536,7 @@ fi
 
 # Flags every container here gets, and how the tools get in when the image
 # could not be built with them.
-BASE_FLAGS=(--containall --no-eval --no-privs --no-mount bind-paths,hostfs)
+BASE_FLAGS=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs')
 TOOL_BINDS=()
 if [ -z "$HAVE_TOOLS" ]; then
     for f in egress-proxy.js egress-relay.js fs-probe.js session-checks.sh; do

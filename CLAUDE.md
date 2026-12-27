@@ -872,6 +872,28 @@ seam must never be a way past a refusal.
   apptainer` after the server was started: the launch found `apptainer`,
   said "started", and the pane's own launch did not. Under Apptainer the
   pane is given the launching shell's `PATH`. Docker's pane is as it was.
+- **A path is resolved to its last component, or it is not resolved.**
+  `resolve_host_path` resolved a directory with `cd && pwd -P` and, for a
+  file, only the directory it is in. So `--sandbox-ro ./notes.txt`, where a
+  session had put a link at that name, was judged as a file in the project
+  and mounted as whatever the link named: `--sandbox-rw ./out.log` got past
+  the refusal that `--sandbox-rw ~/.bashrc` meets, and under Apptainer a
+  link to a login's credentials got past the refusal of the state
+  directory. In v1.8.1 too. The file's own links are followed now, one at a
+  time (there is no `readlink -f` on BSD), and what is judged, mounted and
+  named is the file itself. PowerShell's `Resolve-Path` resolves no link at
+  all, so there it was directories as well (`Resolve-LinkPath`, junctions
+  included).
+- **Where an install went is in its manifest, and the next run has to read
+  it.** `--prefix` and `--src-dir` were honoured by the run that was given
+  them and by no other. The documented upgrade, the plain install command,
+  wrote the new launcher to the default directory and left the old one
+  where `PATH` found it first: this release's launcher fixes would not have
+  reached anybody who installed with `--prefix`. And a run for the second
+  runtime rewrote `src_dir=` to the default, after which Codex's launcher
+  looked for its Dockerfile in the wrong place. In both installers the
+  flag wins, then the manifest, then the default (`remembered_dir`,
+  `Get-InstallDir`).
 - **Two empty strings are equal.** `[ "$latest" != "$current" ] || return`
   skipped the Codex install when the registry could not be reached and
   nothing was installed yet: both were empty. Test for "nothing installed"

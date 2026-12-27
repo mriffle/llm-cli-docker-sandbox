@@ -567,8 +567,8 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
 
 @test "MANUAL.md's Apptainer session is started with the options the launcher uses" {
     local f="$REPO_ROOT/MANUAL.md" launcher="$REPO_ROOT/src/assets/launcher-apptainer.sh"
-    assert_file_contains "$f" 'BASE=(--containall --no-eval --no-privs --no-mount bind-paths,hostfs)'
-    grep -qx 'APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount bind-paths,hostfs)' "$launcher"
+    assert_file_contains "$f" "BASE=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs')"
+    grep -qx "APPTAINER_FLAGS=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs')" "$launcher"
     assert_file_contains "$f" '--net --network=none'
     grep -q -- '--net --network=none --security "seccomp:\$APT_SECCOMP"' "$launcher"
     # The proxy's three options, which are fixed by what is in the image.
