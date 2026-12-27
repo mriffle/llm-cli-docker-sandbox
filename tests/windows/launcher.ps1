@@ -884,7 +884,7 @@ public static class TestReparse {
     [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, "[credential]`n`thelper = `"!f(){ echo username=ada; echo password=everywhere; }; f`"`n[includeIf `"gitdir/i:$slashes/`"]`n`tpath = here.inc`n")
     Set-ProjectConfig $proj "[credential]`n`thelper = $(ConvertTo-GitValue $planted)`n"
     $tree = Get-Tree ([IO.File]::ReadAllText($claude, [Text.Encoding]::UTF8))
-    foreach ($name in @('Invoke-Git', 'Set-ProcessVariable', 'Get-GitCredentialSettings', 'Get-GitCredentialView', 'Get-GitVersionText', 'Get-GitAskDir', 'Get-GitCredential')) {
+    foreach ($name in @('Invoke-Git', 'Set-ProcessVariable', 'Get-GitUrlHost', 'Get-GitUrlUser', 'Get-GitCredentialSettings', 'Get-GitCredentialView', 'Get-GitVersionText', 'Get-GitAskDir', 'Get-GitCredential')) {
         . ([scriptblock]::Create((Get-FunctionText $tree $name)))
     }
     Set-Location $proj

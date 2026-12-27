@@ -617,6 +617,134 @@ ps_argv_lacks() {
     container_env_has "SANDBOX_GIT_TOKEN=second"
 }
 
+@test "ps launcher: the account a remote's own URL names is the one asked for, as git asks and as the bash launcher does" {
+    # https://work@host/... is the other way somebody with two accounts says
+    # whose a project is, and git reads it before any setting. The launcher
+    # dropped the name and asked for the host alone: the store answered with
+    # whichever account it had first, and the session got that one's token.
+    local real
+    real=$(PATH=$(path_excluding "$REPO_ROOT/tests/fixtures/fakebin") command -v git) || skip "git is not installed"
+    ps_install claude
+    assert_success
+    # The bash launcher beside it, in a state directory of its own, so that
+    # the two are asked about the same repository.
+    env -u SANDBOX_STATE_DIR bash "$(installer claude)" --no-path-edit > "$TESTDIR/bash-install.out" 2>&1 \
+        || fail_with "the bash launcher could not be installed: $(cat "$TESTDIR/bash-install.out")"
+    mkdir -p "$TESTDIR/proj" "$TESTDIR/realgit"; ln -s "$real" "$TESTDIR/realgit/git"
+    export PATH="$TESTDIR/realgit:$PATH"
+    cd "$TESTDIR/proj"
+    git init -q . && git remote add origin https://work@example.invalid/x.git
+    git config --global credential.helper store
+    printf 'https://personal:first@example.invalid\nhttps://work:second@example.invalid\nhttps://me%%40corp.example:third@example.invalid\n' > "$HOME/.git-credentials"
+    # What git itself answers for that URL: the test stages what it says.
+    [ "$(printf 'url=https://work@example.invalid/x.git\n\n' | GIT_TERMINAL_PROMPT=0 git credential fill | sed -n 's/^password=//p')" = second ] \
+        || fail_with "git does not pick the account from the URL here; the test proves nothing"
+    # both USER TOKEN WHAT: each launcher hands the session that account.
+    both() {
+        : > "$FAKE_DOCKER_ENV"
+        run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+        assert_success
+        container_env_has "SANDBOX_GIT_USER=$1" || fail_with "PowerShell, $3"
+        container_env_has "SANDBOX_GIT_TOKEN=$2" || fail_with "PowerShell, $3"
+        : > "$FAKE_DOCKER_ENV"
+        run env -u SANDBOX_STATE_DIR bash "$HOME/.local/bin/claude-sandbox" --sandbox-git
+        assert_success
+        container_env_has "SANDBOX_GIT_USER=$1" || fail_with "bash, $3"
+        container_env_has "SANDBOX_GIT_TOKEN=$2" || fail_with "bash, $3"
+    }
+    both work second "the account in the URL"
+    # Before an account that a setting names, as git has it.
+    git config credential.https://example.invalid.username personal
+    both work second "the URL before the setting"
+    # A password in the URL is not part of the name.
+    git remote set-url origin https://work:hunter2@example.invalid/x.git
+    both work second "with a password in the URL"
+    # An address for a name, written as a URL writes it.
+    git remote set-url origin 'https://me%40corp.example@example.invalid/x.git'
+    both me@corp.example third "an encoded name"
+    # A name with a line break or another control character in it is no
+    # name: nothing of it reaches the request, and the setting is what is
+    # left (the store's second account, so that "no name at all" would show).
+    # So is one with an escape that is none.
+    git config credential.https://example.invalid.username work
+    git remote set-url origin 'https://x%0ahost=other.invalid@example.invalid/x.git'
+    both work second "a name with a line break in it"
+    git remote set-url origin 'https://x%09y@example.invalid/x.git'
+    both work second "a name with a tab in it"
+    git remote set-url origin 'https://pers%onal@example.invalid/x.git'
+    both work second "a name with a % that begins no escape"
+    # And with no name in the URL, the setting, as before.
+    git remote set-url origin https://example.invalid/x.git
+    both work second "no name in the URL"
+    git config --unset credential.https://example.invalid.username
+    both personal first "no name anywhere"
+}
+
+@test "ps launcher: a clone's URL below the launch directory names no account for the launch, and doctor prints no account" {
+    local real
+    real=$(PATH=$(path_excluding "$REPO_ROOT/tests/fixtures/fakebin") command -v git) || skip "git is not installed"
+    ps_install claude
+    mkdir -p "$TESTDIR/over/clone" "$TESTDIR/realgit"; ln -s "$real" "$TESTDIR/realgit/git"
+    export PATH="$TESTDIR/realgit:$PATH"
+    git config --global credential.helper store
+    printf 'https://personal:first@example.invalid\nhttps://zzaccount:zztoken@example.invalid\n' > "$HOME/.git-credentials"
+    # Only the origin of the directory the launch is made in says whose it
+    # is, as with credential.<url>.username: above several clones the host
+    # is asked for alone.
+    cd "$TESTDIR/over/clone"
+    git init -q . && git remote add origin https://zzaccount@example.invalid/x.git
+    cd "$TESTDIR/over"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_USER=personal"
+    container_env_has "SANDBOX_GIT_TOKEN=first"
+    # In the clone itself it is that account, and doctor says a credential is
+    # there without naming whose, or the token.
+    cd "$TESTDIR/over/clone"
+    : > "$FAKE_DOCKER_ENV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_USER=zzaccount"
+    container_env_has "SANDBOX_GIT_TOKEN=zztoken"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_success
+    assert_output_contains 'available for example.invalid'
+    refute_output_contains 'zzaccount'
+    refute_output_contains 'zztoken'
+}
+
+@test "ps launcher: the account in a remote's URL is for that remote's host, and no other host is asked for it" {
+    # A launch only ever asks about the host of its own origin, so the
+    # function is asked directly: it is given a host, and the URL's account
+    # is no account on another one.
+    local real
+    real=$(PATH=$(path_excluding "$REPO_ROOT/tests/fixtures/fakebin") command -v git) || skip "git is not installed"
+    ps_install claude
+    mkdir -p "$TESTDIR/proj" "$TESTDIR/realgit"; ln -s "$real" "$TESTDIR/realgit/git"
+    export PATH="$TESTDIR/realgit:$PATH"
+    cd "$TESTDIR/proj"
+    git init -q . && git remote add origin https://work@example.invalid/x.git
+    git config --show-scope --get remote.origin.url >/dev/null 2>&1 || skip "this git does not say whose a setting is"
+    git config --global credential.helper store
+    printf '%s\n' 'https://personal:first@example.invalid' 'https://work:second@example.invalid' \
+        'https://alice:a-token@other.invalid' 'https://work:w-token@other.invalid' > "$HOME/.git-credentials"
+    cat > "$TESTDIR/ask.ps1" <<'EOF'
+param([string]$Launcher)
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Launcher, [ref]$null, [ref]$null)
+foreach ($name in @('Invoke-Git', 'Set-ProcessVariable', 'Get-GitUrlHost', 'Get-GitUrlUser', 'Get-GitCredentialSettings',
+        'Get-GitCredentialView', 'Get-GitVersionText', 'Get-GitAskDir', 'Get-GitCredential')) {
+    $fn = $ast.Find({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq $name }, $true)
+    if (-not $fn) { throw "the launcher has no function $name" }
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+foreach ($h in @('example.invalid', 'other.invalid')) { "{0}={1}" -f $h, ((Get-GitCredential $h) -join ':') }
+EOF
+    run "$PWSH" -NoProfile -File "$TESTDIR/ask.ps1" "$LAUNCHER"
+    assert_success
+    assert_output_contains 'example.invalid=work:second'
+    assert_output_contains 'other.invalid=alice:a-token'
+}
+
 @test "ps launcher: --sandbox-git above clones of two hosts gives each its own credential" {
     ps_install claude
     mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"

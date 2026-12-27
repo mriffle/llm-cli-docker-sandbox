@@ -334,6 +334,43 @@ function Get-GitUrlHost {
     return $h
 }
 
+# The account a remote's URL names (https://work@host/...), or nothing; the
+# mirror of git_url_user in the shell launcher. git asks its helpers for that
+# account, and so must the launcher: asked for the host alone, a store answers
+# with whichever account it has first, and a session is handed another
+# account's token. Decoded as git decodes it (an address for a name is written
+# me%40example.com), and without a password that follows it. The URL is the
+# project's to write, and the name goes into the request on a line of its own:
+# one with a control character in it is no name.
+function Get-GitUrlUser {
+    param([string]$Url)
+    if ($Url -notmatch '^https?://') { return '' }
+    $authority = (($Url -replace '^https?://', '') -split '/')[0]
+    $at = $authority.IndexOf('@')
+    if ($at -lt 0) { return '' }
+    $u = $authority.Substring(0, $at)
+    $colon = $u.IndexOf(':')
+    if ($colon -ge 0) { $u = $u.Substring(0, $colon) }
+    # A % that does not begin two hexadecimal digits is no escape, and what
+    # it would decode to is nobody's name.
+    if ($u -match '%(?![0-9A-Fa-f]{2})') { return '' }
+    # Byte for byte, as the shell launcher's printf does it: an escape is one
+    # byte of the name as UTF-8, and need not be a whole character.
+    $raw = [System.Text.Encoding]::UTF8.GetBytes($u)
+    $bytes = [System.IO.MemoryStream]::new()
+    for ($i = 0; $i -lt $raw.Length; $i++) {
+        if ($raw[$i] -eq 0x25) {
+            $bytes.WriteByte([Convert]::ToByte([System.Text.Encoding]::ASCII.GetString($raw, $i + 1, 2), 16))
+            $i += 2
+        } else {
+            $bytes.WriteByte($raw[$i])
+        }
+    }
+    $name = [System.Text.Encoding]::UTF8.GetString($bytes.ToArray())
+    if (-not $name -or $name -match '\p{Cc}') { return '' }
+    return $name
+}
+
 # The hosts a credential could be forwarded for; the mirror of git_find_hosts
 # in the shell launcher. A repository answers for itself. A directory with no
 # origin at all is taken to be an umbrella over several clones, and the hosts
@@ -534,9 +571,17 @@ function Get-GitCredential {
     }
     try {
         $dir = Get-GitAskDir
-        # Whose account the project belongs to: the one setting taken from the
-        # repository as well, because it only names somebody.
-        $user = (Invoke-Git { & git config --get-urlmatch credential.username "https://$GitHost" 2>$null } | Out-String).Trim()
+        # Whose account the project belongs to. The remote's own URL may say
+        # (Get-GitUrlUser), and git reads that first: so does this, for the
+        # origin of the directory the launch is made in. Otherwise the one
+        # setting taken from the repository as well, because it only names
+        # somebody.
+        $user = ''
+        $origin = (Invoke-Git { & git config --get remote.origin.url 2>$null } | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $origin -and ((Get-GitUrlHost $origin) -ceq $GitHost)) { $user = Get-GitUrlUser $origin }
+        if (-not $user) {
+            $user = (Invoke-Git { & git config --get-urlmatch credential.username "https://$GitHost" 2>$null } | Out-String).Trim()
+        }
         $ask = "protocol=https`nhost=$GitHost`n"
         if ($user -and $user -notmatch '[\r\n]') { $ask += "username=$user`n" }
         # The empty value first, so that no helper is asked twice. Then the
