@@ -8,6 +8,18 @@
 > Line numbers refer to v1.5.2 and are approximate (`~`). The launcher has
 > roughly doubled since; find the function by name before editing.
 >
+> **Status now (2026-12-27).** Everything this plan sets out, through M2, is
+> built, on the branch `apptainer-runtime`. Nothing is merged or released.
+> What follows this paragraph is a dated log, oldest first, kept as the
+> record of how it got here: its early entries say things that were true
+> then ("nothing has been implemented", "50 and 49 rules"). **Where the log,
+> or a design section below, and the code differ, the code and `CLAUDE.md`
+> are right**; each design section in §5 ends with an "As built" part for
+> that reason. Six reviews followed the build (§8.5 to §8.10). The owner's
+> condition for a merge is a clean run of a fresh reviewer on the code as it
+> will be merged (§8.10). Still his: the nine questions in §8.9, a rerun on
+> his cluster, a read of the user-facing wording, and the word to release.
+>
 > **Status, 2026-12-18 (repository at v1.8.0).** The §7 spike has been run and
 > its results are in §3.1. The make-or-break question passed: both agents work
 > through the proxy. Three things in the original plan were wrong and are
@@ -248,7 +260,22 @@
 > change for cmd.exe split a word with a comma typed in a PowerShell window.
 > All fixed. No sixth round was started: the brief says to stop here and tell
 > the owner what keeps turning up, and §8.9 ends with that. Nine matters are
-> with the owner (§8.9). Nothing is released.
+> with the owner (§8.9).
+>
+> **Reviewed a sixth time (2026-12-27), in two parts, and §8.10 is the
+> record.** Round 5's fixes alone: "I would release with this commit as it
+> stands", and six small things, fixed. And the code as code, which the owner
+> asked for out of concern for what the rounds had left behind: "Code quality
+> should not hold the release"; what there is, is rules written in two
+> places and kept in step by hand, doctor deciding again what a launch
+> decides, comments that tell an incident and not a rule, and filing. The
+> owner said to fix what the two found and to go on reviewing and fixing
+> until a run is clean. What changes no behaviour is done: the comments say
+> the rule and the leftovers are gone. And on his word (D41) what the
+> launcher and the installer both need is now written once, in two files
+> the build splices into both, with a test that it stays once. **His
+> condition for a merge is a clean run of a fresh reviewer on the code as
+> it will be merged**; that run has not been made. Nothing is released.
 
 ---
 
@@ -344,6 +371,7 @@ decision owed: GPU passthrough (§5.6) and login profiles (§5.3).
 | D39 | **`--sandbox-git` and doctor say so when they pass over a credential helper that the repository itself sets**, in both launchers. Two lines after the result: that the repository's `credential.helper` is not used for the host because a session can change it, and to set it in the global git configuration instead. Decided 2026-12-24. | Owner's answer ("Yes add it to those") to the question §8.6 and §8.7 had left with him. Somebody who set such a helper on purpose, and had it working in v1.8.1, otherwise sees only "no credential stored" after the upgrade. The implementer's, not his: it is also said when a helper of the user's own answered, because that may be another account's than the repository's gave; and it is not said when the token came from the environment or from `gh`, which were asked before any helper in v1.8.1 too, nor for a helper under another host's URL. |
 
 | D40 | **On Windows, a `docker`, `git` or `gh` that is a batch file is refused**, by the launchers and by the installer, naming the file. Decided 2026-12-26. | Owner's decision ("refuse a batch-file docker, git or gh"), over only documenting it. The audit of §8.8 ran it: with a `docker.cmd` on `PATH`, a git name planted in a project ran a command on the host under PowerShell 7.6, because cmd.exe takes a batch file's arguments apart by rules that 7.3's escaping does not cover. It is the hole D38 exists to close, by another door. The implementer's, not his: help and the version are not held up; doctor is refused like a launch, since it hands `gh` the remote's host; the installer refuses an install and only reports under `-Check`, and `-Uninstall` goes on, since nothing the installer passes comes from a project; an alias is followed to what it names, and a PowerShell function of that name passes. |
+| D41 | **The rules that the launcher and the installer both carry are written once**, in a file the build splices into both, before the release and not after it. Decided 2026-12-27. | Owner's decision ("I want the shared-include refactor done now"), asked after the sixth review's reading of the code as code (§8.10), which found the same rule kept in two places by hand to be what most of §8.9's rounds had tripped over, and had put the cure after the release. He also asked for that review ("I'm concerned about scar tissue left behind in the code from all these rounds of incremental fixes"), said to fix what it and the review of round 5's fixes found and to "proceed with the fix and review cycle until clean", and set the condition for a merge: "Before we merge this into main, we need a clean code review subagent run." Which rules are made one, under which names, and that the two other structural findings of that review (doctor deciding again what a launch decides; one way of starting a container) wait until after the release, are the implementer's (§2.3). |
 
 ### 2.3 Settled by the implementer, not by the owner
 
@@ -1027,6 +1055,30 @@ implementer's:
     has it**, which is never printed (it asks the manifest it has just
     removed). Printing it changes what a v1.8.1 user sees at every
     uninstall, and a parity test holds that output whole.
+- **In the sixth review (§8.10).** On the same footing:
+  - **Which rules D41's include makes one**: those that were the same code
+    on both sides, and four that differed only by a name or by one line.
+    Rules that have two shapes (deleting a login through a link, the login
+    lock, `private_dir`, which option Apptainer refuses) are left as two:
+    making them one is a change to what one side does, and is not a move.
+    The installer's probe gained the launcher's one more line with the
+    move, and reads its answer by name, so that line changes nothing there.
+  - **The names kept**: the launcher's, in both languages but for
+    `Get-SandboxUser` and `Compare-SandboxVersion`, which say what they are.
+  - **The other two structural findings wait for the release**: doctor and
+    a launch from one source, and one way of starting a container. Each
+    touches every check or every container start, and the owner's answer
+    named the include.
+  - **A relative name in the manifest removes nothing at `--uninstall`**,
+    where round 5 fell back to the default places. The image, the manifest
+    and Apptainer's files go as always.
+  - **A link that cannot be followed is named and left**, whatever the
+    reason it cannot be: closed, below something closed, not mounted here,
+    or dangling. A dangling one could be removed, and cannot be told from
+    one whose far end is only out of sight.
+  - **A container that never answers the nesting probe is the filter's
+    failure**, not the machine's: it is started with that filter and with
+    nothing else that the ordinary check has not already passed.
 
 ## 3. What was measured (evidence)
 
@@ -1932,6 +1984,14 @@ existing tests.
 
 ### 5.6 Launcher: the Apptainer run path (M2)
 
+The numbered steps are the design as it was written before M2 was built.
+"As built", after them, and the code are right where they differ, and they
+differ in five places: the lock is a file beside the session directory, not
+in it (§10); the environment is cut down by un-exporting, not by unsetting;
+a path goes to `--mount` as a line of CSV, in which a quote is doubled;
+`--no-mount` names `hostfs` as well (§8.9); and only EXIT has a trap that
+cleans up, with INT and QUIT trapped to nothing and TERM and HUP left alone.
+
 The launcher cannot `exec`, because it must own the proxy's lifetime.
 
 1. **Sweep** stale session dirs. **Not by PID liveness**: PIDs are reused, and
@@ -2614,6 +2674,11 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
     delete. v1.8.1 asked the question without it.
   - `SANDBOX_RUNTIME` set to a name that is no runtime stops a launch, and
     says which names there are. v1.8.1 did not read the variable.
+- **From the sixth review (§8.10):**
+  - PowerShell's `-Uninstall -Purge -Quiet` names the volumes it is about to
+    delete, as bash's does since §8.9. v1.8.1 asked without them.
+  - `--uninstall` of an install that v1.8.1 recorded by a relative name
+    removes nothing by the manifest's two paths, in the usual places either.
 - **From M2, and each held by a test that names it**
   (`tests/integration/docker-differences.bats`):
   - `--sandbox-help` has every line it had, in order, and more: two
@@ -4368,6 +4433,214 @@ last two reviewers of the Apptainer runtime both said so in those words.
 CI for round 5's fixes: run 52120139675 on `e4dee8d`, all six jobs green at
 the first try.
 
+### 8.10 The sixth review (2026-12-27): round 5's fixes, and the code as code
+
+The owner read §8.9's end and asked for two things. A review of round 5's
+fixes alone, which nobody independent had read. And, in his words, "an
+independent fresh code review before a release that looks at code quality,
+I'm concerned about scar tissue left behind in the code from all these
+rounds of incremental fixes." He also set the condition for a merge: "Before
+we merge this into main, we need a clean code review subagent run." Neither
+of these two reviews is that run: fixes follow both. It is made on the code
+as it will be merged, by a reviewer that has seen none of it.
+
+Two reviewers, of the branch at `cdd3744`, neither of which had seen the
+work, both read-only.
+
+#### Round 5's fixes (`bf77102`)
+
+**The verdict.** "Yes, I would release with this commit as it stands. Every
+change does what it says for the case it names, each headline test fails
+without its fix, and I found nothing that reaches the host or that changes a
+v1.8.1 Docker user's experience beyond §5.10." Six small things, each to fix
+afterwards in the reviewer's view; two of them new in that commit. Each
+change was undone in a copy and its test run; v1.8.1's launcher and this
+tree's were run side by side for twelve typed lines under pwsh 7.4.6 and
+seven under 7.3.12 and 7.6.11; the nested filter was tried on a real Apptainer.
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| The note about a directory "recorded by a relative name" was printed when `--prefix` or `--src-dir` named the directory too, and then said it "names no place from here" directly above the line that updated the launcher there. New in round 5. | Run. | A directory that is given is not said to be anything. |
+| With a relative name in the manifest, `--uninstall` fell back to the usual places and removed a Dockerfile and a launcher there that are nobody's but the user's. New in round 5; needs a v1.8.1 install with a relative directory and such files. | Run. | Nothing is removed for a relative name, the usual places included. |
+| PowerShell's `-Uninstall -Purge -Quiet` asked its question without the list, as bash's did until round 5; the record of that fix did not say it was bash's alone. In v1.8.1 too. | Run, old and new side by side. | The list goes straight to the error stream. |
+| A nested filter file that is gone, empty or not JSON was refused as "user namespaces may be switched off", and doctor ended 0 for it; round 5 knew one form of a damaged file, `{}`. | Run, on Apptainer 1.4.5. | A container that never answers was not started, and that is said of the filter; doctor fails for it. Only a container that answered and then could not make a namespace is the machine's. |
+| A login's link whose far end cannot even be seen (below a closed directory, or scratch space not mounted here) was not in the purge's list and not mentioned; the README, since round 5, said such a link "is left, and said to be". | Run. | Every link that leads to no directory from here is named and left. |
+| Seven lines of round 5 that no test held. | Each taken out in a copy. | Six have a test now; the seventh was redundant and is gone. |
+
+Left as it is: `{"defaultAction":"SCMP_ACT_ALLOW"}` for a filter file passes
+the check, which asks whether a filter is in force and not which one. The
+file is the user's own.
+
+#### The code as code
+
+**The verdict.** "Code quality should not hold the release. Function by
+function the code is sound: no dead branches, no stale names, every test
+seam used, and no pre-7.3 PowerShell code left." The scar tissue is of four
+kinds, "none of them rot":
+
+1. **Copies kept in step by discipline.** Fourteen rules are written in the
+   launcher and again in the installer (the flags a container is started
+   with, the oldest Apptainer, `mode_private`, the report a container makes
+   of itself, the login lock, and so on), and thirteen pairs in PowerShell's
+   installer library and launcher, eight of them new on this branch. Most
+   are identical today, some under two names (`path_mode` and `file_mode`,
+   `state_dir` and `manifest_dir`). The one that has drifted is deleting a
+   login through a link, which the two sides judge by different rules.
+   Almost nothing would notice a copy drifting. `tools/build.sh` has the
+   `@include` that would make each pair one, and it is not used for this.
+   This is the structure behind what §8.9 calls "the round before".
+2. **Doctor works out again what a launch has decided**, in a parallel
+   form: the image's five checks, the terminal, the filter (asked in four
+   places), the GPU. The cure is already in the code, where a function
+   returns a reason that the launch refuses with and doctor prints
+   (`workdir_refusal`, `apptainer_mount_refusal`).
+3. **Comments that tell the incident and not the rule**: about one comment
+   line in ten, some 80 blocks across `src/`. Most still carry the reason;
+   in perhaps a third the rule is under the story. Five are stale.
+4. **Filing.** Tests appended by review round, two sections of
+   `powershell.bats` named for one; CLAUDE.md's bug list at 96 entries with
+   no headings; this plan's status block a dated log of 249 lines whose
+   first paragraph says nothing has been built; and about ten lines in the
+   two that become false at the merge.
+
+Smaller, and structural: starting a container is a sequence over a dozen
+shell globals, written out at eight sites, and the secret is kept out of
+the other containers by the order of calls; descriptors 5 to 9 are numbers
+with no table, and `6>&- 8>&- 9>&-` is typed ten times; the bash and
+PowerShell twins point at each other one way only; three PowerShell
+functions return part of their answer in script variables; the proxy's
+"is this address the machine's own" is one decision told as five incidents;
+`tools/apptainer-cluster-check.sh` is a script from before M1 kept half
+current.
+
+What it said to leave alone: the functions that return a reason for both a
+launch and doctor; `tests/unit/launcher-env.bats`; the parity tests against
+v1.8.1's own launcher; the agent hooks; `tools/gen-def.sh` whole; the
+self-checks in `tools/gen-seccomp.sh`; the stand-ins refusing a container
+that lacks a protection.
+
+**What it would do before a release** is only what cannot change behaviour:
+the lines that become false at the merge; the two test headers; a table of
+the launcher's descriptors, as a comment; and, if wanted, one test that the
+identical copies are still identical. **Everything else after it**, each as
+its own piece of work with its own review, the shared include first.
+
+**What the owner said, and what was done.** "Fix the issues found by the
+latest reviewers, then proceed with the fix and review cycle until clean."
+That lifts §8.9's stop after five rounds. Of this review's findings, what
+changes no behaviour was done at once, in three pieces that touched
+different files, each checked by its own means:
+
+- **The comments.** About 65 blocks in the bash launchers, the installers'
+  library, the proxy and the tools, and 23 in PowerShell, now say the rule
+  in the present tense; the incident each one told is in CLAUDE.md or this
+  plan, and none was cut that is recorded nowhere else. The stale ones are
+  corrected. Two were added: a table of the launcher's descriptors, and the
+  proxy's "is this address the machine's own" stated once, as three
+  questions in order. A script strips whole-line comments and blank lines
+  from each file as it was and as it is, and compares the rest: nothing but
+  comments changed, in any of them.
+- **The copies.** `tests/unit/copies.bats` holds twelve groups of rules that
+  are written in the launcher and again in the installer, in bash and in
+  PowerShell, by comparing their code; where two copies differ by one known
+  line (the name of a helper, one line of the probe), it holds the rest and
+  names the line. Eighteen single changes to one copy each failed the test
+  that names the rule. CLAUDE.md has a new section listing every such rule
+  and its twin, the ones nothing holds and the bash and PowerShell pairs
+  among them.
+- **Filing and leftovers.** Six switches of the stand-ins that nothing set
+  are gone, with one helper that nothing called and two names the proxy
+  exported and nothing imported. The Apptainer stand-in's header says what
+  it promises and what it refuses unasked, and groups its 53 switches by
+  what they stage. The two test sections named for review rounds are named
+  for what they test; the list of test names is unchanged. This plan has a
+  "Status now" above its log, and §5.6 and Appendix B say where the code
+  has left their text behind.
+
+**The copies made one (D41).** Asked whether the restructuring should wait
+for the release, as the reviewer had it, the owner said: "I want the
+shared-include refactor done now." So what the installer and the launcher
+both need is written once, in `src/lib/shared.sh` and `src/ps/shared.ps1`,
+and the build splices each into both sides:
+
+- bash: `APPTAINER_MIN`, `APPTAINER_FLAGS`, `apptainer_version`,
+  `singularity_version`, `sidecar_get`, `probe_field`, `sif_path`,
+  `mode_private`, and four that had two names or two texts: `path_mode`
+  (the installer's `file_mode` is gone), `host_arch` (`apptainer_arch`),
+  `apptainer_probe_script` (`__probe_script`; the installer's now asks the
+  one thing more that the launcher's did, and does not read the answer),
+  and `profile_valid`, which the installer had written out in two loops.
+- PowerShell: `Get-SandboxUser` (the launcher's `Get-User` is gone),
+  `Get-NameHash`, `Get-VolumeUser`, `Get-ImageUser`,
+  `Compare-SandboxVersion` (the installer's `Compare-Version`),
+  `Get-PowerShellVersion`, `Get-PwshVersion`, the oldest PowerShell,
+  `Get-BatchFile`, `Test-ProfileName`. Two of these were written
+  differently on the two sides. The hash that names a volume was run both
+  ways over 623 account names, under three PowerShells, and never differed:
+  a volume's name depends on it, and a login with it.
+
+**How it is known to have changed nothing.** Every function of each built
+installer and of the launcher it carries was listed before and after, in
+the form the interpreter itself gives, and compared. In bash the two
+launchers are the same function for function; the two installers differ in
+98 lines, which are the three names that went, the four that came, their
+eight callers, the probe's one line and the two loops. In PowerShell the
+differences are the two renames with their nine callers, the two functions
+that took the launcher's wording, and the installer's call to
+`Test-ProfileName`. `tests/unit/copies.bats` now holds the new state in
+place of comparing copies: each shared name is defined in its file and
+nowhere else under `src/`, both sides include it, and it has nothing in it
+that runs. Fourteen single changes (a second copy, an include taken out, an
+old name put back, a command added to the shared file) each failed it.
+
+**Not done:** the two other structural findings, doctor and a launch given
+one source for each check, and one way of starting a container in place of
+eight. They were not part of the owner's answer and stay for after the
+release (§2.3). Still two texts, and listed as such in CLAUDE.md: the state
+directory's two names, `private_dir`, deleting a login through a link, the
+login lock, and the others of that list.
+
+**Left for the merge itself:** CLAUDE.md's opening lines say the runtime "is
+being added on the branch" and that CI is started by hand there. They are
+true until the merge and false after it.
+
+**Tripped over by the quality reviewer, and not pursued by it.** None
+changed: `apptainer_mount_recheck` passes over the project when the test
+seam `SANDBOX_FAKE_PWD` is set; the nesting and GPU probes do not let go of
+the lifeline in their command substitutions, for the few seconds they take;
+the refusal for an image with no Apptainer in it is made inside the tmux
+pane and not before it; the installer's rule for a link to something the
+home directory is in compares by name above the directory itself, where the
+launcher's compares by file at every level (a home mounted under two names).
+
+**What was run** (the same machine):
+
+- **After the fixes and the cleanup, before the include:** the whole of it
+  in a copy. `tools/test.sh build lint unit intg`: the build check and lint
+  pass; 194 unit and 819 integration tests, 174 of them the PowerShell
+  file. The Darwin sweep: 1,013 of 1,013. `tools/test.sh e2e-apptainer`: 57
+  of 57 on Apptainer 1.4.5. `tools/test.sh e2e`: 76 of 76 against real
+  Docker. That is the state the include is measured against.
+- **Each new test of the fixes against the code without its line:** 14
+  lines taken out, one at a time. Twelve tests failed at once. Of the other
+  two lines, one was redundant and is gone, and one was given a test, which
+  then failed without it.
+- **The bash include, in its own tree:** lint, 193 unit and 819 integration
+  tests, the Darwin sweep 1,012 of 1,012, the real-Apptainer tier 57 of 57
+  and the real-Docker tier 76 of 76, which installs v1.8.1 and upgrades to
+  this tree. One unit test failed at first, for calling a function by the
+  name that went, and was corrected.
+- **The PowerShell include, in its own tree:** lint; the PowerShell file 174
+  of 174 under each of pwsh 7.3.12, 7.4.6 and 7.6.11; and
+  `tests/windows/launcher.ps1` on real Windows under Windows PowerShell 5.1,
+  pwsh 7.3.12 and pwsh 7.6.11.
+- **The two together, as committed:** `tools/test.sh build lint unit intg`
+  in a copy: 194 unit and 819 integration tests, all passing; the Darwin
+  sweep 1,013 of 1,013. The real tiers and the other two PowerShells were not run
+  again on the two together: neither half touches a file the other's runs
+  read. CI runs all of it on the two together.
+- **Not run:** what §8.9 lists, unchanged.
+
 ## 9. Testing
 
 - **Fake `apptainer`** (`tests/fixtures/fakebin/apptainer`), modelled on the fake
@@ -4903,7 +5176,9 @@ json.dump(out, open(dst, "w"), indent=1)
 ```
 
 That gives 50 rules for amd64 and 49 for arm64, and with step 6's 35 for
-`ioctl`, 85 and 84.
+`ioctl`, 85 and 84. (As built now: 99 and 98 in the session profiles, where
+`ptrace` has 22 rules for its 9 and `seccomp` one of its own, both from
+§8.9; 75 and 74 in the nested ones, which have neither.)
 
 Measured result under the amd64 profile: node 24, python 3, git, cargo, gcc,
 npm, pip, the native Claude Code binary and Codex work; `unshare`, `mount`,
