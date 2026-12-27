@@ -1432,6 +1432,60 @@ runtime is named:
     refute_output_contains 'volumes'
 }
 
+@test "--purge of a login that is a link deletes what the link leads to, and says which" {
+    # A login kept on scratch space, by a home with a quota. `rm -rf` of the
+    # name took the link away and nothing else: "removed", the manifest gone,
+    # and the credentials still at the far end with nothing left to name them.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    mkdir -p "$TESTDIR/scratch"
+    mv "$(STATE)/claude-config" "$TESTDIR/scratch/login"
+    ln -s "$TESTDIR/scratch/login" "$(STATE)/claude-config"
+    echo token > "$TESTDIR/scratch/login/.credentials.json"
+    # Left read-only by a session, at the far end too.
+    mkdir "$TESTDIR/scratch/login/ro" && : > "$TESTDIR/scratch/login/ro/f" && chmod 500 "$TESTDIR/scratch/login/ro"
+    local far; far=$(cd "$TESTDIR/scratch/login" && pwd -P)
+    FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes
+    assert_success
+    assert_output_contains "    $(STATE)/claude-config, a link to $far, which is deleted with it"
+    assert_output_contains "removed $(STATE)/claude-config, and $far, which it was a link to"
+    [ ! -e "$TESTDIR/scratch/login" ] || fail_with "the login is still there: $(ls -A "$TESTDIR/scratch/login")"
+    [ ! -L "$(STATE)/claude-config" ] && [ ! -e "$(STATE)" ] || fail_with "left under $(STATE): $(ls -A "$(STATE)" 2>/dev/null)"
+    [ -d "$TESTDIR/scratch" ] || fail_with "the directory the login was in went with it"
+}
+
+@test "--purge does not say a login is removed when what its link leads to could not be" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    # A link to the home directory itself is no login, whatever its name:
+    # nothing is taken away, and nothing is said to have been.
+    rmdir "$(STATE)/claude-local" 2>/dev/null || rm -rf "$(STATE)/claude-local"
+    ln -s "$HOME" "$(STATE)/claude-local"
+    : > "$HOME/keep-me"
+    FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes
+    assert_output_contains "could not remove $(cd "$HOME" && pwd -P), which $(STATE)/claude-local is a link to"
+    refute_output_contains "removed $(STATE)/claude-local"
+    [ -e "$HOME/keep-me" ] || fail_with "the home directory was emptied"
+}
+
+@test "--purge does not empty the directory the logins are kept in, by a link to it under a login's name" {
+    # Kept outside the home directory, as XDG_DATA_HOME allows: the other
+    # agent's login is in there.
+    export XDG_DATA_HOME="$TESTDIR/data"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    assert_success
+    local state="$TESTDIR/data/agent-sandbox/apptainer"
+    echo token > "$state/codex-config/auth.json"
+    rm -rf "$state/claude-local"
+    ln -s "$state" "$state/claude-local"
+    FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes
+    assert_output_contains "$state/claude-local, a link to $(cd "$state" && pwd -P), which is no login and is left as it is"
+    assert_output_contains "could not remove $(cd "$state" && pwd -P), which $state/claude-local is a link to"
+    [ -s "$state/codex-config/auth.json" ] || fail_with "the other agent's login went with it"
+}
+
 @test "--purge keeps a login that a session is running under, and what that session shares, and says so" {
     command -v flock >/dev/null 2>&1 || skip "no flock here"
     FAKE_APPTAINER=1 run_install claude --runtime apptainer
@@ -1522,6 +1576,72 @@ runtime is named:
     run bash "$(installer claude)" --uninstall --purge --yes
     [ "$(printf '%s\n' "$output" | sed 's/[0-9]\{4\}-[0-9T:-]*Z//g')" = "$(printf '%s\n' "$old" | sed 's/[0-9]\{4\}-[0-9T:-]*Z//g')" ] \
         || fail_with "differs from v1.8.1: $(diff <(printf '%s\n' "$old") <(printf '%s\n' "$output"))"
+}
+
+@test "codex: --uninstall takes Codex away through a link, where its directory is one" {
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    assert_success
+    mkdir -p "$TESTDIR/scratch/codex-programs/1.2.3/bin"
+    echo program > "$TESTDIR/scratch/codex-programs/1.2.3/bin/codex"
+    rm -rf "$(STATE)/codex-bin"
+    ln -s "$TESTDIR/scratch/codex-programs" "$(STATE)/codex-bin"
+    local far; far=$(cd "$TESTDIR/scratch/codex-programs" && pwd -P)
+    FAKE_APPTAINER=1 run_install codex --uninstall
+    assert_success
+    assert_output_contains "removed $(STATE)/codex-bin, and $far, which it was a link to"
+    [ ! -e "$TESTDIR/scratch/codex-programs" ] || fail_with "Codex is still at the far end of the link"
+    [ ! -L "$(STATE)/codex-bin" ] || fail_with "the link is still there"
+}
+
+@test "--check --runtime docker on an install that is Apptainer's alone says Docker is not set up" {
+    # Section 2.3: the runtime that is named is reported when it is not set
+    # up. Apptainer's direction did; Docker's said nothing and ended 0.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    FAKE_APPTAINER=1 run bash "$(installer claude)" --check --runtime docker
+    assert_status 1
+    assert_output_contains '  Docker runtime      not set up'
+    assert_output_contains "install/claude.sh | bash"
+    # With no runtime named the report is the install's own, as before.
+    FAKE_APPTAINER=1 run bash "$(installer claude)" --check
+    refute_output_contains 'Docker runtime'
+    FAKE_APPTAINER=1 run bash "$(installer claude)" --check --runtime all
+    assert_status 1
+    assert_output_contains '  Docker runtime      not set up'
+}
+
+@test "--uninstall takes away the Dockerfile that a failed Docker build left on an install that was Apptainer's alone" {
+    # A plain run writes the Dockerfile before it builds. The build failed,
+    # the manifest stayed as it was, naming no Docker, and --uninstall left
+    # the file and the directory it is in.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    FAKE_DOCKER_BUILD_RC=1 run bash "$(installer claude)" --no-path-edit
+    [ "$status" -ne 0 ] || fail_with "the Docker build did not fail; the test proves nothing"
+    assert_file_exists "$(DF)"
+    [ "$(manifest_value runtimes)" = apptainer ] || fail_with "runtimes=$(manifest_value runtimes)"
+    FAKE_APPTAINER=1 run bash "$(installer claude)" --uninstall
+    assert_success
+    assert_file_missing "$(DF)"
+    [ ! -e "$HOME/claude-sandbox" ] || fail_with "left in the source directory: $(ls -A "$HOME/claude-sandbox")"
+    # A Dockerfile of somebody's own in that place is not the installer's.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    printf 'FROM debian:12\n' > "$(DF)"
+    FAKE_APPTAINER=1 run bash "$(installer claude)" --uninstall
+    assert_success
+    assert_file_exists "$(DF)"
+}
+
+@test "the installer says so when script is not installed, and installs all the same" {
+    # A launch whose output is redirected does without it; one at a terminal
+    # is refused. Whoever installs should hear of it then.
+    FAKE_APPTAINER=1 PATH="$(path_without script)" run bash "$(installer claude)" --runtime apptainer --no-path-edit
+    assert_success
+    assert_output_contains 'warning: `script` is not installed'
+    assert_output_contains 'cannot be started at a terminal without it'
+    command -v script >/dev/null 2>&1 || return 0
+    FAKE_APPTAINER=1 run bash "$(installer claude)" --runtime apptainer --no-path-edit --force
+    refute_output_contains '`script` is not installed'
 }
 
 @test "--uninstall on a machine with both removes both, and --purge names volumes and directories" {

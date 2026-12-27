@@ -7,11 +7,13 @@
 # difference it is here for named, required to be present, and taken out
 # before the comparison.
 #
-# There are three here:
+# There are four here:
 #   --sandbox-help          describes two more flags and three more variables
 #   --sandbox-doctor        says one line about the Apptainer runtime, on Linux
 #   a tmux session's pane   is handed three more settings, each of them empty
-# And a fourth that needs the real git, and is in tests/unit/launcher-lists.bats:
+#   doctor, SANDBOX_NO_GIT  says git is switched off, where it listed an identity
+#                           and a credential that the launch would not pass
+# And a fifth that needs the real git, and is in tests/unit/launcher-lists.bats:
 #   --sandbox-git, doctor   run no credential helper that the project itself names
 # and say that they passed one over, which is at the end of launcher.bats.
 
@@ -109,6 +111,31 @@ ADDED
     same_except doctors_apptainer_line codex --sandbox-doctor
     unset SANDBOX_NO_UPDATE_CHECK
     FAKE_UPSTREAM_VERSION=99.0.0 same_except doctors_apptainer_line claude --sandbox-doctor
+}
+
+# With SANDBOX_NO_GIT set, the one line doctor says of git now, put back to
+# the two that v1.8.1 said in its place for this identity and this remote.
+doctors_git_off() {
+    doctors_apptainer_line | awk '
+        $0 == "  git                 switched off for this launch (SANDBOX_NO_GIT): no identity and no credential is passed" {
+            print "  git identity        Ada Lovelace <ada@example.com>"
+            print "  git credential      available for github.com — forward with --sandbox-git"
+            next
+        }
+        { print }'
+}
+
+@test "differences: with SANDBOX_NO_GIT set, doctor says git is switched off, and is otherwise v1.8.1's" {
+    # v1.8.1 listed the identity and the credential all the same, though the
+    # launch it reported on would pass neither.
+    export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL="ada@example.com"
+    export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
+    SANDBOX_NO_GIT=1 same_except doctors_git_off claude --sandbox-doctor
+    grep -q '^  git                 switched off for this launch' "$TESTDIR/new.record" \
+        || fail_with "this tree's doctor did not say git is switched off"
+    grep -q '^  git identity        Ada Lovelace <ada@example.com>$' "$TESTDIR/old.record" \
+        || fail_with "v1.8.1 did not list the identity; the test proves nothing"
+    SANDBOX_NO_GIT=1 same_except doctors_git_off codex --sandbox-doctor
 }
 
 @test "differences: the line is there when docker is not, and doctor still stops where it did" {

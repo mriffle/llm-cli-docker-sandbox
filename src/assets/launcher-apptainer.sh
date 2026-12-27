@@ -1665,7 +1665,7 @@ apptainer_login_claim() {
 }
 
 apptainer_delete_profile() {
-    local name=${1:-} yes=${2:-} dir reply claim=0
+    local name=${1:-} yes=${2:-} dir reply claim=0 led home kept
     [ -n "$name" ] || ldie "--sandbox-delete-profile needs a name"
     if [ "$name" = default ]; then
         lwarn "the default login is not a profile, and is not deleted this way"
@@ -1680,9 +1680,19 @@ apptainer_delete_profile() {
     apptainer_login_claim "$AGENT-profile-$name" || claim=$?
     [ "$claim" -ne 1 ] || ldie "could not delete $dir — a session is still running under that profile"
     [ "$claim" -eq 0 ] || lwarn "whether a session is still running under $name cannot be told here (no file locks)"
+    # A login kept elsewhere, by a link here (a home with a quota): the login
+    # is what the link leads to. Removed by its name alone, the link went, the
+    # profile was "deleted", and its account stayed where nothing names it.
+    led=''
+    if [ -L "$dir" ]; then led=$(unset CDPATH; cd -- "$dir" 2>/dev/null && pwd -P) || led=''; fi
     if [ "$yes" != --yes ]; then
         lwarn "this deletes the $AGENT_NAME login \"$name\": its account, and the settings and"
-        lwarn "  plugins set up under it (directory $dir)."
+        if [ -n "$led" ]; then
+            lwarn "  plugins set up under it (directory $dir, a link to $led,"
+            lwarn "  which is deleted with it)."
+        else
+            lwarn "  plugins set up under it (directory $dir)."
+        fi
         [ -z "${SHARED_DIRS:-}" ] || lwarn "  Project memory and session history are shared by every login, and are kept."
         if [ ! -t 0 ]; then
             ldie "  not deleting without being asked to: add --yes"
@@ -1693,6 +1703,23 @@ apptainer_delete_profile() {
             y|Y|yes|YES) ;;
             *) lwarn "kept"; return 1 ;;
         esac
+    fi
+    if [ -n "$led" ]; then
+        # Not the root, and not anything that the home directory or the
+        # directory the logins are kept in is inside: that is no login,
+        # whatever the link says.
+        home=$(unset CDPATH; cd -- "$HOME" 2>/dev/null && pwd -P) || home=$HOME
+        kept=$(unset CDPATH; cd -- "$(apptainer_state_dir)" 2>/dev/null && pwd -P) || kept=$(apptainer_state_dir)
+        if path_within "$home" "$led" || path_within "$kept" "$led"; then
+            ldie "could not delete $dir: it is a link to $led, which is no login's directory"
+        fi
+        chmod -R u+rwX "$led" 2>/dev/null || true
+        rm -rf "${led:?}" 2>/dev/null || true
+        [ ! -e "$led" ] || ldie "could not delete $led, which $dir is a link to — the login is still there"
+        rm -f "$dir" 2>/dev/null || true
+        [ ! -L "$dir" ] || ldie "could not delete $dir"
+        lwarn "deleted profile $name, and $led, which its directory was a link to"
+        return 0
     fi
     chmod -R u+rwX "$dir" 2>/dev/null || true
     if rm -rf "$dir"; then

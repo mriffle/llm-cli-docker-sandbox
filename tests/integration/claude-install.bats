@@ -656,6 +656,131 @@ make_v2_installer() {
     assert_file_exists "$(DF)"
 }
 
+@test "a remembered directory that is gone is not gone back to: the default is used, and said" {
+    # v1.8.1 wrote both paths into every manifest, a default install's too,
+    # and never read them back. After a home directory had moved, the plain
+    # upgrade wrote the launcher and the Dockerfile under the old path.
+    local old="$REPO_ROOT/tests/fixtures/v1.8.1/claude.sh" was="$TESTDIR/home-before"
+    mkdir -p "$was"
+    HOME="$was" XDG_DATA_HOME="$was/.local/share" XDG_CACHE_HOME="$was/.cache" run bash "$old" --no-path-edit
+    assert_success
+    grep -qx "bin_dir=$was/.local/bin" "$was/.local/share/agent-sandbox/claude.manifest" || fail_with "v1.8.1 did not record the directory; the test proves nothing"
+    # The home moves: everything in it, to where HOME is now.
+    cp -R "$was/." "$HOME/" && rm -rf "$was"
+    ! grep -q 'git_host_fill' "$(LAUNCHER)" || fail_with "the launcher that moved is not v1.8.1's"
+    run bash "$(installer claude)" --no-path-edit
+    assert_success
+    assert_output_contains "warning: the directory the last install put the launcher in is gone ($was/.local/bin); using $HOME/.local/bin"
+    assert_output_contains "warning: the directory the last install kept its files in is gone ($was/claude-sandbox); using $HOME/claude-sandbox"
+    grep -q 'git_host_fill' "$(LAUNCHER)" || fail_with "the launcher in the home directory as it is now was not replaced"
+    [ ! -e "$was" ] || fail_with "the old home directory was made again: $(find "$was" | head -5)"
+    grep -qx "bin_dir=$HOME/.local/bin" "$(MANIFEST)" && grep -qx "src_dir=$HOME/claude-sandbox" "$(MANIFEST)" \
+        || fail_with "the manifest: $(grep _dir= "$(MANIFEST)")"
+    # Said once: the manifest names what is there now.
+    run bash "$(installer claude)" --check
+    refute_output_contains 'is gone'
+    assert_output_contains "launcher            current ($HOME/.local/bin/claude-sandbox)"
+}
+
+@test "--check and --uninstall find what is in a home directory that has moved" {
+    local old="$REPO_ROOT/tests/fixtures/v1.8.1/claude.sh" was="$TESTDIR/home-before"
+    mkdir -p "$was"
+    HOME="$was" XDG_DATA_HOME="$was/.local/share" XDG_CACHE_HOME="$was/.cache" run bash "$old" --no-path-edit
+    assert_success
+    cp -R "$was/." "$HOME/" && rm -rf "$was"
+    run bash "$(installer claude)" --check
+    assert_output_contains "is gone ($was/.local/bin); using $HOME/.local/bin"
+    assert_output_contains "($HOME/.local/bin/claude-sandbox)"
+    refute_output_contains 'launcher            missing'
+    run bash "$(installer claude)" --uninstall
+    assert_success
+    assert_file_missing "$(LAUNCHER)"
+    assert_file_missing "$(DF)"
+    [ ! -e "$was" ] || fail_with "the old home directory was made again"
+}
+
+@test "a remembered directory that is there is used, and nothing is said of it" {
+    run_install claude --prefix "$TESTDIR/bin" --src-dir "$TESTDIR/src"
+    assert_success
+    run_install claude
+    assert_success
+    refute_output_contains 'is gone'
+    assert_file_exists "$TESTDIR/bin/claude-sandbox"
+    # A directory that is named is used as it is named, gone or not.
+    rm -rf "$TESTDIR/bin"
+    run_install claude --prefix "$TESTDIR/bin"
+    assert_success
+    refute_output_contains 'is gone'
+    assert_file_exists "$TESTDIR/bin/claude-sandbox"
+    # And the default itself, removed by hand, is where a run goes anyway:
+    # "gone; using" the same path would say nothing.
+    run_install claude --prefix "$HOME/.local/bin" --src-dir "$HOME/claude-sandbox"
+    assert_success
+    rm -rf "$HOME/claude-sandbox"
+    run bash "$(installer claude)" --check
+    refute_output_contains 'is gone'
+    run_install claude
+    assert_success
+    refute_output_contains 'is gone'
+    assert_file_exists "$(DF)"
+}
+
+@test "BIN_DIR and SRC_DIR given by a relative name in the environment are recorded from the root" {
+    # The relative --prefix by the other door: recorded as typed, it was read
+    # back by the next run from wherever that run happened to be.
+    mkdir -p "$TESTDIR/here" "$TESTDIR/elsewhere"
+    local here; here=$(cd "$TESTDIR/here" && pwd -P)
+    ( cd "$TESTDIR/here" && BIN_DIR=bin SRC_DIR=src bash "$(installer claude)" --no-path-edit ) > "$TESTDIR/out" 2>&1 \
+        || fail_with "the install failed: $(cat "$TESTDIR/out")"
+    grep -qx "bin_dir=$here/bin" "$(MANIFEST)" && grep -qx "src_dir=$here/src" "$(MANIFEST)" \
+        || fail_with "the manifest: $(grep _dir= "$(MANIFEST)")"
+    ( cd "$TESTDIR/elsewhere" && bash "$(installer claude)" --no-path-edit ) > "$TESTDIR/out" 2>&1
+    [ ! -e "$TESTDIR/elsewhere/bin" ] && [ ! -e "$TESTDIR/elsewhere/src" ] || fail_with "a run from elsewhere installed there"
+    assert_file_exists "$here/bin/claude-sandbox"
+}
+
+@test "--quiet keeps the whole of the warning about another launcher on PATH" {
+    # Cut after its first line it named a file, and said neither what was
+    # wrong with it nor what to do.
+    mkdir -p "$TESTDIR/b"
+    local b; b=$(cd "$TESTDIR/b" && pwd -P)
+    printf '#!/bin/sh\necho older\n' > "$b/claude-sandbox"; chmod 755 "$b/claude-sandbox"
+    export PATH="$b:$PATH:$HOME/.local/bin"
+    bash "$(installer claude)" --quiet > "$TESTDIR/out" 2> "$TESTDIR/err"
+    grep -qF "\`claude-sandbox\` typed in this shell runs $b/claude-sandbox," "$TESTDIR/err" || fail_with "not said: $(cat "$TESTDIR/err")"
+    grep -qF "which is not the launcher this installer keeps up to date ($HOME/.local/bin/claude-sandbox)." "$TESTDIR/err" || fail_with "cut short: $(cat "$TESTDIR/err")"
+    grep -qF "re-run this installer with --prefix $b" "$TESTDIR/err" || fail_with "no remedy: $(cat "$TESTDIR/err")"
+    ! grep -q 'Next steps' "$TESTDIR/err" || fail_with "--quiet was not quiet"
+}
+
+@test "no cut of the installer's last line runs anything, with or without arguments" {
+    # A download that ended after `main` ran a plain install with the
+    # caller's arguments dropped: --uninstall became an install.
+    local agent last n i
+    for agent in claude codex; do
+        last=$(tail -n 1 "$(installer "$agent")")
+        n=${#last}
+        [ "$n" -gt 4 ] || fail_with "the last line of $agent.sh is \"$last\""
+        i=1
+        while [ "$i" -lt "$n" ]; do
+            rm -rf "$HOME" "$FAKE_DOCKER_STATE"; mkdir -p "$HOME" "$FAKE_DOCKER_STATE"
+            : > "$FAKE_DOCKER_LOG"
+            { sed '$d' "$(installer "$agent")"; printf '%s' "${last:0:$i}"; } > "$TESTDIR/cut.sh"
+            run bash "$TESTDIR/cut.sh" --no-path-edit
+            [ ! -e "$HOME/.local/bin/$agent-sandbox" ] && [ ! -e "$HOME/.local/share/agent-sandbox/$agent.manifest" ] \
+                || fail_with "$agent.sh cut to end in \"${last:0:$i}\" installed"
+            refute_docker_ran 'docker build'
+            run bash -c "cat '$TESTDIR/cut.sh' | bash -s -- --uninstall"
+            [ ! -e "$HOME/.local/bin/$agent-sandbox" ] || fail_with "$agent.sh cut to end in \"${last:0:$i}\", piped, installed"
+            i=$((i + 1))
+        done
+    done
+    # Whole, it runs, and is given its arguments.
+    run bash -c "cat '$(installer claude)' | bash -s -- --version"
+    assert_success
+    [ "$output" = "$(cat "$REPO_ROOT/VERSION")" ] || fail_with "got: $output"
+}
+
 @test "--no-build installs the files but skips docker build" {
     run_install claude --no-build
     assert_success

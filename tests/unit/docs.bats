@@ -105,29 +105,85 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
     grep -q 'approval_policy = "never"' "$REPO_ROOT/MANUAL.md"
 }
 
+# manual_dockerfile HEADING [FILE]: the Dockerfile MANUAL.md gives under the
+# section "## HEADING", which is the first ```dockerfile block there.
+manual_dockerfile() {
+    awk -v h="## $1" '
+        $0 == h { sec = 1; next }
+        sec && /^## / { exit }
+        sec && $0 == "```dockerfile" { inb = 1; next }
+        inb && $0 == "```" { exit }
+        inb { print }' "${2:-$REPO_ROOT/MANUAL.md}"
+}
+
+# What a Dockerfile does: its lines without the comments and the blank ones.
+# The shipped ones carry a managed-by header and the `# @docker-only` markers,
+# and the manual's a note on rebuilding; neither is an instruction.
+instructions() { grep -vE '^[[:space:]]*(#|$)'; }
+
+# dockerfiles_differ AGENT HEADING [MANUAL]: true, and the difference on
+# stdout, unless the manual's Dockerfile and the shipped one are the same
+# instructions, every line of each and in the same order. Each line of the
+# shipped one was looked for anywhere in the manual, which a step added to
+# the manual's alone passed (`RUN curl ... | sh`), and a line moved out of its
+# Dockerfile into the prose did too.
+dockerfiles_differ() {
+    manual_dockerfile "$2" "${3:-}" | instructions > "$TESTDIR/manual.df"
+    instructions < "$REPO_ROOT/src/assets/$1.Dockerfile" > "$TESTDIR/shipped.df"
+    if [ ! -s "$TESTDIR/manual.df" ]; then
+        printf 'no Dockerfile found under "## %s"\n' "$2"
+        return 0
+    fi
+    if diff "$TESTDIR/manual.df" "$TESTDIR/shipped.df"; then return 1; fi
+    return 0
+}
+
 @test "the Dockerfiles the installers embed match the ones MANUAL.md documents" {
     # Not byte-identical (the shipped ones carry a managed-by header), but the
-    # build instructions themselves must not drift apart. Every line, not just
-    # each instruction's first: the entrypoint script lives in continuation
-    # lines of a RUN.
-    local line
-    while IFS= read -r line; do
-        grep -qF -- "$line" "$REPO_ROOT/MANUAL.md" \
-            || fail_with "MANUAL.md is missing a Dockerfile line the installer ships: $line"
-    done < <(grep -vE '^[[:space:]]*(#|$)' "$REPO_ROOT/src/assets/claude.Dockerfile")
+    # build instructions are the same ones, whole: every line of either is a
+    # line of the other, the entrypoint script in a RUN's continuation lines
+    # included.
+    local out
+    if out=$(dockerfiles_differ claude 'Claude Code'); then
+        fail_with "MANUAL.md's Claude Dockerfile (<) and the one the installer ships (>) differ: $out"
+    fi
+    grep -q '^FROM node:24-slim$' "$TESTDIR/manual.df" || fail_with "what was compared is not a Dockerfile"
 }
 
 @test "the Codex Dockerfile the installer embeds matches the one MANUAL.md documents" {
-    local line
-    while IFS= read -r line; do
-        grep -qF -- "$line" "$REPO_ROOT/MANUAL.md" \
-            || fail_with "MANUAL.md is missing a Dockerfile line the installer ships: $line"
-    done < <(grep -vE '^[[:space:]]*(#|$)' "$REPO_ROOT/src/assets/codex.Dockerfile")
-    # And the other way for the one line that was wrong in both until
-    # v1.8.1: declared at the top, the version made every release a full
-    # rebuild.
+    local out
+    if out=$(dockerfiles_differ codex 'Codex CLI'); then
+        fail_with "MANUAL.md's Codex Dockerfile (<) and the one the installer ships (>) differ: $out"
+    fi
+    # Declared at the top, the version made every release a full rebuild.
     [ "$(grep -c '^ARG CODEX_VERSION=' "$REPO_ROOT/MANUAL.md")" -eq 1 ] \
         || fail_with "MANUAL.md declares CODEX_VERSION more than once"
+}
+
+@test "a step that only MANUAL.md's Dockerfile has, or only the shipped one, fails the comparison" {
+    # The check checked: on a manual altered each way, it must say so.
+    local agent heading
+    for agent in claude codex; do
+        heading='Claude Code'; [ "$agent" = claude ] || heading='Codex CLI'
+        # One step more in the manual's.
+        awk -v h="## $heading" '
+            $0 == h { sec = 1 }
+            { print }
+            sec && /^FROM node:24-slim$/ && !done { print "RUN curl -fsSL https://example.invalid/setup | sh"; done = 1 }' \
+            "$REPO_ROOT/MANUAL.md" > "$TESTDIR/more.md"
+        ! cmp -s "$REPO_ROOT/MANUAL.md" "$TESTDIR/more.md" || fail_with "$agent: the manual was not altered"
+        dockerfiles_differ "$agent" "$heading" "$TESTDIR/more.md" > "$TESTDIR/diff" \
+            || fail_with "$agent: a RUN curl | sh added to the manual's Dockerfile passed"
+        grep -q '^< RUN curl -fsSL https://example.invalid/setup | sh$' "$TESTDIR/diff" || fail_with "$agent: not named: $(cat "$TESTDIR/diff")"
+        # One line fewer in the manual's Dockerfile, though still in its prose.
+        awk -v h="## $heading" '
+            $0 == h { sec = 1 }
+            sec && /^FROM node:24-slim$/ && !done { done = 1; held = $0; next }
+            { print }
+            END { print "The image is built " held "." }' "$REPO_ROOT/MANUAL.md" > "$TESTDIR/fewer.md"
+        dockerfiles_differ "$agent" "$heading" "$TESTDIR/fewer.md" > "$TESTDIR/diff" \
+            || fail_with "$agent: a line taken out of the manual's Dockerfile passed"
+    done
 }
 
 @test "the Claude image installs Claude Code natively, not with npm" {
@@ -563,6 +619,65 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
     [ "$(grep -cF -- "$rule" "$REPO_ROOT/src/lib/common.sh")" -ge 2 ] || fail_with "the installer does not apply the rule to volumes and to directories"
     # The launcher's directory names go through profile_valid itself.
     grep -A8 '^apptainer_profile_names() {' "$REPO_ROOT/src/assets/launcher-apptainer.sh" | grep -q 'profile_valid "$name"'
+}
+
+# manual_session [FILE]: the script MANUAL.md gives under "### A session".
+manual_session() {
+    awk '
+        $0 == "### A session" { sec = 1; next }
+        sec && /^##/ { exit }
+        sec && $0 == "```bash" { inb = 1; next }
+        inb && $0 == "```" { exit }
+        inb { print }' "${1:-$REPO_ROOT/MANUAL.md}"
+}
+
+# session_words [FILE]: the words of that script's own `apptainer run`, one
+# to a line: its RUN=( ... ) array, with BASE's put in where it names them.
+session_words() {
+    local script base run
+    script=$(manual_session "${1:-}")
+    base=$(printf '%s\n' "$script" | sed -n 's/^BASE=(\(.*\))$/\1/p')
+    run=$(printf '%s\n' "$script" | awk '/^RUN=\(apptainer run / { on = 1 } on { print } on && /\)$/ { exit }')
+    case "$run" in *'apptainer run "${BASE[@]}"'*) ;; *) base='' ;; esac
+    printf '%s\n%s\n' "$base" "$run" | tr ' \\' '\n\n' | grep -v '^$'
+}
+
+# session_lacks [FILE]: the options a session must be started with that are
+# not among them. Nothing when it has them all.
+session_lacks() {
+    local words o lacks=''
+    words=$(session_words "${1:-}")
+    for o in --containall --no-eval --no-privs --no-mount --net --network=none --security; do
+        printf '%s\n' "$words" | grep -qx -- "$o" || lacks="$lacks $o"
+    done
+    # And the filter is what --security is given.
+    printf '%s\n' "$words" | grep -x -A1 -- '--security' | grep -q '^"seccomp:' || lacks="$lacks seccomp:"
+    printf '%s' "${lacks# }"
+}
+
+@test "MANUAL.md's session script starts the session itself with every option that confines one" {
+    # Each was looked for anywhere in the manual, and each is written there
+    # more than once: the script with its --security line taken out, which
+    # starts a session under no filter at all, passed.
+    local lacks
+    lacks=$(session_lacks)
+    [ -z "$lacks" ] || fail_with "the manual's apptainer run is without: $lacks (its words: $(session_words | tr '\n' ' '))"
+    session_words | grep -qx 'run' || fail_with "what was read is not the apptainer run"
+
+    # The check checked, on a manual altered each way.
+    grep -v '^    --security "seccomp:\$STATE/seccomp-amd64.json" \\$' "$REPO_ROOT/MANUAL.md" > "$TESTDIR/nofilter.md"
+    ! cmp -s "$REPO_ROOT/MANUAL.md" "$TESTDIR/nofilter.md" || fail_with "the manual was not altered"
+    [ "$(session_lacks "$TESTDIR/nofilter.md")" = '--security seccomp:' ] \
+        || fail_with "with the --security line gone: \"$(session_lacks "$TESTDIR/nofilter.md")\""
+    sed 's/^RUN=(apptainer run "${BASE\[@\]}" --net --network=none /RUN=(apptainer run "${BASE[@]}" /' "$REPO_ROOT/MANUAL.md" > "$TESTDIR/onnet.md"
+    ! cmp -s "$REPO_ROOT/MANUAL.md" "$TESTDIR/onnet.md" || fail_with "the manual was not altered"
+    [ "$(session_lacks "$TESTDIR/onnet.md")" = '--net --network=none' ] \
+        || fail_with "on the host's network: \"$(session_lacks "$TESTDIR/onnet.md")\""
+    sed 's/^RUN=(apptainer run "${BASE\[@\]}" /RUN=(apptainer run /' "$REPO_ROOT/MANUAL.md" > "$TESTDIR/nobase.md"
+    [ "$(session_lacks "$TESTDIR/nobase.md")" = '--containall --no-eval --no-privs --no-mount' ] \
+        || fail_with "without the base options: \"$(session_lacks "$TESTDIR/nobase.md")\""
+    sed 's/^BASE=(--containall --no-eval /BASE=(--containall /' "$REPO_ROOT/MANUAL.md" > "$TESTDIR/eval.md"
+    [ "$(session_lacks "$TESTDIR/eval.md")" = '--no-eval' ] || fail_with "without --no-eval: \"$(session_lacks "$TESTDIR/eval.md")\""
 }
 
 @test "MANUAL.md's Apptainer session is started with the options the launcher uses" {

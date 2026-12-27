@@ -2088,6 +2088,50 @@ EOF
     refute_container
 }
 
+@test "profile: deleting one that is a link deletes the login it leads to, and says so first" {
+    # A login kept elsewhere, by a link (a home with a quota). Removed by its
+    # name, the link went, the profile was "deleted", and the account stayed
+    # at the far end where nothing names it.
+    mkdir -p "$TESTDIR/scratch/work-login/sub"
+    echo token > "$TESTDIR/scratch/work-login/.credentials.json"
+    chmod 500 "$TESTDIR/scratch/work-login/sub"
+    ln -s "$TESTDIR/scratch/work-login" "$STATE/claude-profile-work"
+    local far; far=$(cd "$TESTDIR/scratch/work-login" && pwd -P)
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile work
+    assert_status 1
+    assert_output_contains "(directory $STATE/claude-profile-work, a link to $far,"
+    assert_output_contains 'which is deleted with it)'
+    [ -e "$TESTDIR/scratch/work-login/.credentials.json" ] || fail_with "deleted without being asked to"
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile work --yes
+    assert_success
+    assert_output_contains "sandbox: deleted profile work, and $far, which its directory was a link to"
+    [ ! -e "$TESTDIR/scratch/work-login" ] || fail_with "the login is still at the far end of the link: $(ls -A "$TESTDIR/scratch/work-login")"
+    [ ! -L "$STATE/claude-profile-work" ] || fail_with "the link is still there"
+    [ -d "$TESTDIR/scratch" ]
+    # A link to something the home directory is in is no login.
+    ln -s "$HOME" "$STATE/claude-profile-odd"
+    : > "$HOME/keep-me"
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile odd --yes
+    assert_status 1
+    assert_output_contains 'which is no login'
+    [ -e "$HOME/keep-me" ] || fail_with "the home directory was emptied"
+    # Nor is the directory the logins are kept in, wherever that is.
+    export SANDBOX_STATE_DIR="$TESTDIR/kept-elsewhere"
+    mkdir -p "$SANDBOX_STATE_DIR/apptainer/claude-config"
+    echo token > "$SANDBOX_STATE_DIR/apptainer/claude-config/.credentials.json"
+    ln -s "$SANDBOX_STATE_DIR/apptainer" "$SANDBOX_STATE_DIR/apptainer/claude-profile-loop"
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile loop --yes
+    assert_status 1
+    assert_output_contains 'which is no login'
+    [ -s "$SANDBOX_STATE_DIR/apptainer/claude-config/.credentials.json" ] || fail_with "the default login went with it"
+    # And the home directory still is not, with the logins kept outside it.
+    ln -s "$HOME" "$SANDBOX_STATE_DIR/apptainer/claude-profile-odd"
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile odd --yes
+    assert_status 1
+    assert_output_contains 'which is no login'
+    [ -e "$HOME/keep-me" ] || fail_with "the home directory was emptied"
+}
+
 @test "profile: one with a session running under it on this machine is not deleted" {
     command -v flock >/dev/null 2>&1 || skip "no flock here"
     export FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
@@ -2597,6 +2641,16 @@ EOF
     refute_session
     no_session_left
     proxy_is_gone
+}
+
+@test "doctor: with SANDBOX_NO_GIT set it says git is switched off, under Apptainer too" {
+    export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL="ada@example.com"
+    launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains '  git identity        Ada Lovelace <ada@example.com>'
+    SANDBOX_NO_GIT=1 launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains '  git                 switched off for this launch (SANDBOX_NO_GIT): no identity and no credential is passed'
+    refute_output_contains 'git identity'
+    refute_output_contains 'git credential'
 }
 
 @test "doctor: a mount that every launch from here would be refused for is said to be refused, not to go ahead" {

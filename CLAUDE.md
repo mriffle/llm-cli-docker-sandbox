@@ -90,8 +90,12 @@ These are not style preferences. Each one has already broken the build.
   macOS CI job runs them.
 - **No jq dependency.** The manifest is flat `key=value`, parsed in pure bash.
   The launchers were careful to avoid jq; the installers must not reintroduce it.
-- **Truncation safety.** Everything before the final `main "$@"` must be
-  definitions only, so a cut-short download does nothing. Tested at six cut points.
+- **Truncation safety.** Everything before the final `{ main "$@"; }` must be
+  definitions only, so a cut-short download does nothing. Tested at six cut
+  points, and at every cut of that last line. The braces are the point: a bare
+  `main "$@"` cut after `main` is a command, and ran a plain install with the
+  caller's arguments dropped (`--uninstall` installed). A group that is not
+  closed runs nothing.
 - **shellcheck clean at `--severity=style`**, including the generated files and
   the launchers extracted from them.
 
@@ -956,6 +960,33 @@ seam must never be a way past a refusal.
   started. And Codex's launcher finds its Dockerfile by the manifest's
   `dockerfile=` line, not by `src_dir=`, which a run for the other runtime
   with another `--src-dir` moves.
+- **What a file remembers is true of the day it was written.** Reading the
+  manifest's directories back, above, was a change with a cost nobody
+  counted: v1.8.1 wrote `bin_dir=` and `src_dir=` into every manifest, a
+  default install's too, as absolute paths, and never read them. So after a
+  home directory had moved (a cluster's homes migrated, an account renamed)
+  the plain upgrade, which v1.8.1 took in its stride, put the launcher and
+  the Dockerfile under the old path or stopped at "cannot create". A
+  remembered directory is used only while it is still a directory; otherwise
+  the default is, and one line names both (`remembered_dir`,
+  `gone_dirs_note`). A directory the caller names, by flag or by variable, is
+  used as named, there or not. When code starts to read something an earlier
+  release only wrote, ask what every copy of it already out there says.
+- **`rm -rf` of a link removes the link.** A login kept on scratch space, by a
+  home with a quota, is a link in the state directory. `--uninstall --purge`
+  listed it, removed the name, said "removed" and deleted the manifest: the
+  credentials stayed at the far end with nothing left that named them. The
+  same in `--sandbox-delete-profile` under Apptainer, and for Codex's
+  `codex-bin`. Where the thing to delete is a link to a directory, the
+  directory is what is deleted, then the link, and the list shows where it
+  leads before the question (`remove_through`, `led_to`; the launcher's
+  `apptainer_delete_profile` has its own copy). "Removed" is said only after
+  looking: `rm -rf` answers 0 for a link whose target it never touched. A
+  link to the home directory, to the directory the logins are kept in, or to
+  anything above either is no login and is refused (`no_login_dir`). This is the top-level name only: a link *inside*
+  a login's directory is still not followed, which is `rm -rf`'s own rule and
+  the right one, since a session can make those. Tests of a deletion need a
+  marker at the far end, or the lie passes.
 - **A manifest that remembers where the launcher is does not know what a
   typed name runs.** Somebody who installed with `--prefix` under a release
   that forgot it has since upgraded into the default directory, and has two

@@ -639,6 +639,54 @@ old_git() {
     [ -z "$GIT_CRED_TOO_OLD" ] || fail_with "the current git was called too old"
 }
 
+@test "git: a GIT_DIR in the caller's environment does not make an old git's two answers one" {
+    # git_asks_alike reads the credential settings in the project and again
+    # outside it. With GIT_DIR exported, as a hook or a wrapper script has
+    # it, "outside" was the same repository still: the two were alike, the old
+    # git was asked from outside, and it answered with the user's own helper
+    # for a repository that had said "no helper here".
+    real_git
+    git config --global credential.helper store
+    printf 'https://personal:first@example.invalid\n' > "$HOME/.git-credentials"
+    git_knows || skip "this git is itself too old to be handed settings"
+    old_git 2.30
+    git config credential.helper ''
+    ! git_resolve_cred example.invalid || fail_with "without GIT_DIR: a token for a repository that cleared the helpers; the test proves nothing"
+    GIT_DIR="$(pwd -P)/.git"; export GIT_DIR
+    [ -z "$(git config --get credential.helper)" ] && git config --get-all credential.helper >/dev/null \
+        || fail_with "the repository's setting is not seen through GIT_DIR; the test proves nothing"
+    ! git_resolve_cred example.invalid || fail_with "with GIT_DIR exported, forwarded $GIT_CRED_USER:$GIT_CRED_TOKEN for a repository that cleared the helpers"
+    [ -n "$GIT_CRED_TOO_OLD" ] || fail_with "not said to be too old"
+    [ -z "$GIT_CRED_ASKED" ] || fail_with "git's helpers were asked"
+    unset GIT_DIR
+}
+
+@test "paths: a file directly in the root has one slash, not two" {
+    # The directory of /name is "/", and "/" + "/" + name is "//name": no
+    # refusal's pattern matches that, and a mount of it is named wrongly.
+    # Shown with a root that is staged, since no file is promised in a real
+    # one: the directory of anything is the root here.
+    mkdir -p "$TESTDIR/d"
+    : > "$TESTDIR/d/file"
+    local got
+    got=$(cd() { :; }; pwd() { printf '/\n'; }
+          resolve_host_path "$TESTDIR/d/file") || fail_with "not resolved"
+    [ "$got" = /file ] || fail_with "a file in the root: $got"
+    # A real one, where the machine has one.
+    local f
+    for f in /* /.[!.]*; do
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        [ "$(resolve_host_path "$f")" = "$f" ] || fail_with "$f resolved to $(resolve_host_path "$f")"
+        break
+    done
+    # And a link there to a file, whose target is put after the directory.
+    for f in /* /.[!.]*; do
+        [ -L "$f" ] && [ -f "$f" ] || continue
+        case "$(resolve_host_path "$f")" in //*) fail_with "$f resolved to $(resolve_host_path "$f")" ;; esac
+        break
+    done
+}
+
 @test "paths: a physical path has one slash at its head, however the directory was entered" {
     # bash's `pwd -P` keeps exactly two, and no refusal's pattern matched.
     [ "$(one_root //usr/share)" = /usr/share ]

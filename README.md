@@ -91,6 +91,8 @@ This starts (or re-attaches to) a tmux session named for the current project and
 
 The session is set up by this command, flags and `SANDBOX_*` variables alike, and by nothing else. tmux itself would give the session whatever environment its server was started with, perhaps by an earlier launch in another project; the launcher overrides that, so `--sandbox-docker` or `SANDBOX_GIT=1` on one launch never carries over to the next. Re-attaching to a session that is already running changes nothing about it.
 
+One thing here is not the launcher's to set, and was not in v1.8.1 either: a token in `GH_TOKEN` or `GITHUB_TOKEN`. With `--sandbox-git` it is read by the launch that runs inside the tmux session, and that launch has the tmux server's environment, not your shell's (a token is not something to write into a command line, where `ps` shows it). So a token exported only in the shell you start from is not seen, and one the tmux server was started with is used by every session it holds. Either start the tmux server from a shell that has the variable you mean, or none; or do without the variable and let `gh` or your git credential helper answer, which are asked the same way inside tmux as outside it.
+
 Everything else you pass is handed to the agent untouched. The launcher recognises a few flags of its own, **only in first position**:
 
 | Flag | What it does |
@@ -161,7 +163,9 @@ repository, that repository's remote is the whole answer, whatever is checked
 out underneath it.
 
 `--sandbox-doctor` reports what would be passed (never the credential itself),
-and `SANDBOX_NO_GIT=1` turns the whole thing off.
+and `SANDBOX_NO_GIT=1` turns the whole thing off: no identity and no credential,
+`--sandbox-git` or not. Run with it set, `--sandbox-doctor` says that git is
+switched off, in place of the identity and the credential.
 
 ## Multiple logins
 
@@ -530,7 +534,7 @@ Worth a line in a project's `CLAUDE.md` or `AGENTS.md`, so that an autonomous se
 - **Upgrading names the runtime.** `claude-sandbox --sandbox-upgrade` from an Apptainer session upgrades the Apptainer image; the plain install command upgrades Docker's and leaves the Apptainer image alone. The launcher tells you when its image was built by an older release, with the command to rebuild it.
 - **A GPU is passed through** the same way, found by a test container (Apptainer's `--nv`). On a site whose Apptainer gives *every* container the GPU, `--sandbox-no-gpu` cannot be honoured and is an error, not a quiet no-op.
 - **`--sandbox-apptainer` inside it** works as under Docker, with no AppArmor profile to load. Inside the session, `apptainer build` needs `--ignore-fakeroot-command`.
-- **If you customise the image**, change `~/claude-sandbox/claude.def`. It is made from the sandbox's Dockerfile where the sandbox is made, not on your machine: with Docker set up too, the Dockerfile is beside it, and a change you want under both runtimes is made in both files. The Dockerfile's steps marked `# @docker-only` are the ones with no counterpart in the `.def`.
+- **If you customise the image**, change `~/claude-sandbox/claude.def` and build it yourself, with the `apptainer build` command in [MANUAL.md](MANUAL.md#under-apptainer-by-hand), into `~/.local/share/agent-sandbox/apptainer/claude.sif`. The installer never builds a file you have changed: its next run puts the definition back as it shipped, keeps yours beside it as `claude.def.bak.<timestamp>`, and says so; and an upgrade builds the shipped one over your image. So keep your own copy, and build it again after an upgrade. The file is made from the sandbox's Dockerfile where the sandbox is made, not on your machine: with Docker set up too, the Dockerfile is beside it, and a change you want under both runtimes is made in both files. The Dockerfile's steps marked `# @docker-only` are the ones with no counterpart in the `.def`.
 - **The session has a terminal of its own**, as under Docker, so Ctrl-Z does not put it in the background: use `--sandbox-tmux` for that. With its input or output redirected (`claude-sandbox -p ... > file`, or in a pipeline) it has no terminal at all, and what it reads and writes is copied to and from your files and pipes: it has none of them open. With only the output redirected and the terminal still its input, it reads nothing: what you type meanwhile is your shell's. The copying reads ahead, as Docker's does: input that the session did not read is not left for a command that comes after it.
 - **`--sandbox-ro` is read-only for everything that is mounted there when the session starts**, filesystems mounted below the path included, as under Docker. One that is mounted below it *later* arrives writable, if it is writable for you on the host: Apptainer has no way to ask otherwise. An automounter is what does that, and the launcher says so when it sees one under a `--sandbox-ro` path.
 - **`/proc` is not masked.** Docker hides a few files of `/proc` and `/sys/firmware` from a container (`/proc/keys`, `/proc/interrupts` and the like). Under Apptainer a session can read whatever of them your own account can read on the host; they stay read-only, as `/sys` is.
@@ -674,7 +678,7 @@ curl -fsSL .../install/claude.sh | bash -s -- --uninstall   # remove files and i
 curl -fsSL .../install/claude.sh | bash -s -- --uninstall --purge   # also delete the volumes
 ```
 
-`--uninstall` deliberately leaves the named volumes alone, so uninstalling doesn't log you out. `--purge` deletes them, every [login profile](#multiple-logins) included, and asks first. Both cover every runtime the sandbox was set up for here: the Apptainer image goes with Docker's, and with `--purge` so do its login directories. `--purge` also finds, lists and deletes logins that an earlier install under the other runtime left behind. Other flags: `--force`, `--prefix DIR` and `--src-dir DIR` (both remembered: a later run with neither goes where the install went, and so does `--sandbox-upgrade`), `--no-build`, `--no-path-edit`, `--yes`, `--quiet`, `--help`, `--runtime docker|apptainer|all` (see [Running under Apptainer](#running-under-apptainer-instead-of-docker)), and `--with-apptainer` / `--without-apptainer` (see [Apptainer](#apptainer-inside-the-sandbox)). In PowerShell they're `-Check`, `-Uninstall`, `-Purge`, `-Force`, `-Prefix`, `-PrintPath`, `-WithApptainer`, and so on (`-Runtime` takes `docker` only: Apptainer needs Linux or WSL2); because a piped script can't take arguments, use:
+`--uninstall` deliberately leaves the named volumes alone, so uninstalling doesn't log you out. `--purge` deletes them, every [login profile](#multiple-logins) included, and asks first. Both cover every runtime the sandbox was set up for here: the Apptainer image goes with Docker's, and with `--purge` so do its login directories. `--purge` also finds, lists and deletes logins that an earlier install under the other runtime left behind. A login directory that is a link, to scratch space on a machine whose home has a quota, say, is deleted together with the directory it leads to, and the list names both before you are asked. Other flags: `--force`, `--prefix DIR` and `--src-dir DIR` (both remembered: a later run with neither goes where the install went, and so does `--sandbox-upgrade`; a remembered directory that no longer exists, after a home directory has moved, is not gone back to: the run uses the default and says so), `--no-build`, `--no-path-edit`, `--yes`, `--quiet`, `--help`, `--runtime docker|apptainer|all` (see [Running under Apptainer](#running-under-apptainer-instead-of-docker)), and `--with-apptainer` / `--without-apptainer` (see [Apptainer](#apptainer-inside-the-sandbox)). In PowerShell they're `-Check`, `-Uninstall`, `-Purge`, `-Force`, `-Prefix`, `-PrintPath`, `-WithApptainer`, and so on (`-Runtime` takes `docker` only: Apptainer needs Linux or WSL2); because a piped script can't take arguments, use:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.ps1))) -Check
@@ -827,7 +831,7 @@ If something looks wrong, `claude-sandbox --sandbox-doctor` (or `codex-sandbox -
   bash claude-install.sh
   ```
 
-  Two properties worth knowing: the script defines only functions until its final line (`main "$@"`), so a download that's cut short does nothing rather than half-installing — this is tested at six different truncation points — and it refuses to run as root.
+  Two properties worth knowing: the script defines only functions until its final line (`{ main "$@"; }`), so a download that's cut short does nothing rather than half-installing — this is tested at six different truncation points, and at every cut of that last line, which is in braces so that no part of it is a command — and it refuses to run as root.
 
 ## Development
 

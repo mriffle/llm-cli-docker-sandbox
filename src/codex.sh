@@ -165,16 +165,24 @@ agent_check_extra() {
 }
 
 agent_uninstall_extra() {
-    local dir
+    local dir led
     if [ -f "$SRC_DIR/config.toml" ]; then
         rm -f "$SRC_DIR/config.toml"
         ok "removed $SRC_DIR/config.toml"
     fi
     # A program, not a login: it goes with the image, whether or not --purge.
+    # Through a link, if it is one: on scratch space, say, for its size.
     dir=$(codex_bin_dir)
     if [ -d "$dir" ]; then
-        chmod -R u+rwX "$dir" 2>/dev/null || true
-        if rm -rf "$dir"; then ok "removed $dir"; fi
+        led=$(led_to "$dir")
+        if remove_through "$dir"; then
+            if [ -n "$led" ]; then ok "removed $dir, and $led, which it was a link to"
+            else ok "removed $dir"; fi
+        elif [ -n "$led" ]; then
+            warn "could not remove $led, which $dir is a link to"
+        else
+            warn "could not remove $dir"
+        fi
         rmdir "$(apptainer_state_dir)" 2>/dev/null || true
     fi
     return 0
@@ -198,4 +206,7 @@ print_next_steps() {
     say "  $REPO_URL"
 }
 
-main "$@"
+# In braces, so that no cut of this line is a command: a download that ended
+# after `main` ran a plain install with the caller's arguments dropped, and
+# `--uninstall` became an install. A group that is not closed runs nothing.
+{ main "$@"; }

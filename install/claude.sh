@@ -61,6 +61,8 @@ step() { [ -n "${QUIET:-}" ] || printf '%s==>%s %s\n' "$C_BLUE$C_BOLD" "$C_RESET
 ok()   { [ -n "${QUIET:-}" ] || printf '  %s%s%s\n' "$C_GREEN" "$*" "$C_RESET" >&2; }
 info() { [ -n "${QUIET:-}" ] || printf '  %s\n' "$*" >&2; }
 warn() { printf '%swarning:%s %s\n' "$C_YELLOW" "$C_RESET" "$*" >&2; }
+# What follows a warning's first line. Not `say`: --quiet keeps warnings.
+warn_more() { printf '%s\n' "$*" >&2; }
 oops() { printf '%serror:%s %s\n' "$C_RED$C_BOLD" "$C_RESET" "$*" >&2; }
 blank() { [ -n "${QUIET:-}" ] || printf '\n' >&2; }
 
@@ -651,10 +653,12 @@ shadowing_launcher_warn() {
     local other
     other=$(shadowing_launcher) || return 0
     blank
+    # Every line of it, with --quiet too: cut after the first, it named a
+    # file and said neither what was wrong with it nor what to do.
     warn "\`$LAUNCHER_NAME\` typed in this shell runs $other,"
-    say "  which is not the launcher this installer keeps up to date ($BIN_DIR/$LAUNCHER_NAME)."
-    say "  It comes first on your PATH. Remove it, or keep the launcher there instead:"
-    say "       re-run this installer with --prefix $(dirname "$other")"
+    warn_more "  which is not the launcher this installer keeps up to date ($BIN_DIR/$LAUNCHER_NAME)."
+    warn_more "  It comes first on your PATH. Remove it, or keep the launcher there instead:"
+    warn_more "       re-run this installer with --prefix $(dirname "$other")"
 }
 
 # Step 0 of every agent's next-steps block: printed whenever the launcher is
@@ -775,10 +779,10 @@ parse_args() {
             --without-apptainer) WITH_APPTAINER=0 ;;
             --version|-V)   MODE=version ;;
             --help|-h)      MODE=help ;;
-            --prefix)       shift; [ $# -gt 0 ] || die "--prefix needs a directory"; BIN_DIR=$(from_here "$1") ;;
-            --prefix=*)     BIN_DIR=$(from_here "${1#*=}") ;;
-            --src-dir)      shift; [ $# -gt 0 ] || die "--src-dir needs a directory"; SRC_DIR=$(from_here "$1") ;;
-            --src-dir=*)    SRC_DIR=${1#*=}; SRC_DIR=$(from_here "$SRC_DIR") ;;
+            --prefix)       shift; [ $# -gt 0 ] || die "--prefix needs a directory"; BIN_DIR=$(from_here "$1"); BIN_DIR_GONE='' ;;
+            --prefix=*)     BIN_DIR=$(from_here "${1#*=}"); BIN_DIR_GONE='' ;;
+            --src-dir)      shift; [ $# -gt 0 ] || die "--src-dir needs a directory"; SRC_DIR=$(from_here "$1"); SRC_DIR_GONE='' ;;
+            --src-dir=*)    SRC_DIR=${1#*=}; SRC_DIR=$(from_here "$SRC_DIR"); SRC_DIR_GONE='' ;;
             # An empty name is a mistake (an unset variable, say), and must
             # not pass for "no runtime named".
             --runtime)      shift; [ -n "${1:-}" ] || die "--runtime needs docker, apptainer or all"; RUNTIME=$1 ;;
@@ -3997,7 +4001,13 @@ do_check() {
     [ -n "$has_docker" ] || shared=apptainer
 
     if [ -z "$has_docker" ]; then
-        : # set up for Apptainer alone: there is no Dockerfile to report on
+        # Set up for Apptainer alone: there is no Dockerfile to report on.
+        # Docker is reported all the same when it was named, as Apptainer is
+        # below: `--check --runtime docker` said nothing of it and ended 0.
+        case "${RUNTIME:-}" in
+            docker|all)
+                printf '  Docker runtime      %snot set up%s\n' "$C_YELLOW" "$C_RESET"; rc=1 ;;
+        esac
     elif [ -f "$SRC_DIR/Dockerfile" ]; then
         cur_sha=$(sha256_file "$SRC_DIR/Dockerfile")
         want_sha=$(asset_sha "$ASSET_DOCKERFILE")
@@ -4273,8 +4283,53 @@ apptainer_uninstall() {
     rmdir "$state" 2>/dev/null || true
 }
 
+# Where PATH leads when it is a link to a directory: that directory, by its
+# physical name. Nothing when it is no link.
+led_to() {
+    [ -L "$1" ] || return 0
+    ( unset CDPATH; cd -- "$1" 2>/dev/null && pwd -P ) || true
+}
+
+# True for a directory that the home directory is, or is in: the root, the
+# home, anything above it. And the same for the directory the logins are kept
+# in, which need not be in the home. A link of a login's name that leads to
+# one of those is no login, and is never emptied.
+no_login_dir() {
+    local d p
+    for d in "$HOME" "$(apptainer_state_dir)"; do
+        p=$(unset CDPATH; cd -- "$d" 2>/dev/null && pwd -P) || p=$d
+        case "$p/" in "${1%/}"/*) return 0 ;; esac
+        [ ! "$p" -ef "$1" ] || return 0
+    done
+    return 1
+}
+
+# Take a directory of the sandbox's own away, and with it what it leads to
+# when it is a link. A login kept on scratch space, by a home with a quota, is
+# a link in the state directory: `rm -rf` of the name removed the link alone,
+# the output said "removed", the manifest went, and the credentials stayed at
+# the far end with nothing left that named them. 0 when nothing of it is left.
+# A link to the root or to something the home directory is in is no login,
+# and is left alone.
+remove_through() {
+    local path=$1 target
+    target=$(led_to "$path")
+    if [ -n "$target" ]; then
+        ! no_login_dir "$target" || return 1
+        # Files a session made read-only must not stop this.
+        chmod -R u+rwX "$target" 2>/dev/null || true
+        rm -rf "${target:?}" 2>/dev/null || true
+        [ ! -e "$target" ] || return 1
+        rm -f "$path" 2>/dev/null || true
+    else
+        chmod -R u+rwX "$path" 2>/dev/null || true
+        rm -rf "${path:?}" 2>/dev/null || true
+    fi
+    [ ! -e "$path" ] && [ ! -L "$path" ]
+}
+
 do_uninstall() {
-    local vol launcher dockerfile purge_vols purge_dirs dir state busy
+    local vol launcher dockerfile purge_vols purge_dirs dir state busy led docker_left
 
     # --uninstall removes the sandbox under every runtime it was set up for.
     # Someone who names one expects only that one to go, and with --purge
@@ -4298,9 +4353,23 @@ do_uninstall() {
 
     launcher=$(manifest_get_or launcher "$BIN_DIR/$LAUNCHER_NAME")
     if [ -f "$launcher" ]; then rm -f "$launcher" && ok "removed $launcher"; fi
+    # And the one where an install goes now, when the manifest names a place
+    # that is gone: the launcher of a home directory that has moved.
+    if [ -n "${BIN_DIR_GONE:-}" ] && [ -f "$BIN_DIR/$LAUNCHER_NAME" ]; then
+        rm -f "$BIN_DIR/$LAUNCHER_NAME" && ok "removed $BIN_DIR/$LAUNCHER_NAME"
+    fi
 
     dockerfile=$(manifest_get_or dockerfile "$SRC_DIR/Dockerfile")
     if [ -f "$dockerfile" ]; then rm -f "$dockerfile" && ok "removed $dockerfile"; fi
+    # Docker's Dockerfile where the manifest does not name it: a plain run on
+    # an install that was Apptainer's alone writes it before it builds, and a
+    # build that fails leaves the manifest as it was. Only the installer's
+    # own, by its header: a Dockerfile somebody keeps there is theirs.
+    docker_left=''
+    if [ -f "$SRC_DIR/Dockerfile" ] && grep -q '^# Managed by the agent-sandbox installer' "$SRC_DIR/Dockerfile" 2>/dev/null; then
+        rm -f "$SRC_DIR/Dockerfile" && ok "removed $SRC_DIR/Dockerfile"
+        docker_left=1
+    fi
     # Apptainer's files, where there are any, whatever the manifest says of
     # the runtime: a `--runtime all` whose Apptainer build failed has written
     # the definition file and the filters, and its manifest names Docker
@@ -4309,7 +4378,7 @@ do_uninstall() {
     agent_uninstall_extra
     if rmdir "$SRC_DIR" 2>/dev/null; then ok "removed $SRC_DIR"; fi
 
-    if manifest_has_runtime docker && have docker && docker info >/dev/null 2>&1 && image_exists "$IMAGE"; then
+    if { manifest_has_runtime docker || [ -n "$docker_left" ]; } && have docker && docker info >/dev/null 2>&1 && image_exists "$IMAGE"; then
         if docker image rm "$IMAGE" >/dev/null 2>&1; then
             ok "removed image $IMAGE"
         else
@@ -4357,7 +4426,16 @@ do_uninstall() {
             else
                 warn "--purge will delete these directories too, left by an earlier install under Apptainer, your $AGENT_NAME login there included:"
             fi
-            for dir in $purge_dirs; do say "    $state/$dir"; done
+            for dir in $purge_dirs; do
+                led=$(led_to "$state/$dir")
+                if [ -n "$led" ] && no_login_dir "$led"; then
+                    say "    $state/$dir, a link to $led, which is no login and is left as it is"
+                elif [ -n "$led" ]; then
+                    say "    $state/$dir, a link to $led, which is deleted with it"
+                else
+                    say "    $state/$dir"
+                fi
+            done
         fi
         if confirm "Delete them?"; then
             for vol in $purge_vols; do
@@ -4381,10 +4459,12 @@ do_uninstall() {
                     warn "could not remove $state/$dir — a session is still running"
                     continue ;;
                 esac
-                # Files a session made read-only must not stop this.
-                chmod -R u+rwX "$state/$dir" 2>/dev/null || true
-                if rm -rf "${state:?}/$dir"; then
-                    ok "removed $state/$dir"
+                led=$(led_to "$state/$dir")
+                if remove_through "$state/$dir"; then
+                    if [ -n "$led" ]; then ok "removed $state/$dir, and $led, which it was a link to"
+                    else ok "removed $state/$dir"; fi
+                elif [ -n "$led" ]; then
+                    warn "could not remove $led, which $state/$dir is a link to — what is in it is still there"
                 else
                     warn "could not remove $state/$dir"
                 fi
@@ -4422,19 +4502,54 @@ do_uninstall() {
 # the defaults, an upgrade wrote the new launcher beside an old one that PATH
 # might find first, and, where a run set up the second runtime, moved src_dir=
 # away from the Dockerfile the launcher rebuilds Codex from.
+#
+# Only where it still is. v1.8.1 wrote both paths into every manifest, a
+# default install's too, and never read them back; they are absolute. After a
+# home directory had moved (a cluster's homes migrated, an account renamed),
+# the plain upgrade that v1.8.1 took in its stride wrote the launcher and the
+# Dockerfile under the old path, or stopped at "cannot create". A directory
+# that is gone is no place an install is: the default is used, and
+# gone_dirs_note says so. What the caller names, by flag or by variable, is
+# used as it is named.
+#
+# remembered_dir VAR KEY DEFAULT sets VAR, and VAR_GONE when the manifest's
+# directory was passed over. The caller's own variable is made absolute like a
+# flag's value: recorded as typed, a relative one was read back by the next
+# run from wherever that run happened to be.
 remembered_dir() {
-    local v
-    v=$(manifest_get_or "$1" '')
-    [ -n "$v" ] || v=$2
-    printf '%s' "$v"
+    local var=$1 key=$2 def=$3 v
+    v=${!var:-}
+    if [ -n "$v" ]; then
+        v=$(from_here "$v")
+    else
+        v=$(manifest_get_or "$key" '')
+        if [ -n "$v" ] && [ ! -d "$v" ]; then
+            # The default itself, removed by hand, is where this run goes
+            # anyway: nothing to say.
+            [ "$v" = "$def" ] || printf -v "${var}_GONE" '%s' "$v"
+            v=''
+        fi
+        [ -n "$v" ] || v=$def
+    fi
+    printf -v "$var" '%s' "$v"
+}
+
+# Said once, by an install, a --check and an --uninstall: a line each.
+gone_dirs_note() {
+    [ -z "${BIN_DIR_GONE:-}" ] \
+        || warn "the directory the last install put the launcher in is gone ($BIN_DIR_GONE); using $BIN_DIR"
+    [ -z "${SRC_DIR_GONE:-}" ] \
+        || warn "the directory the last install kept its files in is gone ($SRC_DIR_GONE); using $SRC_DIR"
+    return 0
 }
 
 main() {
     setup_colors
     # A flag wins, below; then the caller's own variable, as it always did;
     # then what the manifest remembers; then the default.
-    : "${BIN_DIR:=$(remembered_dir bin_dir "$HOME/.local/bin")}"
-    : "${SRC_DIR:=$(remembered_dir src_dir "$SRC_DIR_DEFAULT")}"
+    BIN_DIR_GONE=''; SRC_DIR_GONE=''
+    remembered_dir BIN_DIR bin_dir "$HOME/.local/bin"
+    remembered_dir SRC_DIR src_dir "$SRC_DIR_DEFAULT"
     parse_args "$@"
     IMAGE="$IMAGE_BASENAME-$(sandbox_user)"
     resolve_nested
@@ -4442,9 +4557,9 @@ main() {
     case "$MODE" in
         help)      usage ;;
         version)   printf '%s\n' "$INSTALLER_VERSION" ;;
-        check)     do_check ;;
-        uninstall) do_uninstall ;;
-        install)   do_install ;;
+        check)     gone_dirs_note; do_check ;;
+        uninstall) gone_dirs_note; do_uninstall ;;
+        install)   gone_dirs_note; do_install ;;
     esac
 }
 
@@ -8104,7 +8219,7 @@ apptainer_login_claim() {
 }
 
 apptainer_delete_profile() {
-    local name=${1:-} yes=${2:-} dir reply claim=0
+    local name=${1:-} yes=${2:-} dir reply claim=0 led home kept
     [ -n "$name" ] || ldie "--sandbox-delete-profile needs a name"
     if [ "$name" = default ]; then
         lwarn "the default login is not a profile, and is not deleted this way"
@@ -8119,9 +8234,19 @@ apptainer_delete_profile() {
     apptainer_login_claim "$AGENT-profile-$name" || claim=$?
     [ "$claim" -ne 1 ] || ldie "could not delete $dir — a session is still running under that profile"
     [ "$claim" -eq 0 ] || lwarn "whether a session is still running under $name cannot be told here (no file locks)"
+    # A login kept elsewhere, by a link here (a home with a quota): the login
+    # is what the link leads to. Removed by its name alone, the link went, the
+    # profile was "deleted", and its account stayed where nothing names it.
+    led=''
+    if [ -L "$dir" ]; then led=$(unset CDPATH; cd -- "$dir" 2>/dev/null && pwd -P) || led=''; fi
     if [ "$yes" != --yes ]; then
         lwarn "this deletes the $AGENT_NAME login \"$name\": its account, and the settings and"
-        lwarn "  plugins set up under it (directory $dir)."
+        if [ -n "$led" ]; then
+            lwarn "  plugins set up under it (directory $dir, a link to $led,"
+            lwarn "  which is deleted with it)."
+        else
+            lwarn "  plugins set up under it (directory $dir)."
+        fi
         [ -z "${SHARED_DIRS:-}" ] || lwarn "  Project memory and session history are shared by every login, and are kept."
         if [ ! -t 0 ]; then
             ldie "  not deleting without being asked to: add --yes"
@@ -8132,6 +8257,23 @@ apptainer_delete_profile() {
             y|Y|yes|YES) ;;
             *) lwarn "kept"; return 1 ;;
         esac
+    fi
+    if [ -n "$led" ]; then
+        # Not the root, and not anything that the home directory or the
+        # directory the logins are kept in is inside: that is no login,
+        # whatever the link says.
+        home=$(unset CDPATH; cd -- "$HOME" 2>/dev/null && pwd -P) || home=$HOME
+        kept=$(unset CDPATH; cd -- "$(apptainer_state_dir)" 2>/dev/null && pwd -P) || kept=$(apptainer_state_dir)
+        if path_within "$home" "$led" || path_within "$kept" "$led"; then
+            ldie "could not delete $dir: it is a link to $led, which is no login's directory"
+        fi
+        chmod -R u+rwX "$led" 2>/dev/null || true
+        rm -rf "${led:?}" 2>/dev/null || true
+        [ ! -e "$led" ] || ldie "could not delete $led, which $dir is a link to — the login is still there"
+        rm -f "$dir" 2>/dev/null || true
+        [ ! -L "$dir" ] || ldie "could not delete $dir"
+        lwarn "deleted profile $name, and $led, which its directory was a link to"
+        return 0
     fi
     chmod -R u+rwX "$dir" 2>/dev/null || true
     if rm -rf "$dir"; then
@@ -8980,7 +9122,11 @@ doctor_tail() {
     fi
 
     # Availability only — the credential itself is never printed.
-    if ! have git; then
+    # With SANDBOX_NO_GIT set a launch passes neither identity nor credential,
+    # and doctor went on listing both as though it would.
+    if [ -n "${SANDBOX_NO_GIT:-}" ]; then
+        printf '  git                 switched off for this launch (SANDBOX_NO_GIT): no identity and no credential is passed\n'
+    elif ! have git; then
         printf '  git                 NOT INSTALLED on this host\n'
     else
         name=$(git_config_get user.name)
@@ -9469,7 +9615,9 @@ cat <<'__SANDBOX_ASSET_EOF__'
 # is set up too, that Dockerfile is beside this file.)
 #
 # Managed by the agent-sandbox installer (v1.8.1). Re-running the
-# installer rewrites this file; local edits are backed up first.
+# installer rewrites this file; local edits are backed up first, and are never
+# built by it: it builds this file as it shipped. To build one you have
+# changed, keep your copy and run the command below yourself.
 #
 # The steps under "from the Dockerfile" are that file's own, each made to
 # stop the build if it fails. The Dockerfile's steps marked `@docker-only`
@@ -10499,4 +10647,7 @@ print_next_steps() {
     say "  $REPO_URL"
 }
 
-main "$@"
+# In braces, so that no cut of this line is a command: a download that ended
+# after `main` ran a plain install with the caller's arguments dropped, and
+# `--uninstall` became an install. A group that is not closed runs nothing.
+{ main "$@"; }

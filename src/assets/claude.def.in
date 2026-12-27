@@ -3,7 +3,9 @@
 # is set up too, that Dockerfile is beside this file.)
 #
 # Managed by the agent-sandbox installer (v@@VERSION@@). Re-running the
-# installer rewrites this file; local edits are backed up first.
+# installer rewrites this file; local edits are backed up first, and are never
+# built by it: it builds this file as it shipped. To build one you have
+# changed, keep your copy and run the command below yourself.
 #
 # The steps under "from the Dockerfile" are that file's own, each made to
 # stop the build if it fails. The Dockerfile's steps marked `@docker-only`

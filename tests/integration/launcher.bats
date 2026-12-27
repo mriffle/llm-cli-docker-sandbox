@@ -234,6 +234,20 @@ refute_tmux_log() {
     assert_output_contains "image agent UID     $(id -u)"
 }
 
+@test "--sandbox-doctor with SANDBOX_NO_GIT set says git is switched off, and lists nothing a launch would not pass" {
+    export FAKE_GIT_NAME='Ada Lovelace' FAKE_GIT_EMAIL=ada@example.com
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git FAKE_GIT_CRED_USER=ada FAKE_GIT_CRED_PASS=s3cret
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_output_contains '  git identity        Ada Lovelace <ada@example.com>'
+    assert_output_contains '  git credential      available for github.com'
+    SANDBOX_NO_GIT=1 run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains '  git                 switched off for this launch (SANDBOX_NO_GIT): no identity and no credential is passed'
+    refute_output_contains 'git identity'
+    refute_output_contains 'git credential'
+    refute_output_contains 'Ada Lovelace'
+}
+
 @test "--sandbox-doctor flags a UID mismatch instead of hiding it" {
     printf 'sandbox.agent_uid=99999\n' > "$FAKE_DOCKER_STATE/images/claude-sandbox-testuser.labels"
     run bash "$LAUNCH" --sandbox-doctor
@@ -435,6 +449,27 @@ container_env_lacks() {
     container_env_lacks SANDBOX_GIT_USER
     pane_launch '' --sandbox-git
     container_env_has "SANDBOX_GIT_TOKEN=s3cret"
+}
+
+@test "tmux: GH_TOKEN in a pane is the tmux server's, not the launching shell's" {
+    # As in v1.8.1, and as the README says: the launch that reads the token
+    # runs inside the pane. A token is not a setting the launcher writes into
+    # the pane's command line, where `ps` would show it.
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git
+    export FAKE_GIT_CRED_USER=ada FAKE_GIT_CRED_PASS=from-the-helper
+    rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"
+    : > "$FAKE_TMUX_LOG"; : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_ENV"
+    cd "$PROJECT"
+    GH_TOKEN=the-callers GITHUB_TOKEN=the-callers-too FAKE_TMUX_SERVER_ENV='' run bash "$LAUNCH" --sandbox-git --sandbox-tmux-detached
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=from-the-helper"
+    ! grep -q 'the-callers' "$FAKE_TMUX_LOG" || fail_with "the token is in tmux's command line"
+    # The server's own is what the pane has.
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_ENV"
+    rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"
+    GH_TOKEN=the-callers FAKE_TMUX_SERVER_ENV='GH_TOKEN=the-servers' run bash "$LAUNCH" --sandbox-git --sandbox-tmux-detached
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=the-servers"
 }
 
 @test "tmux: a server started under SANDBOX_APPTAINER=1 does not loosen later sessions" {
