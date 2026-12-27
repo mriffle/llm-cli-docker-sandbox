@@ -3055,7 +3055,11 @@ function Show-Doctor {
     else { Write-Host "  manifest            missing (installed by hand?)" }
 
     # Availability only — the credential itself is never printed.
-    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    # With SANDBOX_NO_GIT set a launch passes neither identity nor credential,
+    # and doctor went on listing both as though it would.
+    if ($env:SANDBOX_NO_GIT) {
+        Write-Host "  git                 switched off for this launch (SANDBOX_NO_GIT): no identity and no credential is passed"
+    } elseif (-not (Get-Command git -ErrorAction SilentlyContinue)) {
         Write-Host "  git                 NOT INSTALLED on this host"
     } else {
         $n = Get-GitConfigValue 'user.name'

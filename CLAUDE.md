@@ -752,6 +752,22 @@ seam must never be a way past a refusal.
   on. Do not write a bare `exit` in `src/ps/lib.ps1` or the two installers.
   A pwsh at a real keyboard is not in the suite (its line editor waits on a
   terminal's answers); `-NoExit` stands in for the window there.
+- **`pwsh -File script.ps1` reads the script's arguments as parameters,
+  and splits a word that begins with a dash at its colon.** That is how the
+  `.cmd` shim starts the launcher, so from cmd.exe `--sandbox-ro=C:\data`
+  arrived as `--sandbox-ro=C` and `\data`, and `--mcp-config=https://...`
+  the same. In v1.8.1 too. There is no switch that turns the reading off. A
+  launcher that is the file the process was started for takes its words
+  from the process's own argument list (`Get-TypedWords`); typed in a
+  window or run from a script it gets what it always got. pwsh on Linux
+  splits the same way, so the Linux suite shows it.
+- **In a batch file, a `)` in `%*` ends the parenthesised block it is in.**
+  The shim ran pwsh inside `if ... ( ... )`, so `Bash(git:*)` as an argument
+  ended the block: a false "no pwsh" message and a lost exit code. pwsh is
+  on a line of its own now, reached with labels and `goto`. Only
+  `tests/windows/launcher.ps1` shows it.
+- **A window hands `-Name:Value` to a script without parameters as two
+  words**, `-Name:` and `Value`. `Invoke-Upgrade` reads both forms.
 - **`return ,$list` and `@(...)` do not go together.** The comma makes the
   list one object, so that an empty or single one survives the return, and
   `@()` around the call then holds that one object: two profile volumes were

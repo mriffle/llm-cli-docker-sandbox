@@ -570,7 +570,7 @@ dockerfiles_differ() {
 @test "the residual differences of the Apptainer runtime are in the README's security notes" {
     local f="$REPO_ROOT/README.md" phrase
     for phrase in 'Egress goes through a proxy' 'Logins are files in your home directory' \
-                  'held up by two rules where Docker has one' 'strace --seccomp-bpf' \
+                  'held up by three rules where Docker has one' 'strace --seccomp-bpf' \
                   'The hostname and `/sys` are the host' '`--sandbox-no-gpu` is refused' \
                   '32-bit programs do not run' 'The image is read-only' 'Logins and memory are separate from Docker' \
                   'SingularityCE is a different program and is refused by name'; do

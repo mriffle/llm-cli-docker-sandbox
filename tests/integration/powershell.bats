@@ -724,6 +724,20 @@ ps_argv_lacks() {
     refute_output_contains 's3cret'
 }
 
+@test "ps launcher: --sandbox-doctor with SANDBOX_NO_GIT set says git is switched off, as the bash launcher does" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL=ada@example.com
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git
+    export FAKE_GIT_CRED_USER=ada FAKE_GIT_CRED_PASS=s3cret
+    SANDBOX_NO_GIT=1 run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_success
+    assert_output_contains '  git                 switched off for this launch (SANDBOX_NO_GIT): no identity and no credential is passed'
+    refute_output_contains 'git identity'
+    refute_output_contains 'git credential'
+    refute_output_contains 'Ada Lovelace'
+}
+
 @test "ps launcher: --sandbox-docker is refused and points at WSL2" {
     ps_install claude
     : > "$FAKE_DOCKER_LOG"
