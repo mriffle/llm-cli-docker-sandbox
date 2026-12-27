@@ -573,6 +573,12 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
     # Among the session's own files, which no session is given whole.
     case "$hosts" in "$BASE"/s.*.d/hosts) ;; *) kill "$launcher"; fail_with "it is at $hosts" ;; esac
     grep -qx '127.0.0.1 localhost' "$hosts" || { kill "$launcher"; fail_with "it says: $(cat "$hosts")"; }
+    # And the machine's own name, which is the session's: some programs look
+    # their own name up before anything else.
+    case "$(hostname)" in
+        ''|localhost|*[!A-Za-z0-9._-]*) ;;
+        *) grep -qx "127.0.1.1 $(hostname)" "$hosts" || { kill "$launcher"; fail_with "the machine's name is not in it: $(cat "$hosts")"; } ;;
+    esac
     grep -q '^::1 localhost' "$hosts" || { kill "$launcher"; fail_with "it says: $(cat "$hosts")"; }
     kill -TERM "$launcher"
     gone "$launcher"
@@ -897,6 +903,31 @@ EOF
     printf 'a\n' | bash "$LAUNCH" --sandbox-runtime=apptainer 2> "$TESTDIR/e" | cat > "$TESTDIR/o"
     [ "$(cat "$TESTDIR/files")" = 'files:' ] && grep -qx seen "$TESTDIR/e" || fail_with "errors alone: $(cat "$TESTDIR/files" "$TESTDIR/e")"
     no_session_left
+}
+
+@test "terminal: with only its output redirected, a session reads nothing of what is typed at the terminal" {
+    # The terminal is still the launcher's input there. Copied to the session
+    # like a file's would be, what the user typed for their own shell while
+    # `claude-sandbox ... > out` ran went to the session.
+    linux_only
+    script --version 2>/dev/null | grep -q util-linux || skip "no util-linux script here to lend a terminal"
+    export FAKE_APPTAINER_SESSION_COPY=1 FAKE_APPTAINER_SESSION_SLEEP=2
+    { sleep 1; printf 'typed-at-the-terminal\n'; sleep 3; } \
+        | script -qec "bash '$LAUNCH' --sandbox-runtime=apptainer > '$TESTDIR/session.out' 2> '$TESTDIR/session.err'" /dev/null > /dev/null 2>&1 || true
+    [ -e "$TESTDIR/session.out" ] || fail_with "the launch never ran"
+    ! grep -q 'typed-at-the-terminal' "$TESTDIR/session.out" || fail_with "the session read what was typed at the terminal"
+    ! grep -qx seen "$TESTDIR/session.err" || fail_with "the session was given input"
+    no_session_left
+}
+
+@test "terminal: nothing of how the session's terminal is made is in what apptainer is started with" {
+    at_terminal "FAKE_APPTAINER_RAWENV='$TESTDIR/raw' bash '$LAUNCH' --sandbox-runtime=apptainer"
+    assert_success
+    grep -q '^run ' "$TESTDIR/raw" || fail_with "the stand-in recorded no session: $(cut -c1-200 "$TESTDIR/raw")"
+    # (PWD and SHLVL are in every record: the stand-in is a shell, and sets
+    # them for itself.)
+    ! grep -E '^run .*(APT_PTY_SHELL|APT_PTY_RUN|OLDPWD)( |$)' "$TESTDIR/raw" \
+        || fail_with "the session's apptainer was started with the launcher's own variables"
 }
 
 @test "terminal: a pipe the caller gave is not open in the session either, and what goes through it is whole" {
@@ -1343,6 +1374,110 @@ $TESTDIR/elsewhere/secret" launch --sandbox-runtime=apptainer --sandbox-ro "$TES
     no_session_left
 }
 
+@test "proxy: a launcher whose whole process group is killed outright still takes its session with it" {
+    # What waits for the launcher to be gone was in the launcher's own
+    # process group, and what kills a launcher outright often kills the
+    # group: `timeout -s KILL`, `kill -9 %1`, a scheduler. The session, which
+    # is in a session of its own, went on with nobody to end it.
+    linux_only
+    command -v setsid >/dev/null 2>&1 || skip "no setsid here"
+    export FAKE_APPTAINER_SESSION_SLEEP=30 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid"
+    setsid bash -c "echo \$\$ > '$TESTDIR/group.pid'; exec bash '$LAUNCH' --sandbox-runtime=apptainer" > "$TESTDIR/out" 2>&1 3>&- < /dev/null &
+    local i=0
+    wait_for "$TESTDIR/session.pid"
+    kill -KILL -- "-$(cat "$TESTDIR/group.pid")"
+    gone "$(cat "$TESTDIR/session.pid")" || fail_with "the session outlived a launcher whose group was killed"
+    proxy_is_gone
+    while [ -n "$(ls -A "$BASE")" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    no_session_left
+}
+
+@test "proxy: ending a session ends what its first process started too, though that will not go when asked" {
+    # On the Apptainer this was measured on, the container goes with its
+    # first process. This is for one where it does not.
+    linux_only
+    export FAKE_APPTAINER_SESSION_SLEEP=60 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid" FAKE_APPTAINER_SESSION_STUBBORN=1
+    export FAKE_APPTAINER_SESSION_CHILD_PIDFILE="$TESTDIR/child.pid"
+    bash "$LAUNCH" --sandbox-runtime=apptainer > "$TESTDIR/out" 2>&1 3>&- &
+    local launcher=$!
+    wait_for "$TESTDIR/session.pid"; wait_for "$TESTDIR/child.pid"
+    kill -TERM "$launcher"
+    gone "$launcher" || fail_with "the launcher is still running 10 s after SIGTERM"
+    gone "$(cat "$TESTDIR/child.pid")" 20 || { kill -KILL "$(cat "$TESTDIR/child.pid")"; fail_with "what the session's first process had started was left running"; }
+    no_session_left
+}
+
+@test "proxy: one that does not leave when its lifeline closes is ended by the launcher" {
+    export FAKE_APPTAINER_PROXY_STAYS=1
+    local began=$SECONDS
+    launch --sandbox-runtime=apptainer
+    assert_success
+    # Ended, and not waited for: the stand-in would have gone by itself after
+    # half a minute.
+    [ "$((SECONDS - began))" -lt 15 ] || fail_with "the launcher waited $((SECONDS - began)) s for a proxy that was not leaving"
+    proxy_is_gone
+    no_session_left
+}
+
+@test "session: what a session left in its home that its owner cannot write to is removed all the same" {
+    # Go's module cache is read-only on purpose, and cargo's registry too.
+    # Left where it was, the directory of every session that had used one
+    # stayed, and no later launch could sweep it either.
+    FAKE_APPTAINER_SESSION_LEAVE_RO=1 launch --sandbox-runtime=apptainer
+    assert_success
+    no_session_left
+}
+
+@test "session: an interrupt reaches a session that had stopped itself, when it has no terminal" {
+    # It is passed on to the session's group, and a stopped process takes no
+    # signal until it is set going: without that the launch hung.
+    linux_only
+    command -v setsid >/dev/null 2>&1 || skip "no setsid here"
+    # A command started in the background by a script has the interrupt
+    # switched off, for good: it is switched back on for this one.
+    env --default-signal=INT true 2>/dev/null || skip "this env cannot give a signal back its default"
+    export FAKE_APPTAINER_SESSION_SLEEP=30 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid" FAKE_APPTAINER_SESSION_STOP=1
+    # In a process group of its own, as at a terminal, and the interrupt to
+    # the whole group, as Ctrl-C is: the launcher's own shells are several.
+    setsid env --default-signal=INT,QUIT bash "$LAUNCH" --sandbox-runtime=apptainer > "$TESTDIR/out" 2>&1 3>&- < /dev/null &
+    local launcher=$! i=0
+    wait_for "$TESTDIR/session.pid"
+    while [ "$i" -lt 50 ] && ! grep -q '^State:[[:space:]]*T' "/proc/$(cat "$TESTDIR/session.pid")/status" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+    grep -q '^State:[[:space:]]*T' "/proc/$(cat "$TESTDIR/session.pid")/status" || fail_with "the session did not stop; the test proves nothing"
+    [ "$(ps -o pgid= -p "$launcher" | tr -d ' ')" = "$launcher" ] || fail_with "the launcher is not in a group of its own; the test would interrupt itself"
+    kill -INT -- "-$launcher"
+    gone "$launcher" 50 || { kill -KILL "$launcher" "$(cat "$TESTDIR/session.pid")"; fail_with "the launcher was still waiting for a stopped session 5 s after the interrupt"; }
+    no_session_left
+}
+
+@test "session: SANDBOX_SESSION_DIR has to be an absolute path, and nothing is made for one that is not" {
+    SANDBOX_SESSION_DIR=../relative launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'SANDBOX_SESSION_DIR has to be an absolute path, and is "../relative"'
+    refute_container
+    [ ! -e "$TESTDIR/relative" ] || fail_with "a directory was made at the relative path"
+    SANDBOX_SESSION_DIR=sessions launch --sandbox-runtime=apptainer --sandbox-list-profiles
+    assert_status 1
+    assert_output_contains 'SANDBOX_SESSION_DIR has to be an absolute path'
+    [ ! -e "$PROJECT/sessions" ] || fail_with "a directory was made in the project"
+}
+
+@test "session: a launch whose output the caller closed is started, and not on a descriptor of nothing" {
+    # `>&-`: the plumbing that puts a pipe in front of the errors failed on
+    # the closed output before any session was started.
+    linux_only
+    local rc=0
+    bash "$LAUNCH" --sandbox-runtime=apptainer >&- 2> "$TESTDIR/err" < /dev/null || rc=$?
+    [ "$rc" -eq 0 ] || fail_with "status $rc: $(cat "$TESTDIR/err")"
+    split_invocations
+    assert_session
+    ! grep -q 'Bad file descriptor' "$TESTDIR/err" || fail_with "it said: $(cat "$TESTDIR/err")"
+    rc=0
+    bash "$LAUNCH" --sandbox-runtime=apptainer >&- 2>&- <&- || rc=$?
+    [ "$rc" -eq 0 ] || fail_with "with all three closed: status $rc"
+    no_session_left
+}
+
 @test "proxy: a launcher killed while something of its own runs takes that with it too" {
     linux_only
     # Codex's install, in a container of its own before there is a session.
@@ -1397,6 +1532,30 @@ EOF
     # 6 is the login's lock, 8 the session's, 9 the lifeline.
     ! grep -E -q ' (6|8|9)( |$)' "$TESTDIR/host.fds" \
         || fail_with "open in curl: $(sort -u "$TESTDIR/host.fds" | tr '\n' ';')"
+}
+
+@test "codex: the wait for another install's lock is without the lifeline and the session's locks" {
+    # flock is a process: for as long as it waits it held them open after a
+    # launcher that had been killed.
+    command -v flock >/dev/null 2>&1 || skip "no flock here"
+    stage codex
+    mkdir -p "$TESTDIR/bin"
+    local real; real=$(command -v flock)
+    cat > "$TESTDIR/bin/flock" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = -w ]; then
+    open=''
+    for n in 6 8 9; do if ( : >&"\$n" ) 2>/dev/null; then open="\$open \$n"; fi; done
+    printf 'flock open:%s\n' "\$open" >> "$TESTDIR/host.fds"
+fi
+exec "$real" "\$@"
+EOF
+    chmod 755 "$TESTDIR/bin/flock"
+    forget
+    PATH="$TESTDIR/bin:$PATH" run bash "$CODEX" --sandbox-runtime=apptainer
+    assert_success
+    [ -s "$TESTDIR/host.fds" ] || fail_with "the wait was never made; the test proves nothing"
+    [ "$(sort -u "$TESTDIR/host.fds")" = 'flock open:' ] || fail_with "open while it waits: $(sort -u "$TESTDIR/host.fds")"
 }
 
 @test "proxy: a launcher that is killed takes its session with it wherever its input and output go" {

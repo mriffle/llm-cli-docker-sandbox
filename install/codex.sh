@@ -6561,6 +6561,7 @@ apptainer_mount_refusal() {
 # be able to read the others' credentials.
 apptainer_mount_check() {
     local reason i=0
+    apptainer_session_dir_check
     reason=$(apptainer_mount_refusal "$(host_workdir)")
     [ -z "$reason" ] || ldie "the project directory cannot be mounted: $reason"
     while [ "$i" -lt "${#HOST_BINDS[@]}" ]; do
@@ -6828,6 +6829,12 @@ copy_in() {
 
 apptainer_off_tty() {
     local rc pid
+    # One that the caller closed (`>&-`) is /dev/null from here on, which is
+    # what Apptainer would put there: a closed one cannot be copied to, and
+    # the plumbing below failed on it before a session was started.
+    [ -e /dev/fd/0 ] || exec 0< /dev/null
+    [ -e /dev/fd/1 ] || exec 1> /dev/null
+    [ -e /dev/fd/2 ] || exec 2> /dev/null
     if [ -t 0 ]; then apptainer_off_out "$@" < /dev/null
     elif fd_passes 0; then apptainer_off_out "$@"
     else
@@ -6944,6 +6951,18 @@ APT_SECCOMP=''      # the filter this session runs under, as a file in APT_SESS
 # was not set for this, and it may be stale, or have in its name a comma or a
 # colon that Apptainer cannot be given. What SANDBOX_SESSION_DIR names is
 # used or refused, never passed over.
+# Used or refused, and a relative one is refused: everything that follows (the
+# files a session is ended by, the removal at the end) would be relative to
+# wherever the launcher happens to be, which is the project. Asked before
+# anything is made; session_parent runs in a command substitution, where a
+# refusal would end the substitution and not the launch.
+apptainer_session_dir_check() {
+    case "${SANDBOX_SESSION_DIR:-/}" in
+        /*) ;;
+        *) ldie "SANDBOX_SESSION_DIR has to be an absolute path, and is \"$SANDBOX_SESSION_DIR\"" ;;
+    esac
+}
+
 session_parent() {
     local dir
     if [ -n "${SANDBOX_SESSION_DIR:-}" ]; then
@@ -6995,6 +7014,7 @@ apptainer_sweep() {
 
 apptainer_session_begin() {
     local parent base lock tries=0 arch
+    apptainer_session_dir_check
     parent=$(session_parent)
     base=$(session_base)
     # --home takes source:destination, and --security a list.
@@ -7080,8 +7100,17 @@ apptainer_end_all() {
 # lasts any time.
 let_go() { exec 6>&- 7>&- 8>&- 9>&-; }
 APT_WATCH_PID=''
+#
+# In a process group of its own. A plain background command is in the
+# launcher's, and what kills the launcher outright often kills its group:
+# `timeout -s KILL`, `kill -9 %1`, a scheduler that ends a job by group. The
+# watcher went with the launcher then, and the session, which is in a session
+# of its own, went on with the project in its hands and nobody to end it. Job
+# control is switched on for the one command, which is how bash gives a
+# background command its own group.
 apptainer_watch() {
     exec 5< "$APT_RT/life.fifo" || ldie "cannot open $APT_RT/life.fifo"
+    set -m
     (
         trap - EXIT
         trap '' HUP INT QUIT TERM
@@ -7096,6 +7125,7 @@ apptainer_watch() {
         apptainer_remove_session "$APT_LOCK"
     ) &
     APT_WATCH_PID=$!
+    set +m
     disown "$APT_WATCH_PID" 2>/dev/null || true
     exec 5<&-
 }
@@ -7630,13 +7660,14 @@ apptainer_ns_check() {
             sh -c 'echo "pidns=$(readlink /proc/self/ns/pid)"; echo "ipcns=$(readlink /proc/self/ns/ipc)"' 2>&1) || true
     shared=$(apptainer_ns_shared "$(probe_field "$out" pidns)" "$(probe_field "$out" ipcns)")
     [ -n "$shared" ] || return 0
-    case "$out" in
-        *pidns=*) ;;
-        *)  lwarn "a container could not be asked which processes it sees, and a session is not started"
-            lwarn "  on that. What apptainer said:"
-            printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 3 | sed 's/^/sandbox:   /' >&2
-            ldie "  $(launcher_cmd) --sandbox-doctor checks what this machine's Apptainer will do" ;;
-    esac
+    # No answer, or an empty one (a site that mounts no /proc in a container
+    # leaves nothing to read): that is not "shared", and is not called so.
+    if [ -z "$(probe_field "$out" pidns)" ] || [ -z "$(probe_field "$out" ipcns)" ]; then
+        lwarn "a container could not be asked which processes it sees, and a session is not started"
+        lwarn "  on that. What apptainer said:"
+        printf '%s\n' "$out" | grep -v -e '^[[:space:]]*$' -e '^pidns=' -e '^ipcns=' | tail -n 3 | sed 's/^/sandbox:   /' >&2
+        ldie "  $(launcher_cmd) --sandbox-doctor checks what this machine's Apptainer will do"
+    fi
     lwarn "this machine's Apptainer does not give a container a namespace of its own ($shared):"
     lwarn "  a session would see your other processes here and could signal them, and"
     lwarn "  no option changes that. Its configuration decides it (\`allow pid ns\` and"
@@ -7926,6 +7957,7 @@ apptainer_doctor() {
         # container is started with (the last of them is switched off again
         # by an option; the other two cannot be, and are refused below).
         grep -E -e '^[[:space:]]*(always use nv|bind path)[[:space:]]*=' \
+                -e '^[[:space:]]*always use rocm[[:space:]]*=[[:space:]]*yes' \
                 -e '^[[:space:]]*allow (pid|ipc) ns[[:space:]]*=[[:space:]]*no' \
                 -e '^[[:space:]]*mount hostfs[[:space:]]*=[[:space:]]*yes' "$conf" 2>/dev/null | while IFS= read -r line; do
             printf '  site configuration  %s\n' "$(printf '%s' "$line" | sed 's/^[[:space:]]*//')"
@@ -9130,7 +9162,10 @@ agent_apptainer_prepare() {
     # of its own and is moved into place whole.
     if have flock; then
         exec 7> "$dir/.lock"
-        if flock -w 300 7; then
+        # Waited for without the lifeline and the session's locks: flock is a
+        # process, and for as long as it waits it would hold them open after
+        # a launcher that was killed.
+        if flock -w 300 7 6>&- 8>&- 9>&-; then
             current=$(codex_current)
             [ -z "$current" ] || CODEX_DIR="$dir/$current"
             if [ -n "$latest" ] && [ "$latest" = "$current" ]; then exec 7>&-; return 0; fi

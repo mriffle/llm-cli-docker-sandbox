@@ -577,8 +577,9 @@ seam must never be a way past a refusal.
   `sudo` password included: the kernel stops a background reader only when
   the terminal is its own controlling one. So a session gets a terminal that
   `script(1)` makes (`apptainer_on_pty`), or, with input or output
-  redirected, none at all (`apptainer_off_tty`: `setsid`, and a pipe in front
-  of whatever is not one). `/dev/tty` cannot be hidden with a bind:
+  redirected, none at all (`apptainer_off_tty`: `setsid`, and a pipe of the
+  launcher's own in front of whatever the caller gave it). `/dev/tty` cannot
+  be hidden with a bind:
   Apptainer skips one under `/dev` whose two ends differ. Anything else that
   runs a login's files (`apptainer_aux`) gets no terminal either.
 - **A descriptor is not a pipe unless it is one.** Docker's client copies
@@ -609,6 +610,15 @@ seam must never be a way past a refusal.
   `git credential fill` runs the user's own helper, and a helper that leaves
   a process behind (the cache's daemon) held the lifeline and the login's
   lock for as long as it lived. `git_session_env` is called without them.
+- **What waits for the launcher to be gone must not be in the launcher's
+  process group.** `apptainer_watch` was a plain background command, and what
+  kills a launcher outright often kills its group: `timeout -s KILL`,
+  `kill -9 %1`, a scheduler that ends a job by group. The watcher died with
+  the launcher, and the session, which is in a session of its own, went on
+  with the project mounted and nobody to end it. Job control is switched on
+  for that one command (`set -m`), which is how bash gives a background
+  command a group of its own. The test of a killed launcher had killed one
+  process ID; it kills a group now, in both tiers.
 - **Read-only does not reach a mount under a mount.** Apptainer binds the
   host's `/sys` writable, and in it the control groups that are the user's
   own: `cgroup.kill` ended processes outside the container's PID namespace.

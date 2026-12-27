@@ -855,6 +855,24 @@ EOF
     done
 }
 
+@test "lifetime: a launcher whose whole process group is killed outright takes its session with it" {
+    # `timeout -s KILL`, `kill -9 %1`, a scheduler that ends a job by its
+    # group. What waits for the launcher to be gone was in that group, went
+    # with it, and the session carried on with the project in its hands.
+    stand_in 'trap "" TERM HUP INT; echo up > /tmp/up; sleep 60; sleep 60'
+    setsid bash -c "echo \$\$ > '$BATS_TEST_TMPDIR/group.pid'; exec bash '$LAUNCH'" > "$BATS_TEST_TMPDIR/out" 2>&1 < /dev/null &
+    local i=0
+    session_marker up
+    kill -KILL -- "-$(cat "$BATS_TEST_TMPDIR/group.pid")"
+    while [ -n "$(ls -A "$BASE" 2>/dev/null)" ] && [ "$i" -lt 150 ]; do sleep 0.1; i=$((i + 1)); done
+    nothing_left
+    # And as `timeout` does it.
+    timeout -s KILL 6 bash "$LAUNCH" > "$BATS_TEST_TMPDIR/out" 2>&1 < /dev/null || true
+    i=0
+    while [ -n "$(ls -A "$BASE" 2>/dev/null)" ] && [ "$i" -lt 150 ]; do sleep 0.1; i=$((i + 1)); done
+    nothing_left
+}
+
 @test "lifetime: a terminal that closes takes the session with it, with and without a terminal of its own" {
     # The kernel and the shell both send SIGHUP, and bash dies at once of a
     # second one, before its EXIT trap.

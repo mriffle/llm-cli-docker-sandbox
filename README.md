@@ -180,7 +180,13 @@ flag off and you are in the default login, exactly as before.
 
 A profile is its own config volume, so it has its own account, settings,
 plugins and MCP servers, and none of that is copied from another login. The
-Claude Code binary is common to all of them; it holds no account.
+Claude Code binary is common to all of them; it holds no account. That makes
+profiles a guard against mistakes (the wrong account in the wrong repository)
+and not a wall between sessions: the binary's directory is writable in every
+session, since Claude Code updates itself there, so a session that has been
+turned against you can leave something there for the next session, under
+whichever login, to run. Do not keep an account you would not trust a session
+with beside one you would.
 
 - **Names** are lowercase letters, digits and `_`, at most 32 characters.
   `default` means the login with no name.
@@ -519,7 +525,7 @@ Worth a line in a project's `CLAUDE.md` or `AGENTS.md`, so that an autonomous se
 ### What else is different
 
 - **Logins and memory are separate from Docker's.** Someone who uses both runtimes on one machine logs in to each. Under Apptainer they are directories in your home, readable by you alone, where Docker keeps volumes: see [What persists where](#what-persists-where).
-- **The image is read-only.** Under Docker a session can change the container's system directories for as long as it lasts; here it cannot. The session's home directory and `/tmp` are writable and, as under Docker, discarded when it ends. They are kept on the host meanwhile, in a directory under `$TMPDIR`, or under `/tmp` where that is not set: a scheduler gives each job a `TMPDIR` of its own and removes it with the job, so a session killed with its job leaves nothing behind. `SANDBOX_SESSION_DIR` names another local directory.
+- **The image is read-only.** Under Docker a session can change the container's system directories for as long as it lasts; here it cannot. The session's home directory and `/tmp` are writable and, as under Docker, discarded when it ends. They are kept on the host meanwhile, in a directory under `$TMPDIR`, or under `/tmp` where that is not set: a scheduler gives each job a `TMPDIR` of its own and removes it with the job, so a session killed with its job leaves nothing behind. `SANDBOX_SESSION_DIR` names another local directory, by an absolute path. A session left running for longer than the machine keeps files in `/tmp` (ten days by `systemd-tmpfiles`' own default, thirty on Ubuntu) can lose its proxy's socket and old files of its home to that cleaning: for sessions that long, point `SANDBOX_SESSION_DIR` somewhere that is not cleaned.
 - **Codex is installed beside the image, not in it.** An Apptainer image cannot be rebuilt a layer at a time, so the launcher installs each Codex release into its own directory (a few seconds, at the launch after a release) and the session gets the current one read-only.
 - **Upgrading names the runtime.** `claude-sandbox --sandbox-upgrade` from an Apptainer session upgrades the Apptainer image; the plain install command upgrades Docker's and leaves the Apptainer image alone. The launcher tells you when its image was built by an older release, with the command to rebuild it.
 - **A GPU is passed through** the same way, found by a test container (Apptainer's `--nv`). On a site whose Apptainer gives *every* container the GPU, `--sandbox-no-gpu` cannot be honoured and is an error, not a quiet no-op.

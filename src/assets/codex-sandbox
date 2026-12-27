@@ -187,7 +187,10 @@ agent_apptainer_prepare() {
     # of its own and is moved into place whole.
     if have flock; then
         exec 7> "$dir/.lock"
-        if flock -w 300 7; then
+        # Waited for without the lifeline and the session's locks: flock is a
+        # process, and for as long as it waits it would hold them open after
+        # a launcher that was killed.
+        if flock -w 300 7 6>&- 8>&- 9>&-; then
             current=$(codex_current)
             [ -z "$current" ] || CODEX_DIR="$dir/$current"
             if [ -n "$latest" ] && [ "$latest" = "$current" ]; then exec 7>&-; return 0; fi

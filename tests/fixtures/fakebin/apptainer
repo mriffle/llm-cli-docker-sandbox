@@ -55,6 +55,15 @@
 #   FAKE_APPTAINER_SESSION_PIDFILE  file a session's process ID goes to
 #   FAKE_APPTAINER_SESSION_STUBBORN  non-empty: a session ignores SIGTERM,
 #                                 SIGHUP and SIGINT
+#   FAKE_APPTAINER_SESSION_CHILD_PIDFILE  file: a session starts a child that
+#                                 ignores SIGTERM too, and its process ID
+#                                 goes here
+#   FAKE_APPTAINER_SESSION_LEAVE_RO  non-empty: a session leaves a directory
+#                                 it cannot write to in its home
+#   FAKE_APPTAINER_SESSION_STOP   non-empty: a session stops itself (SIGSTOP)
+#                                 once it has written its process ID down
+#   FAKE_APPTAINER_PROXY_STAYS    non-empty: the proxy does not leave when its
+#                                 lifeline closes
 #   FAKE_APPTAINER_SAYS           the whole of what --version prints, for an
 #                                 `apptainer` that is another program
 #   FAKE_APPTAINER_SESSION_TTY    file: the terminal a session finds at its
@@ -213,7 +222,7 @@ build)
     ;;
 
 exec|run)
-    net=''; network=''; security=''; containall=''; sif=''; nv=''; pwd_given=''; no_mount=''
+    net=''; network=''; security=''; containall=''; sif=''; nv=''; pwd_given=''; no_mount=''; home_arg=''
     mounts=()
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -226,7 +235,8 @@ exec|run)
             --security) shift; security=${1:-} ;;
             --mount) shift; mounts+=("${1:-}") ;;
             --pwd) shift; pwd_given=1 ;;
-            --bind|-B|--workdir|-W|--home|-H|--env) shift ;;
+            --home|-H) shift; home_arg=${1:-} ;;
+            --bind|-B|--workdir|-W|--env) shift ;;
             --no-mount) shift; no_mount=${1:-} ;;
             -*) ;;
             *) sif=$1; shift; break ;;
@@ -337,6 +347,14 @@ exec|run)
             # nothing a test starts may outlive it by much.
             ( read -r _ < "$fifo" ) 2>/dev/null &
             reader=$!
+            # One that does not go when its lifeline does: it is the launcher's
+            # to end, and is, by a signal.
+            if [ -n "${FAKE_APPTAINER_PROXY_STAYS:-}" ]; then
+                i=0
+                while [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+                kill "$reader" 2>/dev/null
+                exit 0
+            fi
             i=0
             while kill -0 "$reader" 2>/dev/null && [ -e "$sock/ready" ] && [ "$i" -lt 600 ]; do
                 sleep 0.1; i=$((i + 1))
@@ -404,6 +422,20 @@ exec|run)
     # A session: the one container that is given a working directory.
     if [ "$cmd" = run ] && [ -n "$pwd_given" ]; then
         [ -z "${FAKE_APPTAINER_SESSION_STUBBORN:-}" ] || trap '' TERM HUP INT
+        # A child of its own, which ignores being asked to go as well: what
+        # is left when only the first process of a container is ended.
+        if [ -n "${FAKE_APPTAINER_SESSION_CHILD_PIDFILE:-}" ]; then
+            # shellcheck disable=SC2016  # $PPID is the inner shell's to expand
+            ( trap '' TERM HUP INT; sh -c 'echo "$PPID"' > "$FAKE_APPTAINER_SESSION_CHILD_PIDFILE"; while :; do sleep 0.2; done ) &
+        fi
+        # What a build tool leaves in a session's home: a directory its owner
+        # cannot write to (Go's module cache is made that way on purpose).
+        if [ -n "${FAKE_APPTAINER_SESSION_LEAVE_RO:-}" ]; then
+            _home=${home_arg%%:*}
+            if [ -n "$_home" ]; then
+                mkdir -p "$_home/go/pkg/mod/x" && : > "$_home/go/pkg/mod/x/file" && chmod -R a-w "$_home/go"
+            fi
+        fi
         if [ -n "${FAKE_APPTAINER_SESSION_TTY:-}" ]; then
             _in=no; _out=no; _err=no; _dev=no
             [ ! -t 0 ] || _in=$(tty)
@@ -426,6 +458,7 @@ exec|run)
             while IFS= read -r _line; do printf '%s\n' "$_line"; printf 'seen\n' >&2; done
         fi
         [ -z "${FAKE_APPTAINER_SESSION_PIDFILE:-}" ] || printf '%s\n' "$$" > "$FAKE_APPTAINER_SESSION_PIDFILE"
+        [ -z "${FAKE_APPTAINER_SESSION_STOP:-}" ] || kill -STOP "$$"
         if [ -n "${FAKE_APPTAINER_SESSION_SLEEP:-}" ]; then
             i=0
             while [ "$i" -lt "$((FAKE_APPTAINER_SESSION_SLEEP * 10))" ]; do sleep 0.1; i=$((i + 1)); done

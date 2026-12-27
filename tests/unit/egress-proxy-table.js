@@ -808,6 +808,9 @@ async function socketGroup() {
         const orphanEnded = await until(() => orphanExit !== null);
         if (!orphanEnded) orphan.kill('SIGKILL');
         check('socket: with nobody holding the lifeline it ends at once', [orphanEnded, orphanExit], [true, 0]);
+        // And without saying it is ready on the way: a launcher's stand-in
+        // that looks for the marker must not find a proxy that is leaving.
+        check('socket: and it never said it was ready', fs.existsSync(path.join(dir, 'ready')), false);
 
         // And a lifeline that is not a fifo is a mistake, said as one.
         fs.writeFileSync(path.join(dir, 'plain'), '');
