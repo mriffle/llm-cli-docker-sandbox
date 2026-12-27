@@ -294,9 +294,15 @@ function Test-ReservedContainerPath {
 # mount the project over the sandbox's own directory, or over /opt, its
 # parent: the image's entrypoint would be under the mount, and the session
 # could not start.
+#
+# Judged without the slashes at its end, which docker takes off: `/opt/` is
+# /opt, and was let through.
 function Get-WorkdirRefusal {
     $w = $env:SANDBOX_WORKDIR
-    if ($w -ceq '/opt' -or $w -ceq '/opt/agent-sandbox' -or $w -clike '/opt/agent-sandbox/*') {
+    if (-not $w) { return '' }
+    $j = $w.TrimEnd('/')
+    if (-not $j) { $j = '/' }
+    if ($j -ceq '/opt' -or $j -ceq '/opt/agent-sandbox' -or $j -clike '/opt/agent-sandbox/*') {
         return "SANDBOX_WORKDIR=$w would mount the project over /opt/agent-sandbox, where the image keeps what the sandbox itself runs"
     }
     return ''
@@ -706,15 +712,77 @@ $script:HostMountArgs = @()       # -v src:dst[:ro] pairs, built by Get-HostMoun
 # The absolute host path, or '' when it is not there. SANDBOX_FAKE_PATH_EXISTS
 # is a test seam: the behavioural suite runs under pwsh on Linux, where a
 # Windows path cannot exist, so it takes the path as given.
+#
+# What comes back is the path with every link in it followed: docker mounts
+# what a link names, so that is what has to be judged, and what is said to be
+# mounted. Given `notes.txt`, a link a session had left in the project to a
+# file under the home directory, the refusals looked at the link's own name,
+# found nothing wrong with it, and docker mounted the file it pointed at.
 function Resolve-HostPath {
     param([string]$Path)
     if ($env:SANDBOX_FAKE_PATH_EXISTS) { return $Path }
     if (-not (Test-Path -LiteralPath $Path)) { return '' }
-    $p = (Resolve-Path -LiteralPath $Path).ProviderPath
+    $p = Resolve-LinkPath (Resolve-Path -LiteralPath $Path).ProviderPath
+    if (-not $p -or -not (Test-Path -LiteralPath $p)) { return '' }
     $p = $p.TrimEnd('\', '/')
     if ($p -match '^[A-Za-z]:$') { $p += '\' }   # a bare drive root
     if (-not $p) { $p = '/' }
     return $p
+}
+
+# An absolute path with every link in it followed, the last part's too:
+# symbolic links, and on Windows junctions. Resolve-Path follows none. Each
+# part is looked at from the root down, and when one is a link its target
+# takes its place and the walk starts again, since a target may have links of
+# its own. '' for a path that goes round in a circle, or through more links
+# than any real one does.
+function Resolve-LinkPath {
+    param([string]$Path)
+    $full = $Path
+    $left = 64
+    while ($true) {
+        $root = [System.IO.Path]::GetPathRoot($full)
+        if (-not $root) { return '' }
+        $parts = @($full.Substring($root.Length).Split([char[]]@('\', '/'), [System.StringSplitOptions]::RemoveEmptyEntries))
+        $cur = $root
+        $again = $false
+        for ($i = 0; $i -lt $parts.Count; $i++) {
+            $next = [System.IO.Path]::Combine($cur, $parts[$i])
+            if ([System.IO.Directory]::Exists($next)) { $info = [System.IO.DirectoryInfo]::new($next) }
+            else { $info = [System.IO.FileInfo]::new($next) }
+            $target = $null
+            try { $target = $info.LinkTarget } catch { return '' }
+            if ($null -ne $target) {
+                $left--
+                if ($left -lt 0) { return '' }
+                # A target that is not absolute is read from the directory the
+                # link is in, which by now has no link left in it.
+                $full = [System.IO.Path]::GetFullPath($target, $cur)
+                for ($j = $i + 1; $j -lt $parts.Count; $j++) { $full = [System.IO.Path]::Combine($full, $parts[$j]) }
+                $again = $true
+                break
+            }
+            $cur = $next
+        }
+        if (-not $again) { return $cur }
+    }
+}
+
+# A directory of the host's as the container would name it, by the path it
+# was given under and by the one its links lead to. What a mount is compared
+# with has to be resolved as the mount is, or a home directory that is
+# reached through a link stops being refused.
+function Get-ContainerForms {
+    param([string]$Path)
+    if (-not $Path) { return }
+    $given = ConvertTo-ContainerPath $Path
+    $given
+    if ($env:SANDBOX_FAKE_PATH_EXISTS) { return }
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $real = Resolve-LinkPath (Resolve-Path -LiteralPath $Path).ProviderPath
+    if (-not $real) { return }
+    $real = ConvertTo-ContainerPath $real.TrimEnd('\', '/')
+    if ($real -and $real -ne $given) { $real }
 }
 
 # The reason a resolved path cannot be mounted in Mode (ro or rw), or '' when it
@@ -724,15 +792,18 @@ function Get-HostMountReason {
     param([string]$Mode, [string]$Src)
     $dst = ConvertTo-ContainerPath $Src
     if (Test-ReservedContainerPath $dst) { return "$Src is a system path inside the container" }
-    $homeC = ConvertTo-ContainerPath (Get-SandboxHomeDir)
-    if ($homeC -and ($homeC -eq $dst -or $homeC -like "$dst/*")) {
-        if ($Mode -eq 'ro') { return "$Src contains your home directory, and read-only is not confidentiality" }
-        return "$Src contains your home directory, which holds what your host runs at login"
-    }
-    if ($homeC -and $Mode -eq 'rw') {
-        foreach ($pattern in @("$homeC/.*", "$homeC/Library", "$homeC/Library/*", "$homeC/AppData", "$homeC/AppData/*")) {
-            if ($dst -like $pattern) {
-                return "$Src is where your host keeps what it runs at login; writable, it escapes the sandbox"
+    # The home directory by both its names: the mount's source has had its
+    # links followed, and the home may be reached through one.
+    foreach ($homeC in @(Get-ContainerForms (Get-SandboxHomeDir))) {
+        if ($homeC -eq $dst -or $homeC -like "$dst/*") {
+            if ($Mode -eq 'ro') { return "$Src contains your home directory, and read-only is not confidentiality" }
+            return "$Src contains your home directory, which holds what your host runs at login"
+        }
+        if ($Mode -eq 'rw') {
+            foreach ($pattern in @("$homeC/.*", "$homeC/Library", "$homeC/Library/*", "$homeC/AppData", "$homeC/AppData/*")) {
+                if ($dst -like $pattern) {
+                    return "$Src is where your host keeps what it runs at login; writable, it escapes the sandbox"
+                }
             }
         }
     }
@@ -740,8 +811,9 @@ function Get-HostMountReason {
     # moves the project's mount point, not the directory mounted writable. A
     # directory *containing* the project is allowed, and Get-HostMountNote
     # makes sure it is said out loud.
-    $projC = ConvertTo-ContainerPath (Get-HostWorkdir)
-    if ($projC -eq $dst) { return "$Src is the project, which is already mounted writable" }
+    foreach ($projC in @(Get-ContainerForms (Get-HostWorkdir))) {
+        if ($projC -eq $dst) { return "$Src is the project, which is already mounted writable" }
+    }
     return ''
 }
 
@@ -752,7 +824,11 @@ function Get-HostMountNote {
     param([string]$Mode, [string]$Src)
     $dst = ConvertTo-ContainerPath $Src
     $projC = ConvertTo-ContainerPath (Get-HostWorkdir)
-    if ($projC -notlike "$dst/*") { return '' }
+    $inside = $false
+    foreach ($form in @(Get-ContainerForms (Get-HostWorkdir))) {
+        if ($form -like "$dst/*") { $inside = $true }
+    }
+    if (-not $inside) { return '' }
     if ($Mode -eq 'rw') { return 'contains the project' }
     # Never the /workspace fallback, whose note would print again: see
     # host_mount_note for why a refused path never gets this far.
@@ -1068,7 +1144,9 @@ function Show-OneProfile {
         Write-Host "                 no volume yet: never used"
         return
     }
-    $lines = @(Get-ProfileLoginStatus $Volume | ForEach-Object { "$_".TrimEnd() } | Where-Object { $_ })
+    # What answers is the login's own copy of the agent, which a session can
+    # have changed: its words are shown, and nothing a terminal would act on.
+    $lines = @(Get-ProfileLoginStatus $Volume | ForEach-Object { ("$_" -replace '\p{Cc}', '').TrimEnd() } | Where-Object { $_ })
     if ($lines.Count -eq 0) { $lines = @('could not be determined') }
     elseif ($lines[0] -clike 'Not logged in*') { $lines = @('not logged in') }
     foreach ($l in $lines) { Write-Host "                 $l" }

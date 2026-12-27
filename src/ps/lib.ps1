@@ -439,6 +439,21 @@ function Get-ManifestValue {
 
 function Test-Installed { Test-Path -LiteralPath (Get-ManifestPath) -PathType Leaf }
 
+# Where the launcher, or the Dockerfile, goes: where the option says, else
+# where the last install put it, else the usual place. An upgrade is the
+# install command with no options, from the README or from --sandbox-upgrade,
+# and it used to go to the usual place whatever had been chosen before: the
+# new launcher was written where PATH did not look first, the old one went on
+# being the one that ran, and -Uninstall then removed neither it nor the
+# Dockerfile.
+function Get-InstallDir {
+    param([string]$Given, [string]$Key, [string]$Default)
+    if ($Given) { return $Given }
+    $recorded = Get-ManifestValue $Key ''
+    if ($recorded) { return $recorded }
+    return $Default
+}
+
 function Write-Manifest {
     param([hashtable]$Extra = @{})
     $lines = @(
@@ -742,8 +757,10 @@ Options
   -Force         Reinstall/rebuild even when everything looks current
   -Uninstall     Remove the launcher, Dockerfile and image (volumes/auth survive)
   -Purge         With -Uninstall, also delete the named volumes (destroys auth)
-  -Prefix DIR    Directory for the launcher (default: <home>\bin)
-  -SrcDir DIR    Directory for the Dockerfile (default: <home>\$script:Agent-sandbox)
+  -Prefix DIR    Directory for the launcher (default: <home>\bin;
+                 remembered on later runs)
+  -SrcDir DIR    Directory for the Dockerfile (default: <home>\$script:Agent-sandbox;
+                 remembered on later runs)
   -NoBuild       Install the files but skip the docker build
   -Runtime NAME  The container runtime: docker, the only one on native
                  Windows. (apptainer is for Linux and WSL2: see WINDOWS.md)

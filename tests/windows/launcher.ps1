@@ -469,6 +469,43 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
         Write-Host 'launch: from a network share, docker is handed the share''s own path'
     }
 
+    # A link in the project given to --sandbox-rw or --sandbox-ro. docker mounts
+    # what a link names, and the launcher judged the link's own name: one that
+    # a session had left to a directory under the home passed every refusal.
+    # Junctions here, which any account may make.
+    $sshDir = Join-Path $env:SANDBOX_FAKE_HOME '.ssh'
+    $dataDir = Join-Path $work 'linked data'
+    New-Item -ItemType Directory -Force -Path $sshDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+    $junctions = @((Join-Path $proj 'notes'), (Join-Path $proj 'shared'))
+    $cmdExe = Join-Path $env:SystemRoot 'System32\cmd.exe'
+    try {
+        $r = Invoke-Child $cmdExe ('/d /c mklink /J ' + (Q $junctions[0]) + ' ' + (Q $sshDir))
+        if ($r.Code -ne 0) { throw "mklink /J: $($r.Text)" }
+        $r = Invoke-Child $cmdExe ('/d /c mklink /J ' + (Q $junctions[1]) + ' ' + (Q $dataDir))
+        if ($r.Code -ne 0) { throw "mklink /J: $($r.Text)" }
+        Clear-Record
+        $r = Start-Launcher $claude @('--sandbox-rw', '.\notes')
+        if ($r.Code -ne 1 -or $r.Text -notmatch '\.ssh is where your host keeps what it runs at login') {
+            throw "a junction to a directory under the home, given to --sandbox-rw (exit $($r.Code)): $($r.Text)"
+        }
+        if (@(Get-Record | Where-Object { $_ -like 'arg *notes*' -or $_ -ceq 'arg run' }).Count -gt 0) {
+            throw "a session was started with it:`n$((Get-Record) -join "`n")"
+        }
+        Clear-Record
+        $r = Start-Launcher $claude @('--sandbox-ro', '.\shared')
+        if ($r.Code -ne 7) { throw "a junction to a directory that may be mounted (exit $($r.Code)): $($r.Text)" }
+        $rec = Get-Record
+        if (@($rec | Where-Object { $_ -match '^arg .*\\linked data:/mnt/[a-z]/.*/linked data:ro$' }).Count -ne 1 -or
+            @($rec | Where-Object { $_ -like 'arg *\shared:*' }).Count -gt 0) {
+            throw "through a junction, the mount was: $(@($rec | Where-Object { $_ -like 'arg *:ro' }) -join ' | ')"
+        }
+        Write-Host 'launch: a junction given to --sandbox-rw or --sandbox-ro is judged and mounted as the directory it names'
+    } finally {
+        # The junction itself, and not what it names.
+        foreach ($j in $junctions) { if (Test-Path -LiteralPath $j) { [IO.Directory]::Delete($j) } }
+    }
+
     # A credential helper kept under a directory with an accented letter, and a
     # name with one, on a console that is not set to UTF-8. git writes UTF-8
     # whatever the console is set to. And the console is left as it was.

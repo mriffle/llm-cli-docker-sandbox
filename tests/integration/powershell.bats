@@ -2540,3 +2540,201 @@ ps_real_git() {
     assert_output_contains "Seeding config.toml into codex-config-John-Smith-$h"
     refute_docker_ran 'John Smith'
 }
+
+# --- the fifth review, second round ------------------------------------------
+
+@test "ps launcher: a link given to --sandbox-ro or --sandbox-rw is judged, and mounted, as what it names" {
+    # Resolve-Path follows no link, and docker mounts what a link names: a
+    # link a session had left in the project, to a file of the home directory,
+    # passed every refusal under its own name.
+    ps_ro_setup
+    local home other
+    home=$(cd "$HOME" && pwd -P)
+    mkdir -p "$home/.ssh" "$TESTDIR/elsewhere/dir"
+    echo key > "$home/.ssh/marker"; echo rc > "$home/.bashrc"; echo data > "$TESTDIR/elsewhere/file.txt"
+    other=$(cd "$TESTDIR/elsewhere" && pwd -P)
+    ln -s "$home/.ssh/marker" notes.txt
+    ln -s "$home/.bashrc" out.log
+    ln -s "$other/dir" linkdir
+    ln -s "$home" homelink
+    ln -s "$other" via
+    ln -s via/file.txt twice.txt
+    ln -s nowhere dangling
+    ln -s round round
+
+    # Writable, a file the host runs at login: refused as that file is.
+    : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-rw "$home/.bashrc"
+    assert_failure
+    assert_output_contains "$home/.bashrc is where your host keeps what it runs at login"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-rw ./out.log
+    assert_failure
+    assert_output_contains "$home/.bashrc is where your host keeps what it runs at login"
+    # A link to the home directory is the home directory.
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-ro ./homelink
+    assert_failure
+    assert_output_contains "$home contains your home directory"
+    # One that leads nowhere, and one that leads to itself, do not exist.
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-ro ./dangling
+    assert_failure
+    assert_output_contains 'does not exist'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-ro ./round
+    assert_failure
+    assert_output_contains 'does not exist'
+    refute_docker_ran 'docker run'
+
+    # What is allowed is mounted by the name it leads to, and said so: a
+    # file, a directory, a file below a linked directory, a link to a link.
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-ro ./notes.txt --sandbox-ro ./linkdir --sandbox-rw ./twice.txt
+    assert_success
+    grep -qxF -- "$home/.ssh/marker:$home/.ssh/marker:ro" "$FAKE_DOCKER_ARGV" || fail_with "the link was not resolved: $(grep -F notes "$FAKE_DOCKER_ARGV")"
+    grep -qxF -- "$other/dir:$other/dir:ro" "$FAKE_DOCKER_ARGV"
+    grep -qxF -- "$other/file.txt:$other/file.txt" "$FAKE_DOCKER_ARGV"
+    assert_output_contains "read-only: $home/.ssh/marker"
+    ps_argv_lacks 'notes.txt'
+    ps_argv_lacks 'linkdir'
+    ps_argv_lacks 'twice.txt'
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-rw ./via/file.txt
+    assert_success
+    grep -qxF -- "$other/file.txt:$other/file.txt" "$FAKE_DOCKER_ARGV"
+    # A path with no link in it is as it was.
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-ro "$DATA/in.csv"
+    assert_success
+    grep -qxF -- "$DATA/in.csv:$DATA/in.csv:ro" "$FAKE_DOCKER_ARGV"
+    # Doctor says the same of each.
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-rw ./out.log --sandbox-ro ./notes.txt --sandbox-doctor
+    assert_output_contains "read-write mount    ./out.log REFUSED — $home/.bashrc is where your host keeps"
+    assert_output_contains "read-only mount     $home/.ssh/marker -> $home/.ssh/marker"
+}
+
+@test "ps launcher: the home directory and the project are known by the name their links lead to as well" {
+    # The mount's source has its links followed, so what it is compared with
+    # must have too, or a home directory reached through a link stops being
+    # refused.
+    ps_ro_setup
+    local home proj
+    home=$(cd "$HOME" && pwd -P); proj=$(pwd -P)
+    ln -s "$home" "$TESTDIR/hl"
+    ln -s "$proj" "$TESTDIR/pl"
+    : > "$FAKE_DOCKER_LOG"
+    SANDBOX_FAKE_HOME="$TESTDIR/hl" run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-ro "$home"
+    assert_failure
+    assert_output_contains 'contains your home directory'
+    SANDBOX_FAKE_HOME="$TESTDIR/hl" run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-ro "$TESTDIR/hl"
+    assert_failure
+    assert_output_contains 'contains your home directory'
+    mkdir -p "$home/.config"
+    SANDBOX_FAKE_HOME="$TESTDIR/hl" run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-rw "$home/.config"
+    assert_failure
+    assert_output_contains 'is where your host keeps what it runs at login'
+    SANDBOX_FAKE_PWD="$TESTDIR/pl" run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-ro "$proj"
+    assert_failure
+    assert_output_contains 'is the project, which is already mounted writable'
+    refute_docker_ran 'docker run'
+    # And a directory that holds the project is still said to.
+    mkdir -p "$TESTDIR/tree/p"
+    ln -s "$TESTDIR/tree/p" "$TESTDIR/pl2"
+    SANDBOX_FAKE_PWD="$TESTDIR/pl2" run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-ro "$(cd "$TESTDIR/tree" && pwd -P)"
+    assert_success
+    assert_output_contains 'contains the project'
+}
+
+@test "ps: -Prefix and -SrcDir are remembered by the next install, by -Check and by -Uninstall" {
+    # The upgrade is the install command with no options. It wrote the new
+    # launcher to the usual place and left the old one where PATH found it.
+    ps_install claude -Prefix "$TESTDIR/mybin" -SrcDir "$TESTDIR/mysrc"
+    assert_success
+    rm -f "$TESTDIR/mybin/claude-sandbox.ps1" "$TESTDIR/mysrc/Dockerfile"
+    ps_install claude
+    assert_success
+    assert_file_exists "$TESTDIR/mybin/claude-sandbox.ps1"
+    assert_file_exists "$TESTDIR/mysrc/Dockerfile"
+    assert_file_missing "$LAUNCHER"
+    assert_file_missing "$SHIM"
+    assert_file_missing "$DF"
+    grep -qxF "bin_dir=$TESTDIR/mybin" "$MANIFEST" || fail_with "the manifest says: $(grep bin_dir "$MANIFEST")"
+    grep -qxF "src_dir=$TESTDIR/mysrc" "$MANIFEST" || fail_with "the manifest says: $(grep src_dir "$MANIFEST")"
+    ps_install claude -Check
+    assert_output_contains "  Dockerfile          current ($TESTDIR/mysrc/Dockerfile)"
+    refute_output_contains 'missing'
+
+    # An option on a later run still wins, for the one it names, and is what
+    # is remembered from then on.
+    ps_install claude -Prefix "$TESTDIR/otherbin"
+    assert_success
+    assert_file_exists "$TESTDIR/otherbin/claude-sandbox.ps1"
+    grep -qxF "bin_dir=$TESTDIR/otherbin" "$MANIFEST"
+    grep -qxF "src_dir=$TESTDIR/mysrc" "$MANIFEST"
+    assert_file_missing "$DF"
+
+    # --sandbox-upgrade from a launcher that is somewhere else lands there.
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    rm -f "$TESTDIR/otherbin/claude-sandbox.cmd"
+    SANDBOX_FAKE_INSTALLER="$REPO_ROOT/install/claude.ps1" \
+        run "$PWSH" -NoProfile -File "$TESTDIR/otherbin/claude-sandbox.ps1" --sandbox-upgrade -NoPathEdit
+    assert_success
+    assert_file_exists "$TESTDIR/otherbin/claude-sandbox.cmd"
+    assert_file_missing "$LAUNCHER"
+
+    # And -Uninstall removes what is there.
+    ps_install claude -Uninstall
+    assert_success
+    assert_file_missing "$TESTDIR/otherbin/claude-sandbox.ps1"
+    assert_file_missing "$TESTDIR/otherbin/claude-sandbox.cmd"
+    assert_file_missing "$TESTDIR/mysrc/Dockerfile"
+
+    # Codex's launcher rebuilds from the directory the manifest names.
+    ps_install codex -SrcDir "$TESTDIR/cxsrc"
+    assert_success
+    ps_install codex
+    assert_success
+    grep -qxF "src_dir=$TESTDIR/cxsrc" "$HOME/state/codex.manifest" || fail_with "the manifest says: $(grep src_dir "$HOME/state/codex.manifest")"
+    assert_file_missing "$HOME/codex-sandbox/Dockerfile"
+}
+
+@test "ps launcher: --sandbox-list-profiles shows what a login's agent says without its control characters" {
+    # What answers is the login's own copy of the agent, which a session can
+    # have changed.
+    ps_profile_setup
+    docker volume create claude-profile-work-testuser >/dev/null
+    printf 'Login method: \033[2JClaude\007 Team\033]0;title\007 Account\nEmail: me@acme.example\n' \
+        > "$FAKE_DOCKER_STATE/volumes/claude-profile-work-testuser.login"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-list-profiles
+    assert_success
+    assert_output_contains '                 Login method: [2JClaude Team]0;title Account'
+    assert_output_contains '                 Email: me@acme.example'
+    ! printf '%s' "$output" | LC_ALL=C grep -q "$(printf '[\033\007]')" || fail_with "a control character reached the terminal"
+}
+
+@test "ps launcher: SANDBOX_WORKDIR is refused with a slash at its end as without one" {
+    ps_install claude
+    local v
+    for v in /opt/ /opt// /opt/agent-sandbox/ /opt/agent-sandbox//; do
+        : > "$FAKE_DOCKER_LOG"
+        SANDBOX_WORKDIR="$v" SANDBOX_FAKE_PWD='C:\dev\alpha' run "$PWSH" -NoProfile -File "$LAUNCHER"
+        assert_status 1
+        assert_output_contains "SANDBOX_WORKDIR=$v would mount the project over /opt/agent-sandbox"
+        refute_docker_ran 'docker run'
+    done
+    # Any other value is still used as it was given.
+    : > "$FAKE_DOCKER_ARGV"
+    SANDBOX_WORKDIR=/opt/proj/ SANDBOX_FAKE_PWD='C:\dev\alpha' run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    grep -qxF -- 'C:\dev\alpha:/opt/proj/' "$FAKE_DOCKER_ARGV" || fail_with "argv was: $(cat "$FAKE_DOCKER_ARGV")"
+}
+
+@test "ps launcher: a runtime that is no runtime does not hold up help or the version" {
+    ps_install claude
+    SANDBOX_RUNTIME=bogus run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-help
+    assert_success
+    assert_output_contains '--sandbox-runtime'
+    SANDBOX_RUNTIME=bogus run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-version
+    assert_success
+    assert_output_contains "$(cat "$REPO_ROOT/VERSION")"
+    # A launch is still refused.
+    SANDBOX_RUNTIME=bogus run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_status 1
+}

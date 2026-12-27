@@ -75,8 +75,8 @@ function Invoke-Main {
     $script:ForceBuildReason = ''
 
     $home_ = Get-SandboxHome
-    $script:BinDirPath = if ($Prefix) { $Prefix } else { Join-Path $home_ 'bin' }
-    $script:SrcDirPath = if ($SrcDir) { $SrcDir } else { Join-Path $home_ 'claude-sandbox' }
+    $script:BinDirPath = Get-InstallDir $Prefix 'bin_dir' (Join-Path $home_ 'bin')
+    $script:SrcDirPath = Get-InstallDir $SrcDir 'src_dir' (Join-Path $home_ 'claude-sandbox')
     $script:Image      = "$script:ImageBasename-$(Get-ImageUser)"
     $script:WithApptainer = Resolve-Apptainer ([bool]$WithApptainer) ([bool]$WithoutApptainer)
 
