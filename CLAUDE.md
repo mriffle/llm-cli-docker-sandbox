@@ -370,7 +370,9 @@ beside the one in the bash file:
   it from the origin of the directory the launch is made in, decoded as git
   decodes it, without a password, and never one with a control character
   in it: the URL is the project's to write, and the name goes into the
-  request on a line of its own.
+  request on a line of its own. Look for the control character before
+  `$( )` has had the text: it drops a line break at the end, and `work%0A`
+  was the name `work`.
 - **The launch directory is not always a repository.** `--sandbox-git` read
   `remote.origin.url` where it was started and nowhere else, so from a
   directory holding several clones it found no host and forwarded nothing: the
@@ -734,7 +736,15 @@ beside the one in the bash file:
   together, so `path_within` compares with `-ef` as well. And a check is good
   for the moment it is made: a session in a directory above can put a link at
   the project's path while the next one starts, so the paths are resolved
-  again directly before it does (`apptainer_mount_recheck`).
+  again directly before it does (`apptainer_mount_recheck`). And the state
+  directory is half of where the logins are: one kept on scratch space, by a
+  home with a quota, is a link there, and a bind follows it. A session
+  started at the top of that scratch space read another login's credentials
+  and left a link for the next session's bind. `state_far_ends` gives where
+  each link among the state directory's own entries leads, and
+  `apptainer_mount_refusal` judges every far end both ways round; one that
+  cannot be followed is judged by what the link says. The stand-in follows
+  no link: the real tier has the session.
 - **NFS takes a shared lock only on a file open for reading**, and an
   exclusive one only on a file open for writing. The login lock was opened
   with `>>`, so on an NFS home no session held it, and a login in use could be
@@ -993,7 +1003,10 @@ beside the one in the bash file:
   the same bit now, and "everything from 22 to 0x41ff" is twelve masked
   rules, because libseccomp will not compare one argument twice.
   `check_ptrace` in `tools/gen-seccomp.sh` evaluates the rules for every
-  request, upper bits included. Do not shorten them.
+  request, upper bits included. Do not shorten them. The tests read a few
+  rules of the many, and a hand edit of another passed them all:
+  `tests/unit/seccomp.bats` holds each file's checksum. A profile changes by
+  running the generator, and its sum there in the same commit.
 - **A filter's answer is only as good as nothing outranking it.** `clone3`
   is under `SCMP_ACT_TRACE`, which says "not implemented" while no tracer is
   attached. Every filter on a process is run and the lowest answer wins, and
@@ -1019,7 +1032,9 @@ beside the one in the bash file:
   against deleting through a link that leads above the home directory did
   not know the root. It asks `path_within` now, which is one function for
   the launcher and the installer. Put a path into a variable before
-  matching on it.
+  matching on it. And the root has more names than `/`: after `cd //`,
+  `pwd -P` says `//`, which is how a link's far end is read. `path_within`
+  asks whether the directory is the root (`-ef /`), not what it is called.
 - **A session's home is only as usable as the filesystem it is kept on.**
   Its home and `/tmp` are directories under `$TMPDIR` or `/tmp` on the
   host, and where that is mounted `noexec` nothing in them can be run:
@@ -1065,7 +1080,11 @@ beside the one in the bash file:
   that, and no socket binds in the range, so both of the proxy's questions
   said "elsewhere". For IPv6 the kernel's route list is read as well
   (`localRoute6`: the local flag in `/proc/net/ipv6_route`). The table's
-  namespace had no global address, which is how the test passed.
+  namespace had no global address, which is how the test passed. And that
+  list does not say which table a route is in: a transparent proxy's
+  `local ::/0`, which only the packets it marks ever take, made every IPv6
+  address the machine's own, and every name with one was refused. A local
+  route to everything names no address.
 - **A tmux pane works a path out again unless it is handed the path.** The
   state directory comes from `XDG_DATA_HOME` and `HOME`, and in a pane those
   are the tmux server's. Under Apptainer the pane is given the directory the
@@ -1085,7 +1104,12 @@ beside the one in the bash file:
 - **Doctor must refuse what a launch refuses.** It printed `project mount X
   -> X` for a directory that every launch from there was refused for, and
   ended 0. Whatever a launch checks before it starts, doctor asks the same
-  function (`apptainer_mount_refusal`).
+  function (`apptainer_mount_refusal`). The same went for four more that a
+  launch refuses and doctor only printed: a `SANDBOX_WORKDIR` that is
+  refused, a `--sandbox-ro` path that is not there, a setting of the other
+  runtime's, and `--sandbox-no-gpu` where every container is given the GPU.
+  Under Apptainer each fails the report (`DOCTOR_REFUSED`). Docker's report
+  ends as v1.8.1's did.
 - **In node, `socket.connect`'s error comes to its callback.** The proxy
   read the source address in that callback without looking at the argument,
   so a question that had failed was answered "from elsewhere", which lets
@@ -1131,10 +1155,12 @@ beside the one in the bash file:
   home directory had moved (a cluster's homes migrated, an account renamed)
   the plain upgrade, which v1.8.1 took in its stride, put the launcher and
   the Dockerfile under the old path or stopped at "cannot create". A
-  remembered directory is used only while it is still a directory; otherwise
-  the default is, and one line names both (`remembered_dir`,
-  `gone_dirs_note`). A directory the caller names, by flag or by variable, is
-  used as named, there or not. When code starts to read something an earlier
+  remembered directory is used only while it is still a directory, and one
+  the account can write (the old home is often left mounted read-only for a
+  while, and the first version stopped at it); otherwise the default is, and
+  one line names both (`remembered_dir`, `gone_dirs_note`; `Get-InstallDir`
+  asks by making a file, `Test-DirWritable`). A directory the caller names,
+  by flag or by variable, is used as named, there or not. When code starts to read something an earlier
   release only wrote, ask what every copy of it already out there says.
 - **`rm -rf` of a link removes the link.** A login kept on scratch space, by a
   home with a quota, is a link in the state directory. `--uninstall --purge`
@@ -1216,6 +1242,19 @@ beside the one in the bash file:
   `//usr` was mirrored where `/usr` falls back to `/workspace`, and
   `//usr/share` was a second identity for one project. In v1.8.1 too. Every
   physical path goes through `one_root`.
+- **The installer asks its question of `/dev/tty`, never of its input.**
+  Under `curl | bash` the input is the script. So a test that pipes `y` or
+  `n` into it answers nothing: three purge tests did, one of them held
+  "and leaves it" only because nothing was ever deleted, and at a
+  developer's terminal each waited at the keyboard. A test of a question
+  that goes unanswered runs under `no_terminal` (`tests/helper.bash`); one
+  of what follows a yes passes `--yes`.
+- **A check made with the installed image answers for the image as well as
+  the machine.** The installer checks a machine with the image that is
+  there when its record says it is current. One that was damaged since was
+  reported as a machine that cannot start a container, with a pointer to
+  Docker. It is said to be the image, with the `--force` command that
+  builds another and checks the machine with that.
 - **Two empty strings are equal.** `[ "$latest" != "$current" ] || return`
   skipped the Codex install when the registry could not be reached and
   nothing was installed yet: both were empty. Test for "nothing installed"

@@ -214,10 +214,12 @@ probe_field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -1 | tr -d '\r'; 
 # True when $1 is $2 or inside it: by name, or because a directory above $1 is
 # the same directory as $2 under another name. A home directory that is mounted
 # in two places, as a cluster's often is, has two names and neither is a link.
+# The root is asked for by what it is, since it has more names than `/`:
+# `pwd -P` keeps two leading slashes, and after `cd //` answers `//`.
 path_within() {
     local p=$1
     case "$1" in "$2"|"$2"/*) return 0 ;; esac
-    [ "$2" != / ] || return 0
+    [ ! "$2" -ef / ] || return 0
     [ -d "$2" ] || return 1
     while [ -n "$p" ]; do
         [ ! "$p" -ef "$2" ] || return 0
@@ -911,10 +913,10 @@ parse_args() {
             --without-apptainer) WITH_APPTAINER=0 ;;
             --version|-V)   MODE=version ;;
             --help|-h)      MODE=help ;;
-            --prefix)       shift; [ $# -gt 0 ] || die "--prefix needs a directory"; BIN_DIR=$(from_here "$1"); BIN_DIR_GONE=''; BIN_DIR_REL='' ;;
-            --prefix=*)     BIN_DIR=$(from_here "${1#*=}"); BIN_DIR_GONE=''; BIN_DIR_REL='' ;;
-            --src-dir)      shift; [ $# -gt 0 ] || die "--src-dir needs a directory"; SRC_DIR=$(from_here "$1"); SRC_DIR_GONE=''; SRC_DIR_REL='' ;;
-            --src-dir=*)    SRC_DIR=${1#*=}; SRC_DIR=$(from_here "$SRC_DIR"); SRC_DIR_GONE=''; SRC_DIR_REL='' ;;
+            --prefix)       shift; [ $# -gt 0 ] || die "--prefix needs a directory"; BIN_DIR=$(from_here "$1"); BIN_DIR_GONE=''; BIN_DIR_REL=''; BIN_DIR_SHUT='' ;;
+            --prefix=*)     BIN_DIR=$(from_here "${1#*=}"); BIN_DIR_GONE=''; BIN_DIR_REL=''; BIN_DIR_SHUT='' ;;
+            --src-dir)      shift; [ $# -gt 0 ] || die "--src-dir needs a directory"; SRC_DIR=$(from_here "$1"); SRC_DIR_GONE=''; SRC_DIR_REL=''; SRC_DIR_SHUT='' ;;
+            --src-dir=*)    SRC_DIR=${1#*=}; SRC_DIR=$(from_here "$SRC_DIR"); SRC_DIR_GONE=''; SRC_DIR_REL=''; SRC_DIR_SHUT='' ;;
             # An empty name is a mistake (an unset variable, say), and must
             # not pass for "no runtime named".
             --runtime)      shift; [ -n "${1:-}" ] || die "--runtime needs docker, apptainer or all"; RUNTIME=$1 ;;
@@ -3616,6 +3618,20 @@ trial_build() {
 explain_no_container() {
     local sif=$1 profile=$2 said=$3 e
     if ! e=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" "$sif" true 2>&1); then
+        if [ "$sif" = "$(sif_path)" ]; then
+            # The image that is installed was the one asked, since its record
+            # says it is current. Whether it is the file or the machine that
+            # no longer works, this cannot tell: a build of a new one can.
+            oops "No container starts from the image that is installed here: $sif"
+            say ''
+            say "This machine is checked with that image, since it is the one sessions"
+            say "would run, and Apptainer could not start a container from it. If the"
+            say "file is damaged, building it again puts that right; if it is the"
+            say "machine, the build says what is wrong with it:"
+            say "  curl -fsSL $RAW_BASE/install/$AGENT.sh | bash -s -- --runtime apptainer --force"
+            apptainer_said "$e"
+            apptainer_refuse
+        fi
         oops "Apptainer is installed but cannot start a container on this machine."
         explain_userns || apptainer_said "$e"
     elif ! e=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" --net --network=none "$sif" true 2>&1); then
@@ -4420,8 +4436,8 @@ do_uninstall() {
     launcher=$(manifest_abs_or launcher "$BIN_DIR/$LAUNCHER_NAME")
     if [ -f "$launcher" ]; then rm -f "$launcher" && ok "removed $launcher"; fi
     # And the one where an install goes now, when the manifest names a place
-    # that is gone: the launcher of a home directory that has moved.
-    if [ -n "${BIN_DIR_GONE:-}" ] && [ -f "$BIN_DIR/$LAUNCHER_NAME" ]; then
+    # that is gone or shut: the launcher of a home directory that has moved.
+    if [ -n "${BIN_DIR_GONE:-}${BIN_DIR_SHUT:-}" ] && [ -f "$BIN_DIR/$LAUNCHER_NAME" ]; then
         rm -f "$BIN_DIR/$LAUNCHER_NAME" && ok "removed $BIN_DIR/$LAUNCHER_NAME"
     fi
 
@@ -4589,10 +4605,12 @@ do_uninstall() {
 # (parse_args, afterwards) or by variable, made absolute as a flag's value
 # is; then the manifest's directory; then DEFAULT.
 #
-# The manifest's only while it is a directory. v1.8.1 wrote both paths into
-# every manifest, a default install's too, so after a home directory has
-# moved (a cluster's homes migrated, an account renamed) they name a place
-# that is gone: DEFAULT is used, VAR_GONE is set, and gone_dirs_note says so.
+# The manifest's only while it is a directory, and one this account can
+# write. v1.8.1 wrote both paths into every manifest, a default install's
+# too, so after a home directory has moved (a cluster's homes migrated, an
+# account renamed) they name a place that is gone, or the old home, kept
+# read-only for a while: DEFAULT is used, VAR_GONE or VAR_SHUT is set, and
+# gone_dirs_note says so.
 remembered_dir() {
     local var=$1 key=$2 def=$3 v
     v=${!var:-}
@@ -4613,6 +4631,9 @@ remembered_dir() {
             # anyway: nothing to say.
             [ "$v" = "$def" ] || printf -v "${var}_GONE" '%s' "$v"
             v=''
+        elif [ -n "$v" ] && [ "$v" != "$def" ] && [ ! -w "$v" ]; then
+            printf -v "${var}_SHUT" '%s' "$v"
+            v=''
         fi
         [ -n "$v" ] || v=$def
     fi
@@ -4625,6 +4646,10 @@ gone_dirs_note() {
         || warn "the directory the last install put the launcher in is gone ($BIN_DIR_GONE); using $BIN_DIR"
     [ -z "${SRC_DIR_GONE:-}" ] \
         || warn "the directory the last install kept its files in is gone ($SRC_DIR_GONE); using $SRC_DIR"
+    [ -z "${BIN_DIR_SHUT:-}" ] \
+        || warn "the directory the last install put the launcher in cannot be written to now ($BIN_DIR_SHUT); using $BIN_DIR"
+    [ -z "${SRC_DIR_SHUT:-}" ] \
+        || warn "the directory the last install kept its files in cannot be written to now ($SRC_DIR_SHUT); using $SRC_DIR"
     [ -z "${BIN_DIR_REL:-}" ] \
         || warn "the last install recorded where it put the launcher by a relative name ($BIN_DIR_REL), which names no place from here; using $BIN_DIR. What is in the old place is left there."
     [ -z "${SRC_DIR_REL:-}" ] \
@@ -4652,6 +4677,7 @@ main() {
     # A flag wins, below; then the caller's own variable, as it always did;
     # then what the manifest remembers; then the default.
     BIN_DIR_GONE=''; SRC_DIR_GONE=''; BIN_DIR_REL=''; SRC_DIR_REL=''
+    BIN_DIR_SHUT=''; SRC_DIR_SHUT=''
     remembered_dir BIN_DIR bin_dir "$HOME/.local/bin"
     remembered_dir SRC_DIR src_dir "$SRC_DIR_DEFAULT"
     parse_args "$@"
@@ -4977,10 +5003,12 @@ probe_field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -1 | tr -d '\r'; 
 # True when $1 is $2 or inside it: by name, or because a directory above $1 is
 # the same directory as $2 under another name. A home directory that is mounted
 # in two places, as a cluster's often is, has two names and neither is a link.
+# The root is asked for by what it is, since it has more names than `/`:
+# `pwd -P` keeps two leading slashes, and after `cd //` answers `//`.
 path_within() {
     local p=$1
     case "$1" in "$2"|"$2"/*) return 0 ;; esac
-    [ "$2" != / ] || return 0
+    [ ! "$2" -ef / ] || return 0
     [ -d "$2" ] || return 1
     while [ -n "$p" ]; do
         [ ! "$p" -ef "$2" ] || return 0
@@ -5409,7 +5437,10 @@ git_url_user() {
     # which the shell would drop in silence, leaving another name.
     case "$u" in *%|*%?|*%[!0-9A-Fa-f]*|*%?[!0-9A-Fa-f]*|*%00*) return 0 ;; esac
     u=${u//\\/\\\\}
-    u=$(printf '%b' "${u//%/\\x}" 2>/dev/null) || return 0
+    # With a letter after it, which is taken off again: $( ) drops a line
+    # break at the end, and `work%0A` would be the name `work`.
+    u=$(printf '%bx' "${u//%/\\x}" 2>/dev/null) || return 0
+    u=${u%x}
     case "$u" in ''|*[[:cntrl:]]*) return 0 ;; esac
     printf '%s' "$u"
 }
@@ -6566,9 +6597,9 @@ resolve_host_path() {
             return 0
         fi
         [ -e "$p" ] || return 1
-        dir=$(unset CDPATH; cd -- "$(dirname "$p")" 2>/dev/null && pwd -P) || return 1
+        dir=$(unset CDPATH; cd -- "$(dirname -- "$p")" 2>/dev/null && pwd -P) || return 1
         dir=$(one_root "$dir")
-        p="${dir%/}/$(basename "$p")"
+        p="${dir%/}/$(basename -- "$p")"
         if [ ! -L "$p" ]; then
             printf '%s' "$p"
             return 0
@@ -7031,9 +7062,30 @@ EOF
     return 1
 }
 
+# What the state directory's own entries lead to, where one is a link: its
+# name and its far end, a line each. A login kept on scratch space, by a home
+# with a quota, is a link here, and the bind of it follows the link. The far
+# end by its physical name; where it cannot be followed from here (a closed
+# directory, scratch space that is not mounted), as the link writes it.
+#
+# The entries of the state directory alone, which no session is given. What
+# is inside a login is the session's to write, and no bind has its source
+# there.
+state_far_ends() {
+    local state=$1 e far
+    for e in "$state"/*; do
+        [ -L "$e" ] || continue
+        if ! far=$(resolve_host_path "$e"); then
+            far=$(readlink "$e") || continue
+            case "$far" in /*) ;; *) far="$state/$far" ;; esac
+        fi
+        printf '%s\n%s\n' "$e" "$far"
+    done
+}
+
 # Why SRC cannot be mounted under this runtime, or nothing when it can.
 apptainer_mount_refusal() {
-    local src=$1 state base parent
+    local src=$1 state base parent e far
     # Physical paths on both sides, as SRC is: on macOS /var is /private/var,
     # and anywhere a scratch directory may be reached through a link. The
     # session directory need not exist yet, so it is its parent that is
@@ -7054,6 +7106,22 @@ apptainer_mount_refusal() {
         printf "%s contains %s, where a session's own files are kept (SANDBOX_SESSION_DIR names another place)" "$src" "$base"
     elif path_within "$src" "$base"; then
         printf "%s is inside %s, where sessions' own files are kept (SANDBOX_SESSION_DIR names another place)" "$src" "$base"
+    else
+        # And the same, both ways round, for what a link in the state
+        # directory leads to: that is where the login is, and a session
+        # given it could read another login's credentials, or put a link
+        # where the next session's bind has its source.
+        while IFS= read -r e && IFS= read -r far; do
+            if path_shows "$src" "$far"; then
+                printf '%s contains %s, which %s is a link to: the sandbox keeps a login or its image there' "$src" "$far" "$e"
+                return 0
+            elif path_within "$src" "$far"; then
+                printf '%s is inside %s, which %s is a link to: the sandbox keeps a login or its image there' "$src" "$far" "$e"
+                return 0
+            fi
+        done <<EOF
+$(state_far_ends "$state")
+EOF
     fi
 }
 
@@ -8242,6 +8310,15 @@ apptainer_ns_shared() {
     printf '%s' "$shared"
 }
 
+# What sharing them means for a session, for the launch and for doctor to
+# say. With the IPC namespace alone it sees no process of the user's.
+ns_shared_means() {
+    case "$1" in
+        ipc) printf 'share memory segments and message queues with your other programs' ;;
+        *)   printf 'see your other processes' ;;
+    esac
+}
+
 apptainer_ns_check() {
     local out shared
     # shellcheck disable=SC2016  # for the shell in the container to expand
@@ -8270,7 +8347,10 @@ apptainer_ns_check() {
         ldie "  $(launcher_cmd) --sandbox-doctor checks what this machine's Apptainer will do"
     fi
     lwarn "this machine's Apptainer does not give a container a namespace of its own ($shared):"
-    lwarn "  a session would see your other processes here and could signal them, and"
+    case "$shared" in
+        ipc) lwarn "  a session would $(ns_shared_means "$shared") here, and" ;;
+        *)   lwarn "  a session would $(ns_shared_means "$shared") here and could signal them, and" ;;
+    esac
     lwarn "  no option changes that. Its configuration decides it (\`allow pid ns\` and"
     lwarn "  \`allow ipc ns\` in apptainer.conf, which only an administrator can set)."
     ldie "  A session is not started without it. $(launcher_cmd) --sandbox-doctor says more"
@@ -8697,7 +8777,11 @@ $out"
     if [ -z "$field" ]; then
         printf '  processes           its own: a session sees none of yours\n'
     else
-        printf "  processes           SHARED WITH THIS MACHINE (%s) — a session here would see your other processes, and could signal them\n" "$field"; rc=1
+        case "$field" in
+            ipc) printf "  processes           SHARED WITH THIS MACHINE (%s) — a session here would %s\n" "$field" "$(ns_shared_means "$field")" ;;
+            *)   printf "  processes           SHARED WITH THIS MACHINE (%s) — a session here would %s, and could signal them\n" "$field" "$(ns_shared_means "$field")" ;;
+        esac
+        rc=1
     fi
     # By what connects and what is routed, not by which devices are listed:
     # an idle tunnel device (sit0, tunl0) is in every new network namespace
@@ -8760,6 +8844,7 @@ $out"
         if [ -n "${SANDBOX_NO_GPU:-}" ]; then
             if apptainer_gpu_probe ''; then
                 printf '  gpu                 %s — CANNOT BE LEFT OUT: this installation gives every container the GPU\n' "$names"
+                rc=1
             else
                 printf '  gpu                 %s — left out, SANDBOX_NO_GPU is set\n' "$names"
             fi
@@ -9109,6 +9194,7 @@ doctor_host_mounts() {
     for given in "$@"; do
         if ! src=$(resolve_host_path "$given"); then
             printf '  %s    %s REFUSED — does not exist (or cannot be entered)\n' "$label" "$given"
+            DOCTOR_REFUSED=1
             continue
         fi
         reason=$(host_mount_check "$mode" "$src")
@@ -9154,9 +9240,9 @@ doctor() {
     reason=$(workdir_refusal)
     if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then
         reason=$(apptainer_mount_refusal "$(host_workdir)")
-        [ -z "$reason" ] || DOCTOR_REFUSED=1
     fi
     if [ -n "$reason" ]; then
+        DOCTOR_REFUSED=1
         printf '  project mount       REFUSED — %s\n' "$reason"
     else
         printf '  project mount       %s -> %s\n' "$(host_workdir)" "$(container_workdir)"
@@ -9167,12 +9253,16 @@ doctor() {
     # A setting that belongs to the other runtime stops a launch. Here it is
     # reported, and the report goes on.
     reason=$(runtime_refusal | head -1)
-    [ -z "$reason" ] || printf '  settings            REFUSED — %s\n' "$reason"
+    if [ -n "$reason" ]; then
+        DOCTOR_REFUSED=1
+        printf '  settings            REFUSED — %s\n' "$reason"
+    fi
 
     if [ "$RUNTIME" = apptainer ]; then
         rc=0
         if [ "$(host_os)" = Linux ]; then apptainer_doctor || rc=1; else rc=1; fi
-        # A mount that every launch from here would be refused for.
+        # A mount or a setting that every such launch would be refused
+        # for. (Under Docker the report's status is as it was in v1.8.1.)
         [ -z "$DOCTOR_REFUSED" ] || rc=1
         doctor_tail
         return "$rc"
@@ -10336,7 +10426,11 @@ function localRoute6(a, read) {
         if (f.length < 10 || !/^[0-9a-f]{32}$/i.test(f[0])) continue;
         if (((parseInt(f[8], 16) >>> 0) & RTF_LOCAL) === 0) continue;
         const bits = parseInt(f[1], 16);
-        if (!(bits >= 0 && bits <= 128)) continue;
+        // A local route to every address is a transparent proxy's (`ip -6
+        // route add local ::/0 dev lo table N`), which only the packets its
+        // own rule marks ever take. The list does not say which table a
+        // route is in, and no machine's own addresses are all of them.
+        if (!(bits >= 1 && bits <= 128)) continue;
         let same = true;
         for (let i = 0; i < 16 && same; i++) {
             const want = bits >= (i + 1) * 8 ? 0xff : bits <= i * 8 ? 0 : (0xff << (8 - (bits - i * 8))) & 0xff;

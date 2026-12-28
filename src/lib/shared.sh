@@ -126,10 +126,12 @@ probe_field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -1 | tr -d '\r'; 
 # True when $1 is $2 or inside it: by name, or because a directory above $1 is
 # the same directory as $2 under another name. A home directory that is mounted
 # in two places, as a cluster's often is, has two names and neither is a link.
+# The root is asked for by what it is, since it has more names than `/`:
+# `pwd -P` keeps two leading slashes, and after `cd //` answers `//`.
 path_within() {
     local p=$1
     case "$1" in "$2"|"$2"/*) return 0 ;; esac
-    [ "$2" != / ] || return 0
+    [ ! "$2" -ef / ] || return 0
     [ -d "$2" ] || return 1
     while [ -n "$p" ]; do
         [ ! "$p" -ef "$2" ] || return 0

@@ -708,9 +708,44 @@ session_lacks() {
     # Its terminal and its /sys, which Apptainer would leave as the host's.
     assert_file_contains "$f" 'script -qec'
     grep -q 'exec script -qec' "$launcher"
+    # The two lines that start it, whole: on a terminal that script makes,
+    # or on none, and in neither case with the lifeline. A bare
+    # "${RUN[@]}" in their place is a session on the reader's own terminal.
+    # shellcheck disable=SC2016  # the manual's own text
+    grep -qxF '    SHELL=/bin/bash script -qec "$(printf '"'%q '"' "${RUN[@]}")" /dev/null 9>&-' "$f" \
+        || fail_with "the by-hand session is not started on a terminal of its own"
+    # shellcheck disable=SC2016
+    grep -qxF '    setsid --wait "${RUN[@]}" < /dev/null 2>&1 9>&- | cat 9>&-' "$f" \
+        || fail_with "the by-hand session with its input or output redirected is not started without a terminal"
+    # shellcheck disable=SC2016
+    ! grep -qE '^[[:space:]]*"\$\{RUN\[@\]\}"' "$f" || fail_with "the by-hand session is started on the terminal it was typed at"
     assert_file_contains "$f" 'source=/sys,destination=/sys,ro'
     # git asked for a credential from outside the project, in every copy.
     assert_file_contains "$f" 'git -C / credential fill'
+}
+
+@test "README.md's by-hand list of leftover volumes names this user's alone" {
+    # The pattern is what somebody is told to delete by. With `profile-.*`
+    # it also matched the profile volumes of an account whose name ends in a
+    # dash and this user's name, on a Docker that both use.
+    local line
+    line=$(grep -F 'docker volume ls -q | grep -E' "$REPO_ROOT/README.md") || fail_with "the line was not found in the README"
+    line=${line#*| }
+    line=${line%%#*}
+    case "$line" in 'grep -E "'*'$USER\$"'*) ;; *) fail_with "not the line this test knows: $line" ;; esac
+    printf '%s\n' claude-config-bob claude-local-bob claude-profile-work-bob codex-config-bob \
+        codex-local-bob codex-profile-w_2-bob \
+        claude-profile-a-work-bob codex-profile-x-alice-bob claude-config-work-bob \
+        claude-config-bobby claude-local-alice other-config-bob > "$TESTDIR/volumes"
+    # shellcheck disable=SC2016  # $USER is for the shell that runs the line
+    run bash -c 'USER=bob; eval "$1" < "$2"' _ "$line" "$TESTDIR/volumes"
+    assert_success
+    [ "$output" = 'claude-config-bob
+claude-local-bob
+claude-profile-work-bob
+codex-config-bob
+codex-local-bob
+codex-profile-w_2-bob' ] || fail_with "listed: $output"
 }
 
 @test "MANUAL.md's credential recipe takes what git answers as text, whatever a project put in the account's name" {

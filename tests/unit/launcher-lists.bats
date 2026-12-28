@@ -400,6 +400,15 @@ real_git() {
     [ -z "$(git_url_user 'https://a%zzb@h.example/x')" ]
     [ -z "$(git_url_user 'https://a%00b@h.example/x' 2>&1)" ]
     [ "$(git_url_user 'https://a%2Fb@h.example/x')" = a/b ]
+    # A line break at the end is a control character like any other: `$( )`
+    # dropped it before it was looked for, and the name was `work`.
+    [ -z "$(git_url_user 'https://work%0A@h.example/x')" ] || fail_with "a name that ends in a line break was taken"
+    [ -z "$(git_url_user 'https://work%0a%0A@h.example/x')" ] || fail_with "a name that ends in two line breaks was taken"
+    # A backslash is a character of the name (a Windows domain's), not the
+    # beginning of an escape for printf to read.
+    [ "$(git_url_user 'https://CORP\jdoe@h.example/x')" = 'CORP\jdoe' ] || fail_with "a backslash in a name: $(git_url_user 'https://CORP\jdoe@h.example/x')"
+    [ "$(git_url_user 'https://a\x41b@h.example/x')" = 'a\x41b' ] || fail_with "an escape of printf's own was read in a name"
+    [ "$(git_url_user 'https://a\nb@h.example/x')" = 'a\nb' ] || fail_with "a backslash and an n became a line break"
 }
 
 @test "apptainer: a directory is itself under another name, above and below" {
@@ -415,6 +424,7 @@ real_git() {
     ! path_within "$TESTDIR/home/state/apptainer" "$TESTDIR/other" || fail_with "something else"
     ! path_within "$TESTDIR/home/state/apptainer-not" "$TESTDIR/home/state/apptainer" || fail_with "a name that only begins the same"
     path_within /anything / || fail_with "everything is inside /"
+    path_within /anything // || fail_with "everything is inside the root, however it is spelled"
     # And a mount somewhere below what is bound, which a bind takes along.
     export SANDBOX_FAKE_MOUNTINFO="$TESTDIR/mountinfo"
     : > "$SANDBOX_FAKE_MOUNTINFO"
@@ -745,6 +755,11 @@ old_git() {
     local phys; phys=$(cd "$TESTDIR/d" && pwd -P)
     [ "$(resolve_host_path "/$TESTDIR/d")" = "$phys" ] || fail_with "a directory: $(resolve_host_path "/$TESTDIR/d")"
     [ "$(resolve_host_path "/$TESTDIR/d/file")" = "$phys/file" ] || fail_with "a file: $(resolve_host_path "/$TESTDIR/d/file")"
+    # A file whose name begins with a dash, given by that name alone, is a
+    # file: `dirname -n` is an option to dirname, and its error left the
+    # directory in the file's place.
+    : > "$TESTDIR/d/-n"
+    [ "$(cd "$TESTDIR/d" && resolve_host_path -n 2>&1)" = "$phys/-n" ] || fail_with "a file named -n: $(cd "$TESTDIR/d" && resolve_host_path -n 2>&1)"
     cd "/$TESTDIR/d/sub"
     [ "$(host_workdir)" = "$phys/sub" ] || fail_with "the project: $(host_workdir)"
 }

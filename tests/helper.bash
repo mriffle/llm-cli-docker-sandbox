@@ -146,6 +146,19 @@ run_install() {
     run bash "$(installer "$agent")" "$@"
 }
 
+# Run a command with no terminal to ask. The installer puts its question to
+# /dev/tty, never to its input, so a test that is to see a question go
+# unanswered has to take the terminal away: started by somebody at a
+# keyboard, the suite would otherwise wait there for an answer. macOS has no
+# setsid(1).
+no_terminal() {
+    if command -v setsid >/dev/null 2>&1; then
+        setsid -w "$@"
+    else
+        perl -MPOSIX -e 'setsid(); exec { $ARGV[0] } @ARGV or exit 127' "$@"
+    fi
+}
+
 docker_log() { cat "$FAKE_DOCKER_LOG"; }
 
 # The current PATH with one directory removed. Replacing PATH wholesale with a

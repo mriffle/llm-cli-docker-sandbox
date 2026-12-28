@@ -274,9 +274,30 @@ EOF
     return 1
 }
 
+# What the state directory's own entries lead to, where one is a link: its
+# name and its far end, a line each. A login kept on scratch space, by a home
+# with a quota, is a link here, and the bind of it follows the link. The far
+# end by its physical name; where it cannot be followed from here (a closed
+# directory, scratch space that is not mounted), as the link writes it.
+#
+# The entries of the state directory alone, which no session is given. What
+# is inside a login is the session's to write, and no bind has its source
+# there.
+state_far_ends() {
+    local state=$1 e far
+    for e in "$state"/*; do
+        [ -L "$e" ] || continue
+        if ! far=$(resolve_host_path "$e"); then
+            far=$(readlink "$e") || continue
+            case "$far" in /*) ;; *) far="$state/$far" ;; esac
+        fi
+        printf '%s\n%s\n' "$e" "$far"
+    done
+}
+
 # Why SRC cannot be mounted under this runtime, or nothing when it can.
 apptainer_mount_refusal() {
-    local src=$1 state base parent
+    local src=$1 state base parent e far
     # Physical paths on both sides, as SRC is: on macOS /var is /private/var,
     # and anywhere a scratch directory may be reached through a link. The
     # session directory need not exist yet, so it is its parent that is
@@ -297,6 +318,22 @@ apptainer_mount_refusal() {
         printf "%s contains %s, where a session's own files are kept (SANDBOX_SESSION_DIR names another place)" "$src" "$base"
     elif path_within "$src" "$base"; then
         printf "%s is inside %s, where sessions' own files are kept (SANDBOX_SESSION_DIR names another place)" "$src" "$base"
+    else
+        # And the same, both ways round, for what a link in the state
+        # directory leads to: that is where the login is, and a session
+        # given it could read another login's credentials, or put a link
+        # where the next session's bind has its source.
+        while IFS= read -r e && IFS= read -r far; do
+            if path_shows "$src" "$far"; then
+                printf '%s contains %s, which %s is a link to: the sandbox keeps a login or its image there' "$src" "$far" "$e"
+                return 0
+            elif path_within "$src" "$far"; then
+                printf '%s is inside %s, which %s is a link to: the sandbox keeps a login or its image there' "$src" "$far" "$e"
+                return 0
+            fi
+        done <<EOF
+$(state_far_ends "$state")
+EOF
     fi
 }
 
@@ -1485,6 +1522,15 @@ apptainer_ns_shared() {
     printf '%s' "$shared"
 }
 
+# What sharing them means for a session, for the launch and for doctor to
+# say. With the IPC namespace alone it sees no process of the user's.
+ns_shared_means() {
+    case "$1" in
+        ipc) printf 'share memory segments and message queues with your other programs' ;;
+        *)   printf 'see your other processes' ;;
+    esac
+}
+
 apptainer_ns_check() {
     local out shared
     # shellcheck disable=SC2016  # for the shell in the container to expand
@@ -1513,7 +1559,10 @@ apptainer_ns_check() {
         ldie "  $(launcher_cmd) --sandbox-doctor checks what this machine's Apptainer will do"
     fi
     lwarn "this machine's Apptainer does not give a container a namespace of its own ($shared):"
-    lwarn "  a session would see your other processes here and could signal them, and"
+    case "$shared" in
+        ipc) lwarn "  a session would $(ns_shared_means "$shared") here, and" ;;
+        *)   lwarn "  a session would $(ns_shared_means "$shared") here and could signal them, and" ;;
+    esac
     lwarn "  no option changes that. Its configuration decides it (\`allow pid ns\` and"
     lwarn "  \`allow ipc ns\` in apptainer.conf, which only an administrator can set)."
     ldie "  A session is not started without it. $(launcher_cmd) --sandbox-doctor says more"
@@ -1940,7 +1989,11 @@ $out"
     if [ -z "$field" ]; then
         printf '  processes           its own: a session sees none of yours\n'
     else
-        printf "  processes           SHARED WITH THIS MACHINE (%s) — a session here would see your other processes, and could signal them\n" "$field"; rc=1
+        case "$field" in
+            ipc) printf "  processes           SHARED WITH THIS MACHINE (%s) — a session here would %s\n" "$field" "$(ns_shared_means "$field")" ;;
+            *)   printf "  processes           SHARED WITH THIS MACHINE (%s) — a session here would %s, and could signal them\n" "$field" "$(ns_shared_means "$field")" ;;
+        esac
+        rc=1
     fi
     # By what connects and what is routed, not by which devices are listed:
     # an idle tunnel device (sit0, tunl0) is in every new network namespace
@@ -2003,6 +2056,7 @@ $out"
         if [ -n "${SANDBOX_NO_GPU:-}" ]; then
             if apptainer_gpu_probe ''; then
                 printf '  gpu                 %s — CANNOT BE LEFT OUT: this installation gives every container the GPU\n' "$names"
+                rc=1
             else
                 printf '  gpu                 %s — left out, SANDBOX_NO_GPU is set\n' "$names"
             fi

@@ -503,7 +503,7 @@ make_v2_installer() {
 
 @test "--purge without a tty and without --yes keeps the volumes" {
     run_install claude
-    run_install claude --uninstall --purge
+    run no_terminal bash "$(installer claude)" --uninstall --purge
     refute_docker_ran 'volume rm'
     assert_output_contains 'Volumes kept'
 }
@@ -766,6 +766,54 @@ make_v2_installer() {
     assert_success
     [ "$(cat "$HOME/claude-sandbox/Dockerfile")" = 'FROM mine' ] || fail_with "a Dockerfile that is not the installer's was removed"
     [ "$(cat "$HOME/.local/bin/claude-sandbox")" = mine ] || fail_with "a program that is not the installer's was removed"
+}
+
+@test "a remembered directory that can no longer be written is not gone back to: the default is used, and said" {
+    [ "$(id -u)" -ne 0 ] || skip "root writes everywhere"
+    # A home directory copied to a new place, with the old one still mounted
+    # and read-only for a while: v1.8.1's manifest names the old one, it is a
+    # directory, and the plain upgrade stopped at "directory is not writable"
+    # where v1.8.1's own went into the home as it is now.
+    local old="$REPO_ROOT/tests/fixtures/v1.8.1/claude.sh" was="$TESTDIR/home-before"
+    mkdir -p "$was"
+    HOME="$was" XDG_DATA_HOME="$was/.local/share" XDG_CACHE_HOME="$was/.cache" run bash "$old" --no-path-edit
+    assert_success
+    grep -qx "bin_dir=$was/.local/bin" "$was/.local/share/agent-sandbox/claude.manifest" || fail_with "v1.8.1 did not record the directory; the test proves nothing"
+    cp -R "$was/." "$HOME/"
+    chmod 555 "$was/.local/bin" "$was/claude-sandbox"
+    run bash "$(installer claude)" --no-path-edit
+    chmod 755 "$was/.local/bin" "$was/claude-sandbox"
+    assert_success
+    assert_output_contains "warning: the directory the last install put the launcher in cannot be written to now ($was/.local/bin); using $HOME/.local/bin"
+    assert_output_contains "warning: the directory the last install kept its files in cannot be written to now ($was/claude-sandbox); using $HOME/claude-sandbox"
+    grep -q 'git_host_fill' "$(LAUNCHER)" || fail_with "the launcher in the home directory as it is now was not replaced"
+    ! grep -q 'git_host_fill' "$was/.local/bin/claude-sandbox" || fail_with "the old home's launcher was written"
+    grep -qx "bin_dir=$HOME/.local/bin" "$(MANIFEST)" && grep -qx "src_dir=$HOME/claude-sandbox" "$(MANIFEST)" \
+        || fail_with "the manifest: $(grep _dir= "$(MANIFEST)")"
+    # A directory the caller names is used as named, writable or not: the
+    # run stops there, and names it.
+    chmod 555 "$was/.local/bin"
+    run bash "$(installer claude)" --no-path-edit --prefix "$was/.local/bin"
+    chmod 755 "$was/.local/bin"
+    assert_failure
+    assert_output_contains "error: could not back up $was/.local/bin/claude-sandbox"
+    refute_output_contains 'cannot be written to now'
+}
+
+@test "--uninstall removes the launcher of the home as it is now when the old one can no longer be written" {
+    [ "$(id -u)" -ne 0 ] || skip "root writes everywhere"
+    local old="$REPO_ROOT/tests/fixtures/v1.8.1/claude.sh" was="$TESTDIR/home-before"
+    mkdir -p "$was"
+    HOME="$was" XDG_DATA_HOME="$was/.local/share" XDG_CACHE_HOME="$was/.cache" run bash "$old" --no-path-edit
+    assert_success
+    cp -R "$was/." "$HOME/"
+    chmod 555 "$was/.local/bin" "$was/claude-sandbox"
+    run bash "$(installer claude)" --uninstall
+    chmod 755 "$was/.local/bin" "$was/claude-sandbox"
+    assert_success
+    assert_output_contains "cannot be written to now ($was/.local/bin); using $HOME/.local/bin"
+    assert_file_missing "$(LAUNCHER)"
+    assert_file_missing "$(DF)"
 }
 
 @test "--check and --uninstall find what is in a home directory that has moved" {

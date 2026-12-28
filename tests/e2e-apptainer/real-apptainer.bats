@@ -818,6 +818,53 @@ EOF
     assert_output_contains 'plans: a directory again'
 }
 
+@test "given: a login kept elsewhere through a link is its session's own, and no session is started over where it is" {
+    # A login on scratch space, by a home with a quota, is a link in the
+    # state directory, and the bind of it follows the link. A session
+    # started at the top of the scratch space was given the login's
+    # directory under any login: it read the credentials there and left a
+    # link in the directory's place, and the next session's bind went where
+    # that link said.
+    local scratch="$E2E_TMP/scratch"
+    mkdir -p "$scratch/logins" "$scratch/work" "$E2E_TMP/elsewhere"
+    echo host-marker > "$E2E_TMP/elsewhere/host-marker"
+    mv "$STATE/claude-config" "$scratch/logins/claude-config"
+    ln -s "$scratch/logins/claude-config" "$STATE/claude-config"
+    echo default-login-credential > "$scratch/logins/claude-config/.credentials.json"
+
+    # What such a session would do, were it started.
+    stand_in 'cat "$PWD/logins/claude-config/.credentials.json" 2>&1 | sed "s/^/read: /"
+        rm -rf "$PWD/logins/claude-config" && ln -s "'"$E2E_TMP/elsewhere"'" "$PWD/logins/claude-config" && echo replaced'
+    cd "$scratch"
+    run "$LAUNCH" --sandbox-profile work
+    assert_status 1
+    assert_output_contains 'the project directory cannot be mounted'
+    assert_output_contains "contains $scratch/logins/claude-config, which "
+    assert_output_contains "/claude-config is a link to: the sandbox keeps a login or its image there"
+    refute_output_contains 'read: default-login-credential'
+    [ ! -L "$scratch/logins/claude-config" ] || fail_with "the login's directory was replaced by a link"
+    cd "$PROJECT"
+    run "$LAUNCH" --sandbox-profile work --sandbox-rw "$scratch"
+    assert_status 1
+    assert_output_contains "--sandbox-rw: $scratch contains $scratch/logins/claude-config"
+
+    # The login itself works through its link, from beside it too.
+    stand_in 'cat "$HOME/.claude/.credentials.json" | sed "s/^/mine: /"; echo kept > "$HOME/.claude/from-session"
+        ls "$HOME/.claude/host-marker" 2>/dev/null | sed "s/^/there: /"'
+    cd "$scratch/work"
+    run "$LAUNCH"
+    assert_success
+    assert_output_contains 'mine: default-login-credential'
+    refute_output_contains 'there: '
+    [ -f "$scratch/logins/claude-config/from-session" ] || fail_with "the session's login was not the directory the link leads to"
+    [ ! -e "$E2E_TMP/elsewhere/from-session" ] || fail_with "a session wrote where a planted link would have led"
+
+    rm -f "$STATE/claude-config" "$scratch/logins/claude-config/from-session" "$scratch/logins/claude-config/.credentials.json"
+    mv "$scratch/logins/claude-config" "$STATE/claude-config"
+    run "$LAUNCH" --sandbox-delete-profile work --yes
+    rm -rf "$scratch" "$E2E_TMP/elsewhere"
+}
+
 # ---------------------------------------------------------------------------
 # The proxy's lifetime
 # ---------------------------------------------------------------------------

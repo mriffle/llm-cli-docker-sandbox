@@ -42,6 +42,26 @@ cluster_check_profile() {
     done
 }
 
+@test "seccomp: the committed profiles are the generator's own, to the byte" {
+    # Nothing at install or launch time, and nothing in CI, can regenerate
+    # them (the generator fetches Docker's default profile), and the tests
+    # below read a few rules of the many: a hand edit of another rule passed
+    # them all. A profile changes by running tools/gen-seccomp.sh, which
+    # checks every ptrace and ioctl rule for every value of its argument,
+    # and its sum here changes with it, in the same commit.
+    local name want
+    while read -r want name; do
+        [ "$(file_sha "$ASSETS/$name")" = "$want" ] \
+            || fail_with "$name is not what tools/gen-seccomp.sh last wrote: regenerate it, never edit it; then put its new sum here"
+    done <<'SUMS'
+03864007b2322b3f5b811005e215800721db611542c698f47dac2181ef559269 seccomp-apptainer-amd64.json
+67843bab028eb6a32666c3648aa73b3757bb5fd7a4f53ee4dd1f36fd5554c35c seccomp-apptainer-arm64.json
+535fe2358314fe298d2e80f48551b702e3d445b40610d6a1aa0ec703a626ac5b seccomp-apptainer-nested-amd64.json
+4d9667efdde78dbf7a4191fe665f98488c8ee3053e61fb733cc04b5a353337a1 seccomp-apptainer-nested-arm64.json
+594e2b8701b2e188ac77746c03aa5e49ca1bed652fbb2bc323bfe0e9697f889f seccomp-nested.json
+SUMS
+}
+
 @test "seccomp: 99 rules for amd64 and 98 for arm64" {
     # Docker's own, resolved, are 41 and 40; ptrace's 22, clone3's one and
     # seccomp's one make 64 and 63; ioctl's 35 make these.

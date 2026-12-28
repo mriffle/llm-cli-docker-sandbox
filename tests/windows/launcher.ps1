@@ -367,6 +367,17 @@ Add-Type -TypeDefinition ([IO.File]::ReadAllText((Join-Path $here 'standin.cs'))
     if (($rec[-4..-1] -join '|') -cne 'arg -p|arg --mcp-config=https://x.example/m.json|arg --add-dir=C:\some dir|arg -x:y') { throw "started as a file, the end of the session's arguments: $($rec[-6..-1] -join ' | ')" }
     Write-Host 'launch: a word with a dash and a colon in it arrives whole'
 
+    # And with the file's name in other letters than the file has, the
+    # drive's among them (`c:\users\...`): Windows knows it for the same
+    # file, and so must the launcher, or it takes PowerShell's split words
+    # for its own.
+    Clear-Record
+    $r = Start-Launcher $claude.ToLowerInvariant() @('-p', '--add-dir=C:\some dir', '-x:y')
+    if ($r.Code -ne 7) { throw "a launch by the file's name in small letters (exit $($r.Code)): $($r.Text)" }
+    $rec = Get-Record
+    if (($rec[-3..-1] -join '|') -cne 'arg -p|arg --add-dir=C:\some dir|arg -x:y') { throw "started as a file named in small letters, the end of the session's arguments: $($rec[-6..-1] -join ' | ')" }
+    Write-Host 'launch: the same when the file is named in small letters'
+
     # The same, typed in a window that has asked for the old way of passing
     # arguments: the launcher runs in that session, and sets its own.
     Clear-Record

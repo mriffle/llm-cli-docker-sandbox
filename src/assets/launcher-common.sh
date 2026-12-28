@@ -429,7 +429,10 @@ git_url_user() {
     # which the shell would drop in silence, leaving another name.
     case "$u" in *%|*%?|*%[!0-9A-Fa-f]*|*%?[!0-9A-Fa-f]*|*%00*) return 0 ;; esac
     u=${u//\\/\\\\}
-    u=$(printf '%b' "${u//%/\\x}" 2>/dev/null) || return 0
+    # With a letter after it, which is taken off again: $( ) drops a line
+    # break at the end, and `work%0A` would be the name `work`.
+    u=$(printf '%bx' "${u//%/\\x}" 2>/dev/null) || return 0
+    u=${u%x}
     case "$u" in ''|*[[:cntrl:]]*) return 0 ;; esac
     printf '%s' "$u"
 }
@@ -1220,9 +1223,9 @@ resolve_host_path() {
             return 0
         fi
         [ -e "$p" ] || return 1
-        dir=$(unset CDPATH; cd -- "$(dirname "$p")" 2>/dev/null && pwd -P) || return 1
+        dir=$(unset CDPATH; cd -- "$(dirname -- "$p")" 2>/dev/null && pwd -P) || return 1
         dir=$(one_root "$dir")
-        p="${dir%/}/$(basename "$p")"
+        p="${dir%/}/$(basename -- "$p")"
         if [ ! -L "$p" ]; then
             printf '%s' "$p"
             return 0
@@ -1731,6 +1734,7 @@ doctor_host_mounts() {
     for given in "$@"; do
         if ! src=$(resolve_host_path "$given"); then
             printf '  %s    %s REFUSED — does not exist (or cannot be entered)\n' "$label" "$given"
+            DOCTOR_REFUSED=1
             continue
         fi
         reason=$(host_mount_check "$mode" "$src")
@@ -1776,9 +1780,9 @@ doctor() {
     reason=$(workdir_refusal)
     if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then
         reason=$(apptainer_mount_refusal "$(host_workdir)")
-        [ -z "$reason" ] || DOCTOR_REFUSED=1
     fi
     if [ -n "$reason" ]; then
+        DOCTOR_REFUSED=1
         printf '  project mount       REFUSED — %s\n' "$reason"
     else
         printf '  project mount       %s -> %s\n' "$(host_workdir)" "$(container_workdir)"
@@ -1789,12 +1793,16 @@ doctor() {
     # A setting that belongs to the other runtime stops a launch. Here it is
     # reported, and the report goes on.
     reason=$(runtime_refusal | head -1)
-    [ -z "$reason" ] || printf '  settings            REFUSED — %s\n' "$reason"
+    if [ -n "$reason" ]; then
+        DOCTOR_REFUSED=1
+        printf '  settings            REFUSED — %s\n' "$reason"
+    fi
 
     if [ "$RUNTIME" = apptainer ]; then
         rc=0
         if [ "$(host_os)" = Linux ]; then apptainer_doctor || rc=1; else rc=1; fi
-        # A mount that every launch from here would be refused for.
+        # A mount or a setting that every such launch would be refused
+        # for. (Under Docker the report's status is as it was in v1.8.1.)
         [ -z "$DOCTOR_REFUSED" ] || rc=1
         doctor_tail
         return "$rc"

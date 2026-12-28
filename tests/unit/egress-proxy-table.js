@@ -762,6 +762,12 @@ async function routeGroup() {
         check('routes6: one in no range', proxy.localRoute6(a('2001:db8:55::5'), from), 'no');
         check('routes6: a prefix that ends inside a byte, inside', proxy.localRoute6(a('2001:db8:ab::1'), from), 'yes');
         check('routes6: and outside', proxy.localRoute6(a('2001:db8:a8::1'), from), 'no');
+        // A transparent proxy's local route to everything, in a table of
+        // its own, makes no address the machine's: every name with an IPv6
+        // address was refused on such a machine.
+        const tproxy = () => line('00000000000000000000000000000000', '00', '80200001') + list;
+        check('routes6: a local route to everything names no address', proxy.localRoute6(a('2606:4700:4700::1111'), tproxy), 'no');
+        check('routes6: and a local range beside it is still local', proxy.localRoute6(a('2001:db8:77::5'), tproxy), 'yes');
         check('routes6: no list is no IPv6', proxy.localRoute6(a('2001:db8:77::5'), () => { throw Object.assign(new Error('x'), { code: 'ENOENT' }); }), 'no');
         check('routes6: a list that cannot be read is no answer', proxy.localRoute6(a('2001:db8:77::5'), () => { throw Object.assign(new Error('x'), { code: 'EACCES' }); }), 'unknown');
         check('order: IPv4 first, each kind as it came', proxy.v4First(['2001:db8::1', '192.0.2.1', '2001:db8::2', '192.0.2.2']),
@@ -922,6 +928,23 @@ async function socketGroup() {
         await until(() => wrongExit !== null);
         check('socket: a lifeline that is not a fifo is exit 1', wrongExit, 1);
         check('socket: and nothing listens', fs.existsSync(path.join(dir, 'w.sock')), false);
+
+        // Ready is said by a proxy that is listening, and by no other: the
+        // launcher takes the marker for a socket it can hand to a session,
+        // and tries the next place when there is none. Some other kind of
+        // file at the socket's path is not removed, and is no socket.
+        {
+            const taken = path.join(dir, 'taken');
+            fs.mkdirSync(taken);
+            fs.writeFileSync(path.join(taken, 'e.sock'), 'not a socket');
+            const p = track(spawn(process.execPath, [script, '--socket', path.join(taken, 'e.sock')], { stdio: 'ignore' }));
+            let code = null;
+            p.on('exit', (c, signal) => { code = signal || c; });
+            await until(() => code !== null);
+            check('socket: a path that cannot be listened on is exit 1', code, 1);
+            check('socket: and it never said it was ready there', fs.existsSync(path.join(taken, 'ready')), false);
+            check('socket: and the file that was at the path is as it was', fs.readFileSync(path.join(taken, 'e.sock'), 'latin1'), 'not a socket');
+        }
 
         // An option it does not know stops it before it listens.
         const bad = track(spawn(process.execPath, [script, '--socket', path.join(dir, 'b.sock'), '--no-such-option'], { stdio: ['ignore', 'ignore', 'pipe'] }));

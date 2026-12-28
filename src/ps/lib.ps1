@@ -413,11 +413,30 @@ function Get-InstallDir {
         $script:UnknownDirs += $Key
         return $Default
     }
-    if (Test-Path -LiteralPath $recorded -PathType Container) { return $recorded }
+    if (Test-Path -LiteralPath $recorded -PathType Container) {
+        # And only one that can still be written: a profile that was copied
+        # to a new place, with the old one left readable for a while.
+        if ($recorded -eq $Default -or (Test-DirWritable $recorded)) { return $recorded }
+        Warn "the last install went to $recorded, which cannot be written to now: $Default is used"
+        return $Default
+    }
     if ($recorded -ne $Default) {
         Warn "the last install went to $recorded, which is no longer there: $Default is used"
     }
     return $Default
+}
+
+# Whether a file can be made in a directory, asked by making one: on Windows
+# nothing else says. The file is gone again when it is closed.
+function Test-DirWritable {
+    param([string]$Dir)
+    $probe = Join-Path $Dir ('.sandbox-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $made = [System.IO.FileStream]::new($probe, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write,
+            [System.IO.FileShare]::None, 1, [System.IO.FileOptions]::DeleteOnClose)
+        $made.Dispose()
+        return $true
+    } catch { return $false }
 }
 
 # A directory by the name its last link leads to, for telling whether two

@@ -3269,6 +3269,37 @@ EOF
     assert_file_exists "$TESTDIR/new/bin/claude-sandbox.ps1"
 }
 
+@test "ps: a directory the manifest remembers and that cannot be written now is not installed into: the usual one is, and said" {
+    [ "$(id -u)" -ne 0 ] || skip "root writes everywhere"
+    # The same manifest after a profile was copied to a new place and the old
+    # one left where it was, read-only: it is a directory, and the plain
+    # upgrade stopped at it.
+    ps_install claude
+    assert_success
+    mkdir -p "$TESTDIR/was/bin" "$TESTDIR/was/claude-sandbox"
+    sed -e "s|^bin_dir=.*|bin_dir=$TESTDIR/was/bin|" -e "s|^src_dir=.*|src_dir=$TESTDIR/was/claude-sandbox|" "$MANIFEST" > "$MANIFEST.new"
+    mv "$MANIFEST.new" "$MANIFEST"
+    rm -f "$LAUNCHER" "$DF"
+    chmod 555 "$TESTDIR/was/bin" "$TESTDIR/was/claude-sandbox"
+    ps_install claude
+    chmod 755 "$TESTDIR/was/bin" "$TESTDIR/was/claude-sandbox"
+    assert_success
+    assert_output_contains "warning: the last install went to $TESTDIR/was/bin, which cannot be written to now: $HOME/bin is used"
+    assert_output_contains "warning: the last install went to $TESTDIR/was/claude-sandbox, which cannot be written to now: $HOME/claude-sandbox is used"
+    assert_file_exists "$LAUNCHER"
+    assert_file_exists "$DF"
+    [ -z "$(find "$TESTDIR/was" -type f)" ] || fail_with "something was written at the old place: $(find "$TESTDIR/was")"
+    grep -qxF "bin_dir=$HOME/bin" "$MANIFEST" || fail_with "the manifest says: $(grep bin_dir "$MANIFEST")"
+    # One that can be written is used, nothing is said, and asking left
+    # nothing in it.
+    mkdir -p "$TESTDIR/still/bin"
+    sed "s|^bin_dir=.*|bin_dir=$TESTDIR/still/bin|" "$MANIFEST" > "$MANIFEST.new"
+    mv "$MANIFEST.new" "$MANIFEST"
+    ps_install claude -Check
+    refute_output_contains 'cannot be written'
+    [ -z "$(ls -A "$TESTDIR/still/bin")" ] || fail_with "asking whether the directory can be written left: $(ls -A "$TESTDIR/still/bin")"
+}
+
 # A docker that says, on its errors, an empty line and then the reason, as the
 # real one does before "Run 'docker run --help'". $1: a pattern for the whole
 # command line it answers so, as a case statement takes one (a space quoted);

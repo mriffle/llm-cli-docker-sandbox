@@ -426,7 +426,11 @@ function localRoute6(a, read) {
         if (f.length < 10 || !/^[0-9a-f]{32}$/i.test(f[0])) continue;
         if (((parseInt(f[8], 16) >>> 0) & RTF_LOCAL) === 0) continue;
         const bits = parseInt(f[1], 16);
-        if (!(bits >= 0 && bits <= 128)) continue;
+        // A local route to every address is a transparent proxy's (`ip -6
+        // route add local ::/0 dev lo table N`), which only the packets its
+        // own rule marks ever take. The list does not say which table a
+        // route is in, and no machine's own addresses are all of them.
+        if (!(bits >= 1 && bits <= 128)) continue;
         let same = true;
         for (let i = 0; i < 16 && same; i++) {
             const want = bits >= (i + 1) * 8 ? 0xff : bits <= i * 8 ? 0 : (0xff << (8 - (bits - i * 8))) & 0xff;

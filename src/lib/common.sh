@@ -742,10 +742,10 @@ parse_args() {
             --without-apptainer) WITH_APPTAINER=0 ;;
             --version|-V)   MODE=version ;;
             --help|-h)      MODE=help ;;
-            --prefix)       shift; [ $# -gt 0 ] || die "--prefix needs a directory"; BIN_DIR=$(from_here "$1"); BIN_DIR_GONE=''; BIN_DIR_REL='' ;;
-            --prefix=*)     BIN_DIR=$(from_here "${1#*=}"); BIN_DIR_GONE=''; BIN_DIR_REL='' ;;
-            --src-dir)      shift; [ $# -gt 0 ] || die "--src-dir needs a directory"; SRC_DIR=$(from_here "$1"); SRC_DIR_GONE=''; SRC_DIR_REL='' ;;
-            --src-dir=*)    SRC_DIR=${1#*=}; SRC_DIR=$(from_here "$SRC_DIR"); SRC_DIR_GONE=''; SRC_DIR_REL='' ;;
+            --prefix)       shift; [ $# -gt 0 ] || die "--prefix needs a directory"; BIN_DIR=$(from_here "$1"); BIN_DIR_GONE=''; BIN_DIR_REL=''; BIN_DIR_SHUT='' ;;
+            --prefix=*)     BIN_DIR=$(from_here "${1#*=}"); BIN_DIR_GONE=''; BIN_DIR_REL=''; BIN_DIR_SHUT='' ;;
+            --src-dir)      shift; [ $# -gt 0 ] || die "--src-dir needs a directory"; SRC_DIR=$(from_here "$1"); SRC_DIR_GONE=''; SRC_DIR_REL=''; SRC_DIR_SHUT='' ;;
+            --src-dir=*)    SRC_DIR=${1#*=}; SRC_DIR=$(from_here "$SRC_DIR"); SRC_DIR_GONE=''; SRC_DIR_REL=''; SRC_DIR_SHUT='' ;;
             # An empty name is a mistake (an unset variable, say), and must
             # not pass for "no runtime named".
             --runtime)      shift; [ -n "${1:-}" ] || die "--runtime needs docker, apptainer or all"; RUNTIME=$1 ;;
@@ -1451,6 +1451,20 @@ trial_build() {
 explain_no_container() {
     local sif=$1 profile=$2 said=$3 e
     if ! e=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" "$sif" true 2>&1); then
+        if [ "$sif" = "$(sif_path)" ]; then
+            # The image that is installed was the one asked, since its record
+            # says it is current. Whether it is the file or the machine that
+            # no longer works, this cannot tell: a build of a new one can.
+            oops "No container starts from the image that is installed here: $sif"
+            say ''
+            say "This machine is checked with that image, since it is the one sessions"
+            say "would run, and Apptainer could not start a container from it. If the"
+            say "file is damaged, building it again puts that right; if it is the"
+            say "machine, the build says what is wrong with it:"
+            say "  curl -fsSL $RAW_BASE/install/$AGENT.sh | bash -s -- --runtime apptainer --force"
+            apptainer_said "$e"
+            apptainer_refuse
+        fi
         oops "Apptainer is installed but cannot start a container on this machine."
         explain_userns || apptainer_said "$e"
     elif ! e=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" --net --network=none "$sif" true 2>&1); then
@@ -2255,8 +2269,8 @@ do_uninstall() {
     launcher=$(manifest_abs_or launcher "$BIN_DIR/$LAUNCHER_NAME")
     if [ -f "$launcher" ]; then rm -f "$launcher" && ok "removed $launcher"; fi
     # And the one where an install goes now, when the manifest names a place
-    # that is gone: the launcher of a home directory that has moved.
-    if [ -n "${BIN_DIR_GONE:-}" ] && [ -f "$BIN_DIR/$LAUNCHER_NAME" ]; then
+    # that is gone or shut: the launcher of a home directory that has moved.
+    if [ -n "${BIN_DIR_GONE:-}${BIN_DIR_SHUT:-}" ] && [ -f "$BIN_DIR/$LAUNCHER_NAME" ]; then
         rm -f "$BIN_DIR/$LAUNCHER_NAME" && ok "removed $BIN_DIR/$LAUNCHER_NAME"
     fi
 
@@ -2424,10 +2438,12 @@ do_uninstall() {
 # (parse_args, afterwards) or by variable, made absolute as a flag's value
 # is; then the manifest's directory; then DEFAULT.
 #
-# The manifest's only while it is a directory. v1.8.1 wrote both paths into
-# every manifest, a default install's too, so after a home directory has
-# moved (a cluster's homes migrated, an account renamed) they name a place
-# that is gone: DEFAULT is used, VAR_GONE is set, and gone_dirs_note says so.
+# The manifest's only while it is a directory, and one this account can
+# write. v1.8.1 wrote both paths into every manifest, a default install's
+# too, so after a home directory has moved (a cluster's homes migrated, an
+# account renamed) they name a place that is gone, or the old home, kept
+# read-only for a while: DEFAULT is used, VAR_GONE or VAR_SHUT is set, and
+# gone_dirs_note says so.
 remembered_dir() {
     local var=$1 key=$2 def=$3 v
     v=${!var:-}
@@ -2448,6 +2464,9 @@ remembered_dir() {
             # anyway: nothing to say.
             [ "$v" = "$def" ] || printf -v "${var}_GONE" '%s' "$v"
             v=''
+        elif [ -n "$v" ] && [ "$v" != "$def" ] && [ ! -w "$v" ]; then
+            printf -v "${var}_SHUT" '%s' "$v"
+            v=''
         fi
         [ -n "$v" ] || v=$def
     fi
@@ -2460,6 +2479,10 @@ gone_dirs_note() {
         || warn "the directory the last install put the launcher in is gone ($BIN_DIR_GONE); using $BIN_DIR"
     [ -z "${SRC_DIR_GONE:-}" ] \
         || warn "the directory the last install kept its files in is gone ($SRC_DIR_GONE); using $SRC_DIR"
+    [ -z "${BIN_DIR_SHUT:-}" ] \
+        || warn "the directory the last install put the launcher in cannot be written to now ($BIN_DIR_SHUT); using $BIN_DIR"
+    [ -z "${SRC_DIR_SHUT:-}" ] \
+        || warn "the directory the last install kept its files in cannot be written to now ($SRC_DIR_SHUT); using $SRC_DIR"
     [ -z "${BIN_DIR_REL:-}" ] \
         || warn "the last install recorded where it put the launcher by a relative name ($BIN_DIR_REL), which names no place from here; using $BIN_DIR. What is in the old place is left there."
     [ -z "${SRC_DIR_REL:-}" ] \
@@ -2487,6 +2510,7 @@ main() {
     # A flag wins, below; then the caller's own variable, as it always did;
     # then what the manifest remembers; then the default.
     BIN_DIR_GONE=''; SRC_DIR_GONE=''; BIN_DIR_REL=''; SRC_DIR_REL=''
+    BIN_DIR_SHUT=''; SRC_DIR_SHUT=''
     remembered_dir BIN_DIR bin_dir "$HOME/.local/bin"
     remembered_dir SRC_DIR src_dir "$SRC_DIR_DEFAULT"
     parse_args "$@"

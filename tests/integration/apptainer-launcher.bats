@@ -744,6 +744,24 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
     ! grep -q '^APPTAINERENV_' "$TESTDIR/fullenv.$(proxy_n)" || fail_with "the proxy was given session variables"
 }
 
+@test "session: apptainer is started with six names of the caller's environment and no other" {
+    # The list of what is kept, held whole: a seventh name on it (Apptainer's
+    # own APPTAINER_CONFIGDIR, say, or a loader's) passed a test that looked
+    # for ten names it knew.
+    export LD_LIBRARY_PATH=/x APPTAINER_CONFIGDIR=/y APPTAINER_CACHEDIR=/z SOMETHING_ELSE=1 XDG_RUNTIME_DIR="$TESTDIR"
+    launch --sandbox-runtime=apptainer
+    assert_success
+    local n extra
+    for n in "$(proxy_n)" "$(session_n)"; do
+        # What the launcher sets for the session, what the stand-in is
+        # steered by (a seam of this suite's), and what a shell makes for
+        # itself are not the caller's.
+        extra=$(grep -v -x -E 'PATH|TERM|HOME|USER|LANG|XDG_RUNTIME_DIR|FAKE_[A-Z0-9_]*|APPTAINERENV_[A-Za-z0-9_]*|_|PWD|OLDPWD|SHLVL' "$TESTDIR/fullenv.$n" | tr '\n' ' ')
+        [ -z "$extra" ] || fail_with "reached apptainer (invocation $n): $extra"
+    done
+    grep -qx XDG_RUNTIME_DIR "$TESTDIR/fullenv.$(session_n)" || fail_with "XDG_RUNTIME_DIR, which Apptainer needs, did not reach it"
+}
+
 @test "session: a variable whose name bash cannot hold does not reach apptainer either" {
     # bash passes such a name on and cannot un-export it, and Apptainer's own
     # script stops at one: the session came up with no proxy settings.
@@ -771,6 +789,9 @@ has_ns() { [ -r /proc/self/ns/pid ] || skip "no /proc/self/ns here to compare a 
     FAKE_APPTAINER_HOST_IPCNS=1 launch --sandbox-runtime=apptainer
     assert_status 1
     assert_output_contains "namespace of its own (ipc):"
+    # Which is not seeing a process: what is said is what would be shared.
+    assert_output_contains 'a session would share memory segments and message queues with your other programs here, and'
+    refute_output_contains 'could signal them'
     refute_session
     FAKE_APPTAINER_HOST_PIDNS=1 FAKE_APPTAINER_HOST_IPCNS=1 launch --sandbox-runtime=apptainer
     assert_output_contains "namespace of its own (pid and ipc):"
@@ -1238,6 +1259,81 @@ EOF
     assert_success
 }
 
+@test "session: a mount that takes in what a login's link leads to is refused, as one that takes in the login is" {
+    # A login kept on scratch space, by a home with a quota, is a link in the
+    # state directory. The refusals judged the state directory and not where
+    # its links lead: a session started at the top of the scratch space was
+    # given the login's directory, another login's credentials with it, and
+    # could put a link there for the next session's bind to follow.
+    local far
+    mkdir -p "$TESTDIR/scratch/logins" "$TESTDIR/scratch/work" "$TESTDIR/elsewhere"
+    mv "$STATE/claude-config" "$TESTDIR/scratch/logins/claude-config"
+    ln -s "$TESTDIR/scratch/logins/claude-config" "$STATE/claude-config"
+    far=$(cd "$TESTDIR/scratch/logins/claude-config" && pwd -P)
+    # From above the far end, under any login.
+    cd "$TESTDIR/scratch"
+    launch --sandbox-runtime=apptainer --sandbox-profile work
+    assert_status 1
+    assert_output_contains "the project directory cannot be mounted: $(pwd -P) contains $far, which $STATE_P/claude-config is a link to"
+    refute_container
+    launch --sandbox-runtime=apptainer --sandbox-tmux-detached
+    assert_status 1
+    ! grep -q new-session "$FAKE_TMUX_LOG" || fail_with "a tmux session was made for a refused launch"
+    # From inside it.
+    mkdir -p "$TESTDIR/scratch/logins/claude-config/projects"
+    cd "$TESTDIR/scratch/logins/claude-config/projects"
+    launch --sandbox-runtime=apptainer --sandbox-profile work
+    assert_status 1
+    assert_output_contains "is inside $far, which $STATE_P/claude-config is a link to"
+    refute_container
+    # As a mount, read-only too.
+    cd "$PROJECT"
+    launch --sandbox-runtime=apptainer --sandbox-ro "$TESTDIR/scratch"
+    assert_status 1
+    assert_output_contains "--sandbox-ro: $(cd "$TESTDIR/scratch" && pwd -P) contains $far, which"
+    refute_container
+    # Doctor says what a launch says.
+    cd "$TESTDIR/scratch"
+    launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  project mount       REFUSED — '
+    assert_output_contains "contains $far, which"
+    # Beside it, and anywhere else, nothing changes: the login behind the
+    # link is the session's own.
+    cd "$TESTDIR/scratch/work"
+    launch --sandbox-runtime=apptainer
+    assert_success
+    refute_output_contains 'is a link to'
+    assert_session
+    cd "$PROJECT"
+    launch --sandbox-runtime=apptainer
+    assert_success
+    assert_session
+}
+
+@test "session: a login's link that cannot be followed from here is judged by what it says" {
+    [ "$(id -u)" -ne 0 ] || skip "root reads everything"
+    # A closed directory is the user's own, and a session that is given it
+    # can open it again.
+    mkdir -p "$TESTDIR/scratch/closed/login" "$STATE/claude-profile-work"
+    rmdir "$STATE/claude-profile-work"
+    ln -s "$TESTDIR/scratch/closed/login" "$STATE/claude-profile-work"
+    chmod 000 "$TESTDIR/scratch/closed"
+    cd "$TESTDIR/scratch"
+    launch --sandbox-runtime=apptainer
+    chmod 700 "$TESTDIR/scratch/closed"
+    assert_status 1
+    assert_output_contains "contains $TESTDIR/scratch/closed/login, which $STATE_P/claude-profile-work is a link to"
+    refute_container
+    # A link to nothing takes nothing in, and stops no launch.
+    rm "$STATE/claude-profile-work"
+    ln -s "$TESTDIR/not-mounted/login" "$STATE/claude-profile-work"
+    cd "$PROJECT"
+    launch --sandbox-runtime=apptainer
+    assert_success
+    assert_session
+}
+
 @test "session: a project or a mount that is replaced while the session starts is not mounted" {
     # By another session, in a directory above. The check that refuses a path
     # is made before the proxy is started, and Apptainer follows a link.
@@ -1427,6 +1523,20 @@ $TESTDIR/elsewhere/secret" launch --sandbox-runtime=apptainer --sandbox-ro "$TES
     ! kill -0 "$session" 2>/dev/null || fail_with "the session outlived its launcher"
     proxy_is_gone
     no_session_left
+}
+
+@test "proxy: a session whose launcher is stopped is asked to end before it is made to" {
+    # SIGTERM first: a session that is only ever killed outright gets no
+    # chance to save what it was doing.
+    linux_only
+    export FAKE_APPTAINER_SESSION_SLEEP=30 FAKE_APPTAINER_SESSION_PIDFILE="$TESTDIR/session.pid" FAKE_APPTAINER_SESSION_ASKED="$TESTDIR/asked"
+    bash "$LAUNCH" --sandbox-runtime=apptainer > "$TESTDIR/out" 2>&1 3>&- &
+    local launcher=$!
+    wait_for "$TESTDIR/session.pid"
+    kill -TERM "$launcher"
+    gone "$launcher" || fail_with "the launcher is still running 10 s after SIGTERM"
+    gone "$(cat "$TESTDIR/session.pid")" || fail_with "the session outlived its launcher"
+    [ "$(cat "$TESTDIR/asked" 2>/dev/null)" = asked ] || fail_with "the session was ended without having been asked to"
 }
 
 @test "proxy: a session that ignores SIGTERM is ended all the same when its launcher is stopped" {
@@ -2690,6 +2800,23 @@ EOF
     [ "$(readlink "$STATE/codex-bin/current")" = 2.0.0 ]
 }
 
+@test "codex: the installed version is a name in Codex's own directory, and a link that leads out of it is none" {
+    # What `current` says becomes the source of a bind. Only a bare name is
+    # a version: one with a slash in it would be some other directory.
+    stage codex
+    FAKE_CODEX_VERSION=1.0.0 launch_codex --sandbox-runtime=apptainer
+    assert_success
+    mkdir -p "$STATE/outside/bin"
+    printf '#!/bin/sh\n' > "$STATE/outside/bin/codex"
+    chmod 755 "$STATE/outside/bin/codex"
+    rm "$STATE/codex-bin/current"
+    ln -s ../outside "$STATE/codex-bin/current"
+    FAKE_NPM_FAIL=1 FAKE_CODEX_VERSION=2.0.0 launch_codex --sandbox-runtime=apptainer
+    assert_output_contains 'sandbox: Codex is not installed yet; installing the latest release'
+    refute_output_contains 'running the installed Codex'
+    ! grep -q 'outside' "$TESTDIR"/argv.* || fail_with "a directory outside Codex's own was bound into a container"
+}
+
 @test "codex: a profile is its own login directory, and listing asks Codex about each" {
     stage codex
     FAKE_CODEX_VERSION=1.0.0 launch_codex --sandbox-runtime=apptainer --sandbox-profile work
@@ -2922,7 +3049,8 @@ EOF
         assert_output_contains '  processes           SHARED WITH THIS MACHINE (pid) — a session here would see your other processes, and could signal them'
         FAKE_APPTAINER_HOST_IPCNS=1 launch --sandbox-runtime=apptainer --sandbox-doctor
         assert_status 1
-        assert_output_contains '  processes           SHARED WITH THIS MACHINE (ipc)'
+        assert_output_contains '  processes           SHARED WITH THIS MACHINE (ipc) — a session here would share memory segments and message queues with your other programs'
+        refute_output_contains 'could signal them'
     fi
     # A connection, or a route of either kind, each by itself; and a count
     # that could not be read.
@@ -2998,8 +3126,13 @@ EOF
     assert_output_contains '  gpu                 NVIDIA A — passed through'
     launch --sandbox-runtime=apptainer --sandbox-no-gpu --sandbox-doctor
     assert_output_contains '  gpu                 NVIDIA A — left out, SANDBOX_NO_GPU is set'
+    assert_success
     FAKE_APPTAINER_ALWAYS_NV=1 launch --sandbox-runtime=apptainer --sandbox-no-gpu --sandbox-doctor
     assert_output_contains '  gpu                 NVIDIA A — CANNOT BE LEFT OUT: this installation gives every container the GPU'
+    # Such a launch is refused, and so the report does not end 0.
+    assert_status 1
+    FAKE_APPTAINER_ALWAYS_NV=1 launch --sandbox-runtime=apptainer --sandbox-no-gpu
+    assert_status 1
     FAKE_APPTAINER_NO_USERNS=1 launch --sandbox-runtime=apptainer --sandbox-doctor
     assert_output_contains '  nested containers   UNAVAILABLE (unshare: unshare failed: Operation not permitted)'
     SANDBOX_FAKE_DEV_FUSE=no launch --sandbox-runtime=apptainer --sandbox-doctor
@@ -3035,4 +3168,79 @@ EOF
     FAKE_CODEX_VERSION=1.0.0 launch_codex --sandbox-runtime=apptainer
     launch_codex --sandbox-runtime=apptainer --sandbox-doctor
     assert_output_contains "  codex               1.0.0 (in $STATE/codex-bin)"
+}
+
+@test "doctor: a missing filter fails the report by itself, on a machine that cannot nest anyway" {
+    # The status was set by the nesting line that follows, wherever that
+    # failed too.
+    SANDBOX_FAKE_DEV_FUSE=no launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_success
+    SANDBOX_FAKE_DEV_FUSE=no FAKE_APPTAINER_PROBE_SECCOMP=0 launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains '  system-call filter  MISSING (Seccomp: 0, expected 2)'
+    assert_status 1
+}
+
+@test "doctor: an image too old for this launcher, which every launch is refused for, fails the report" {
+    launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_success
+    stage claude 1.0.0
+    launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains 'TOO OLD for this launcher'
+    assert_status 1
+}
+
+@test "profiles: --sandbox-delete-profile takes a profile's name and nothing else" {
+    # The name goes into a path. One with a slash in it named the default
+    # login, from under a profile's directory.
+    mkdir -p "$STATE/claude-profile-x"
+    echo token > "$STATE/claude-config/.credentials.json"
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile 'x/../claude-config' --yes
+    assert_status 1
+    assert_output_contains 'is not a profile name'
+    [ -f "$STATE/claude-config/.credentials.json" ] || fail_with "the default login was deleted by a name that is no profile's"
+    [ -d "$STATE/claude-profile-x" ] || fail_with "a profile was deleted by a name that is not its own"
+}
+
+@test "profiles: a profile whose far end could not be removed is not said to be deleted, and keeps its name" {
+    [ "$(id -u)" -ne 0 ] || skip "root removes everything"
+    # `rm -rf` answers 0 for a link whose target it never touched: "deleted"
+    # is said after looking.
+    mkdir -p "$TESTDIR/scratch/work-login"
+    echo token > "$TESTDIR/scratch/work-login/.credentials.json"
+    ln -s "$TESTDIR/scratch/work-login" "$STATE/claude-profile-work"
+    chmod 500 "$TESTDIR/scratch"
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile work --yes
+    chmod 700 "$TESTDIR/scratch"
+    assert_status 1
+    assert_output_contains 'the login is still there'
+    refute_output_contains 'deleted profile work'
+    [ -L "$STATE/claude-profile-work" ] || fail_with "the link went, and what it led to is still there: $(ls -d "$TESTDIR/scratch/work-login")"
+}
+
+@test "session: the directory the logins are in is closed again at a launch" {
+    chmod 755 "$STATE"
+    launch --sandbox-runtime=apptainer
+    assert_success
+    [ "$(stat -c '%a' "$STATE" 2>/dev/null || stat -f '%Lp' "$STATE")" = 700 ] || fail_with "the state directory was left open"
+}
+
+@test "doctor: what every such launch is refused for fails the report: a workdir, a path that is not there, the other runtime's setting" {
+    # Each printed its REFUSED line and the report ended 0.
+    launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_success
+    SANDBOX_WORKDIR=/opt launch --sandbox-runtime=apptainer
+    assert_status 1
+    SANDBOX_WORKDIR=/opt launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains '  project mount       REFUSED — '
+    assert_status 1
+    launch --sandbox-runtime=apptainer --sandbox-ro "$TESTDIR/not-there"
+    assert_status 1
+    launch --sandbox-runtime=apptainer --sandbox-ro "$TESTDIR/not-there" --sandbox-doctor
+    assert_output_contains "  read-only mount     $TESTDIR/not-there REFUSED — does not exist"
+    assert_status 1
+    SANDBOX_DOCKER=1 launch --sandbox-runtime=apptainer
+    assert_status 1
+    SANDBOX_DOCKER=1 launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains '  settings            REFUSED — '
+    assert_status 1
 }

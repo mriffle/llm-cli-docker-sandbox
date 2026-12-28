@@ -33,6 +33,8 @@ teardown() { common_teardown; }
     mkdir -p "$HOME/.local/share/agent-sandbox/apptainer" "$TESTDIR/scratch/login"
     local home; home=$(cd "$HOME" && pwd -P)
     no_login_dir / || fail_with "the root is not known for what it is"
+    # A link to `//` is read back as `//`: `pwd -P` keeps two leading slashes.
+    no_login_dir // || fail_with "the root, spelled with two slashes, is not known for what it is"
     no_login_dir "$home" || fail_with "the home directory"
     no_login_dir "${home%/*}" || fail_with "the directory the home directory is in"
     no_login_dir "$home/.local/share/agent-sandbox/apptainer" || fail_with "the directory the logins are kept in"

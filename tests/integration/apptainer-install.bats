@@ -553,6 +553,27 @@ runtime is named:
     assert_output_contains 'there is no profile for Apptainer in /etc/apparmor.d'
 }
 
+@test "an installed image that no longer starts a container is said to be that, with the way to build it again" {
+    # The machine is checked with the installed image when its record says it
+    # is current. A file that was damaged since was reported as a machine
+    # that cannot start a container, with a pointer to Docker, and nothing
+    # said that --force gets out of it.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    printf 'garbage\n' > "$(STATE)/claude.sif"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_status 11
+    assert_output_contains "No container starts from the image that is installed here: $(STATE)/claude.sif"
+    assert_output_contains '| bash -s -- --runtime apptainer --force'
+    refute_output_contains 'cannot start a container on this machine'
+    # And --force does get out of it.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer --force
+    assert_success
+    [ "$(head -1 "$(STATE)/claude.sif")" = fake-sif ] || fail_with "the image was not built again"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+}
+
 @test "a machine whose Apptainer will not cut a container off from the network is refused" {
     FAKE_APPTAINER=1 FAKE_APPTAINER_NO_NETNS=1 run_install claude --runtime apptainer
     assert_status 11
@@ -1468,8 +1489,10 @@ runtime is named:
     mv "$(STATE)/claude-config" "$TESTDIR/scratch/login"
     ln -s "$TESTDIR/scratch/login" "$(STATE)/claude-config"
     local far; far=$(cd "$TESTDIR/scratch/login" && pwd -P)
-    # Asked, and answered no: nothing goes, and everything was named.
-    run bash -c 'printf "n\n" | FAKE_APPTAINER=1 bash "$1" --uninstall --purge --quiet' _ "$(installer claude)"
+    # Asked, with nobody there to answer: nothing goes, and everything was
+    # named. (The question goes to the terminal, not to the input.)
+    FAKE_APPTAINER=1 run no_terminal bash "$(installer claude)" --uninstall --purge --quiet
+    assert_output_contains 'Delete them?'
     assert_output_contains '    claude-config-testuser'
     assert_output_contains "    $(STATE)/claude-config, a link to $far, which is deleted with it"
     [ -d "$TESTDIR/scratch/login" ] || fail_with "deleted after the answer no"
@@ -1509,10 +1532,12 @@ runtime is named:
     ln -s "$TESTDIR/closed/login" "$(STATE)/claude-config"
     ln -s "$TESTDIR/not-mounted/work" "$(STATE)/claude-profile-work"
     chmod 000 "$TESTDIR/closed"
-    run bash -c 'printf "y\n" | FAKE_APPTAINER=1 bash "$1" --uninstall --purge --quiet' _ "$(installer claude)"
+    FAKE_APPTAINER=1 run_install claude --uninstall --purge --quiet --yes
     chmod 700 "$TESTDIR/closed"
     assert_output_contains "    $(STATE)/claude-config, a link that cannot be followed from here, which is left as it is"
     assert_output_contains "    $(STATE)/claude-profile-work, a link that cannot be followed from here, which is left as it is"
+    assert_output_contains "left $(STATE)/claude-profile-work as it is: it is a link that cannot be followed from here"
+    refute_output_contains "removed $(STATE)/claude-profile-work"
     # The other two forms of the list are shown under --quiet as well.
     assert_output_contains "    $(STATE)/claude-local"
     refute_output_contains "removed $(STATE)/claude-config"
@@ -1532,7 +1557,8 @@ runtime is named:
     assert_success
     rmdir "$(STATE)/claude-local" 2>/dev/null || rm -rf "$(STATE)/claude-local"
     ln -s "$HOME" "$(STATE)/claude-local"
-    run bash -c 'printf "n\n" | FAKE_APPTAINER=1 bash "$1" --uninstall --purge --quiet' _ "$(installer claude)"
+    FAKE_APPTAINER=1 run no_terminal bash "$(installer claude)" --uninstall --purge --quiet
+    assert_output_contains 'Delete them?'
     assert_output_contains '    claude-config-testuser'
     assert_output_contains "    $(STATE)/claude-local, a link to $(cd "$HOME" && pwd -P), which is no login and is left as it is"
     assert_output_contains "    $(STATE)/claude-config"
@@ -1552,6 +1578,26 @@ runtime is named:
     [ -f "$TESTDIR/far/codex/keep" ] || fail_with "what the link led to went"
     [ -L "$(STATE)/codex-bin" ] || fail_with "the link went, and what it led to is still there with nothing to name it"
     refute_output_contains "removed $(STATE)/codex-bin"
+}
+
+@test "--purge looks after deleting what a login's link leads to, and says removed only when it is gone" {
+    [ "$(id -u)" -ne 0 ] || skip "root removes everything"
+    # `rm -rf` answers 0 or not as it likes; what is said goes by what is
+    # there afterwards. A far end in a directory that cannot be written
+    # stays, and so does the link, the only name it has here.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    mkdir -p "$TESTDIR/scratch"
+    mv "$(STATE)/claude-config" "$TESTDIR/scratch/login"
+    ln -s "$TESTDIR/scratch/login" "$(STATE)/claude-config"
+    local far; far=$(cd "$TESTDIR/scratch/login" && pwd -P)
+    chmod 500 "$TESTDIR/scratch"
+    FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes
+    chmod 700 "$TESTDIR/scratch"
+    assert_output_contains "could not remove $far, which $(STATE)/claude-config is a link to"
+    refute_output_contains "removed $(STATE)/claude-config"
+    [ -d "$TESTDIR/scratch/login" ] || fail_with "the far end went after all; the test proves nothing"
+    [ -L "$(STATE)/claude-config" ] || fail_with "the link went, and what it led to is still there with nothing to name it"
 }
 
 @test "--purge does not say a login is removed when what its link leads to could not be" {
@@ -1610,7 +1656,7 @@ runtime is named:
 @test "--purge without a tty and without --yes keeps the login directories" {
     FAKE_APPTAINER=1 run_install claude --runtime apptainer
     : > "$(STATE)/claude-config/.credentials.json"
-    FAKE_APPTAINER=1 run_install claude --uninstall --purge
+    FAKE_APPTAINER=1 run no_terminal bash "$(installer claude)" --uninstall --purge
     assert_output_contains 'Directories kept.'
     assert_file_exists "$(STATE)/claude-config/.credentials.json"
 }
