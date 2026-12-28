@@ -285,6 +285,15 @@
 > word to release: when a review is clean and the tests are green, a pull
 > request, CI, the merge and v1.9.0. The version is 1.9.0 in the tree from
 > here on. What is wanted and was put off is §12.
+>
+> **An eighth round (2026-12-28, §8.12)**, of the whole branch at `c1d0a03`.
+> For Docker, the installers, PowerShell and the docs: "yes, I would release
+> this branch as it stands", and nine smaller things. For the Apptainer
+> runtime: "not quite", for one thing shown on a real Apptainer: a login
+> kept elsewhere through a link in the state directory was judged by its
+> name, so a session started above where the link leads was given another
+> login's files and could redirect the next session's bind. Fixed, with what
+> else the two found. The round was not clean, so a ninth follows.
 
 ---
 
@@ -1116,6 +1125,37 @@ implementer's:
     as git decodes it, and a `%` that begins no escape, or a control
     character after decoding, makes it no name; it is read from the origin
     of the directory the launch is made in and from no clone below it.
+- **In the eighth round (§8.12).** On the same footing:
+  - **The mount refusals cover where a link in the state directory leads**,
+    both ways round, for every link among that directory's own entries (a
+    login, the shared store, Codex's directory, the image). This is taken
+    for the refusal there already was, applied to where the login is, and
+    not for a new one. A link that cannot be followed is judged by what it
+    says; a link to nothing stops no launch. What is inside a login is not
+    looked at: no bind has its source there.
+  - **A remembered directory that cannot be written is passed over like one
+    that is gone**, with its own line. PowerShell asks by making a file
+    that is removed when it is closed, since nothing else says on Windows.
+    One that is still there and can be written is gone back to, the old
+    home's too: it cannot be told from a `--prefix` given on purpose, and
+    the warning about another launcher on `PATH` is what says so (§5.10).
+  - **Under Apptainer, doctor's status is non-zero for four more things a
+    launch is refused for** (§8.12). Docker's report ends as v1.8.1's did.
+  - **The proxy passes over a local route to every address** (`::/0`).
+  - **A damaged installed image is said to be one, with the `--force`
+    command**; it is not built again unasked, which would be a build
+    nobody named.
+  - **Each filter file's checksum is held by a test**, so that one changes
+    only through the generator.
+  - **The manual's credential recipe says what it leaves to the reader**
+    (the account in a remote's URL, a repository that cleared the helpers)
+    and is not made to do them: it is a recipe to read, and each addition
+    is a line somebody runs by hand.
+  - **Two lines of the launcher that nothing can hold here**: `--no-privs`
+    and `bind-paths` in `APPTAINER_FLAGS` are held by the list's own text
+    alone, since the real tier passes without either on an unprivileged
+    Apptainer; and closing the lifeline before the proxy is waited for
+    changes only how long a launch takes to end (0.4 s against 2.4 s).
 
 ## 3. What was measured (evidence)
 
@@ -2737,6 +2777,21 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
     (a clone made with `core.autocrlf`) no longer says in `-Check` that what
     it has just installed is out of date, and no longer rewrites it at every
     run. From `irm | iex`, which is what is documented, nothing changes.
+- **From the eighth round (§8.12):**
+  - **After a home directory was copied to a new place and the old one left
+    where it was, read-only**, an install, `--check` and `--uninstall` print
+    a warning and use the new home's defaults, as for one that is gone
+    (above). v1.8.1's plain upgrade went to the new home without a word;
+    the remembering of round 2 had stopped at "directory is not writable".
+    Both installers. **Where the old home can still be written, the upgrade
+    goes there**, which v1.8.1's did not: that is what remembering a
+    directory means (D47), and the warning about another launcher on `PATH`
+    names the way out.
+  - `--sandbox-ro -n`, for a file whose name begins with a dash and is given
+    by that name alone, mounts the file. v1.8.1 mounted the project over
+    itself, after an error from `dirname`.
+  - The README's commands for logins left after a plain `--uninstall` list
+    this user's volumes alone. Nothing in the code changed.
 - **From M2, and each held by a test that names it**
   (`tests/integration/docker-differences.bats`):
   - `--sandbox-help` has every line it had, in order, and more: two
@@ -4793,6 +4848,89 @@ and wrote them without, on v1.8.1 too, which no test had asked about on
 that runner before. `Get-AssetSha` hashes what will be written now, with a
 test that reads the installer from a file with those line endings.
 
+### 8.12 The eighth round (2026-12-28)
+
+Two reviewers of the whole branch at `c1d0a03`, neither of which had seen
+any of it, briefed as before and pointed first at what had gone in since
+the seventh round: its fixes, D43, the version, and the PowerShell
+installer's hashing. CI was green there (run 52198426612, all six jobs).
+Each split its work among reviewers of its own.
+
+**The verdicts.** For Docker, the installers, PowerShell and the docs:
+"yes, I would release this branch as it stands", after some 125 launches
+of v1.8.1's launcher and this tree's side by side, 85 installer commands a
+side, the PowerShell file under three versions and the Windows file under
+three more, and some hundred lines undone one at a time. For the Apptainer
+runtime: "not quite as it stands. One thing should be fixed first", after
+real sessions on Apptainer 1.4.5 and 191 lines of the launcher undone.
+
+*The Apptainer runtime:*
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| **What a link in the state directory leads to was not judged by the mount refusals.** A login kept on scratch space, by a home with a quota, is such a link, and the code provides for it (the purge, `--sandbox-delete-profile`, `mode_private`). A session started above the far end, under any login, was given that login's directory: it read the credentials there, and replaced the directory with a link, which the next session's bind followed. It needs a link the user made and a launch from above where it leads. | Run, on the stand-in and on a real Apptainer, with markers. | `apptainer_mount_refusal` judges the far end of every link among the state directory's own entries, both ways round (`state_far_ends`); doctor asks the same function. Two tests on the stand-in, and one on the real tier that starts the session the reviewer started. |
+| A transparent proxy's route (`ip -6 route add local ::/0 dev lo table 100`) made every IPv6 address "the machine's own" to the proxy, so every name with an IPv6 address was refused, and `--sandbox-host-services` was the way round. | Run, in a network namespace. | A local route to everything names no address. Two cases in the table. |
+| An installed image that was damaged was reported as a machine that cannot start a container, with the pointer to Docker; only `--force` got out, and nothing said so. | Run, on the stand-in. | It is said to be the image, with the command. |
+| Doctor ended 0 for four things every such launch is refused for: a refused `SANDBOX_WORKDIR`, a `--sandbox-ro` path that is not there, `SANDBOX_DOCKER=1`, and `--sandbox-no-gpu` where every container is given the GPU. | Run, on the stand-in. | Each fails the report under Apptainer. |
+| **Lines that no test held**, the product being right in each: "deleted" said only after looking, in the launcher and in the installer; `profile_valid` before a profile is deleted (without it, `x/../claude-config` deleted the default login); the list of what the environment is cut down to; SIGTERM before SIGKILL; doctor's status for a missing filter and for an image too old; the state directory closed again at a launch; Codex's `current` link held to a bare name; `ready` written only by a proxy that is listening, and only a socket removed at its path; 18 of the 22 `ptrace` rules; the two lines that give the manual's session its terminal. | Each line undone, in every tier. | A test for each, most from the reviewers' own drafts; the filter files by checksum. |
+| With the IPC namespace alone shared, the launch and doctor spoke of seeing and signalling processes. The README listed arm64 among the machines measured, where only the design's checks ran, and one arrangement past the own-address rule where there are two. | Run; read. | Worded as the installer words it; corrected. |
+
+*Docker, the installers, PowerShell and the docs:*
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| A remembered directory that is still there and can no longer be written was gone back to: after a home was copied and the old one left read-only, the plain upgrade stopped at "directory is not writable", where v1.8.1's went into the new home. | Run, v1.8.1 and this tree. | Passed over like one that is gone, and said. Both installers; `--uninstall` too. |
+| The README's command for volumes left after an uninstall also listed the profile volumes of an account whose name ends in a dash and this user's name, and the next line said to remove what it listed. | Run. | `profile-[a-z0-9_]+`; a test runs the line out of the README. |
+| The purge's guard, taught the root in round 7, did not know it as `//`, which is how `pwd -P` names it after `cd //`: a login-named link to `//` was a login. Only the user can make one. | Run, for the guard alone. | `path_within` asks whether the directory is the root, not what it is called. |
+| The manual's credential recipe was not brought along with D43, and said the launcher "does all of this". | Run, with a store of two accounts. | It says what it leaves to the reader. |
+| `https://work%0A@host/` named the account `work` to bash and nobody to PowerShell: `$( )` dropped the line break before it was looked for. `--sandbox-ro -n` mounted the project over itself (v1.8.1 too). | Run. | Fixed, each with a test. |
+| Three purge tests piped an answer into an installer that reads its question from the terminal: one held "and leaves it" for nothing, and at a keyboard each waited. The backslash in a URL's account and one comparison in `Get-TypedWords` had no test. | Run. | `no_terminal`, or `--yes`; a test each, the second on Windows, where a launcher named in small letters is what shows it. |
+| Three sentences the code does not bear out: the README's account of what a repository decides, WINDOWS.md's `-Check` beside a batch file, and the by-hand removal of a login that is a link. | Read. | Corrected. |
+
+**Set aside, with the reason** (all in §12). Codex's `config.toml` is
+seeded with `link(2)`, which fails across filesystems when Codex's login
+is a link to another one: the image's own `/etc/codex/config.toml` is what
+a session then runs by, as for every new profile. A trial build that fails
+for another reason on a machine that matches the AppArmor reading is
+explained as AppArmor without Apptainer's own words (D34's text, held
+whole). A `singularity` that is Apptainer, on a machine with no
+`apptainer` command, is called SingularityCE. A home copied to a new
+place whose old copy can still be written is gone back to (§5.10). With no
+terminal the installer's question is followed by bash's own error about
+`/dev/tty` (v1.8.1's). `--sandbox-rw` on Windows takes the directory the
+launcher is installed in. An `apptainer` that needs `LD_LIBRARY_PATH`, as
+a module's build may, would not start after the environment is cut down:
+read, not run. A local route in a table of its own that is narrower than
+everything is still taken for the machine's. Seven lines of the proxy and
+five of the installer that only reading holds.
+
+**What was run after this round's work** (the same machine):
+
+- `tools/test.sh build lint unit intg`, in a copy: the build check and lint
+  pass; 202 unit and 848 integration tests, 185 of them the PowerShell
+  file. One failed, here and in the Darwin sweep: the docs test that the
+  README names a cluster's setuid installation among what is not measured,
+  after the sentence about arm64 was written again without those words.
+  They are back, and the docs file was run again; nothing else was.
+- The Darwin sweep of the unit and integration tiers: 1,049 of 1,050, the
+  one being that.
+- `tools/test.sh e2e-apptainer`: 58 of 58 on Apptainer 1.4.5.
+  `tools/test.sh e2e`: 76 of 76 against real Docker.
+- The PowerShell file whole under pwsh 7.3.12, 7.4.6 and 7.6.11, and
+  `tests/windows/launcher.ps1` on real Windows under Windows PowerShell 5.1,
+  pwsh 7.3.12 and pwsh 7.6.11.
+- `tools/gen-seccomp.sh` in a copy: the five files it writes are the five
+  that are committed, byte for byte, which is what the checksums hold.
+- **Each new test against the code without its line**: 33 lines or parts
+  of a fix, among them the three halves of the link refusal on the
+  stand-in and the whole of it on the real Apptainer (where, without it,
+  the session read the other login's credential and replaced its
+  directory), and one on Windows. All failed. The first form of the
+  Windows check passed without its line (a launcher named in capitals):
+  the drive's letter is what differs, and it names the file in small
+  letters now.
+- **Not run:** what §12 lists as never measured.
+
 ## 9. Testing
 
 - **Fake `apptainer`** (`tests/fixtures/fakebin/apptainer`), modelled on the fake
@@ -5220,9 +5358,22 @@ lock; the filter files written for the native architecture alone;
 upgrades from v1.8.1 through PowerShell beyond the shim; the smaller lists
 of those sections.
 
-**Never measured:** a setuid Apptainer, arm64, a native-Linux or AMD GPU,
-Enterprise Linux kernels, real NFS or Lustre, a real automounter, a
-scheduler, a session directory on a real `noexec` filesystem.
+From the eighth round (§8.12): Codex's `config.toml` seeded across
+filesystems, where Codex's login is a link; Apptainer's own words beside
+the AppArmor explanation of a failed trial build; a `singularity` that is
+Apptainer; an installed image that is damaged built again without
+`--force`; a remembered directory in an old home that can still be
+written; the installer's question with no terminal; `--sandbox-rw` of the
+launcher's own directory on Windows; a policy table's local route in the
+proxy; the lines of the proxy and the installer that only reading holds;
+`tests/unit/copies.bats` reading a developer's `.bashrc` when its input is
+a socket.
+
+**Never measured:** a setuid Apptainer and arm64 beyond the design's own
+checks (§8.1), a native-Linux or AMD GPU, Enterprise Linux kernels, real
+NFS or Lustre, a real automounter, a scheduler, a session directory on a
+real `noexec` filesystem, an Apptainer built as a module that needs
+`LD_LIBRARY_PATH`.
 
 ## Appendix A: prototype code (proven working; harden per §5.7 before shipping)
 
