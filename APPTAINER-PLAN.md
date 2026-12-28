@@ -2733,6 +2733,10 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
   - PowerShell's `-Check` beside a `docker` that is a batch file ends after
     saying so, and `-Uninstall` after a relative directory in the manifest
     leaves the default directories alone, as bash's does.
+  - On Windows, the installer run from a file that has Windows line endings
+    (a clone made with `core.autocrlf`) no longer says in `-Check` that what
+    it has just installed is out of date, and no longer rewrites it at every
+    run. From `irm | iex`, which is what is documented, nothing changes.
 - **From M2, and each held by a test that names it**
   (`tests/integration/docker-differences.bats`):
   - `--sandbox-help` has every line it had, in order, and more: two
@@ -4779,6 +4783,15 @@ comes back clean, on the code as it will be merged.
   pwsh 7.3.12 and pwsh 7.6.11, on the tree as committed.
 - **Each new test against the code without its line:** 11 lines of the bash side and 3 additions to the shared file; 15 of the PowerShell fixes, six of them on Windows; 7 of D43 in PowerShell. One test passed at first without its line (which mount decides for `noexec`) and was sharpened until it did not. All failed.
 - **Not run:** what §12 lists as never measured.
+
+CI for this round's work: the first run (52192081860, on `f26ddd9`) had five
+jobs green and `windows-smoke` red, in the new check of `-Check` beside a
+batch-file `docker`: "launcher out of date" directly after an install. Not
+the round's doing: the runner checks the repository out with Windows line
+endings, and the PowerShell installer hashed its embedded files with them
+and wrote them without, on v1.8.1 too, which no test had asked about on
+that runner before. `Get-AssetSha` hashes what will be written now, with a
+test that reads the installer from a file with those line endings.
 
 ## 9. Testing
 
