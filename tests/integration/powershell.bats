@@ -253,6 +253,30 @@ ps_install() {
     assert_output_contains 'PATH                ok'
 }
 
+@test "ps: an installer read from a file with Windows line endings knows what it has just installed" {
+    # A clone made on Windows with core.autocrlf has them, and so has CI's
+    # Windows runner. The embedded files were hashed as they stood in the
+    # script and written with line feeds: -Check said "out of date" and
+    # "stale" directly after an install, and a second run rewrote everything.
+    sed 's/\r$//; s/$/\r/' "$REPO_ROOT/install/claude.ps1" > "$TESTDIR/claude-crlf.ps1"
+    grep -q $'\r$' "$TESTDIR/claude-crlf.ps1" || fail_with "the copy has no Windows line endings; the test proves nothing"
+    run "$PWSH" -NoProfile -File "$TESTDIR/claude-crlf.ps1"
+    assert_success
+    ! grep -q $'\r' "$LAUNCHER" || fail_with "the launcher was written with Windows line endings"
+    run "$PWSH" -NoProfile -File "$TESTDIR/claude-crlf.ps1" -Check
+    assert_success
+    assert_output_contains 'Dockerfile          current'
+    assert_output_contains 'launcher            current'
+    run "$PWSH" -NoProfile -File "$TESTDIR/claude-crlf.ps1"
+    assert_success
+    assert_output_contains 'claude-sandbox.ps1 is already current'
+    refute_output_contains 'modified locally'
+    # And the same install is current to the installer as it is published.
+    ps_install claude -Check
+    assert_success
+    assert_output_contains 'launcher            current'
+}
+
 @test "ps: -Uninstall keeps the volumes, -Purge -Yes removes them" {
     ps_install claude
     ps_install claude -Uninstall

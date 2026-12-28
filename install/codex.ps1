@@ -312,9 +312,13 @@ function Get-StringSha256 {
     return [Convert]::ToHexString($hash).ToLowerInvariant()
 }
 
-# The hash an embedded asset will have once written: Write-AtomicText appends
-# exactly one newline, so the raw string would never match the file.
-function Get-AssetSha { param([string]$Content) Get-StringSha256 ($Content + "`n") }
+# The hash an embedded asset will have once written. Write-AtomicText writes
+# every line ending as a line feed and appends exactly one newline, so the
+# raw string would never match the file; and the installer read from a file
+# that has Windows line endings (a clone made with core.autocrlf) carries
+# them into its embedded text, where -Check then called everything out of
+# date and every run rewrote what was current.
+function Get-AssetSha { param([string]$Content) Get-StringSha256 (($Content -replace "`r`n", "`n") + "`n") }
 
 function Get-FileSha {
     param([string]$Path)

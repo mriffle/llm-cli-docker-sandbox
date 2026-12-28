@@ -789,6 +789,16 @@ beside the one in the bash file:
   (`tests/fixtures/v1.8.1/*.ps1`). A batch file started from a batch file
   without `call` never comes back, which is how a planted file can hide
   what happens after it: count what ran, not the exit code.
+- **CI's Windows runner checks the repository out with Windows line
+  endings, and nothing else does.** The PowerShell installer hashed its
+  embedded files as they stood in the script and wrote them with line
+  feeds, so on such a checkout `-Check` called a fresh install "out of
+  date" and every run rewrote it. Nobody saw it (the documented `irm | iex`
+  fetches line feeds, and so does a clone under WSL) until a test of
+  `-Check` ran on that runner: it passed on a real Windows machine under
+  three PowerShells and failed in CI. `Get-AssetSha` hashes what will be
+  written. When a Windows test passes here and fails there, look at the
+  bytes of the checkout first.
 - **No function may have a name that the script's last line begins with.**
   A PowerShell installer ended in `Invoke-Installer` and had a function
   `Invoke-Install`: cut three bytes short, the download installed without
