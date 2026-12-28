@@ -176,6 +176,13 @@ gone() {
 # first has read it (fifo_read in its fifo_vnops.c), so the other waits for
 # ever: now one of these tests failed there and now another.
 linux_only() { [ "$(uname -s)" = Linux ] || skip "about Linux, where sessions run"; }
+# The report ends 0, where it can: with no `script` or `setsid` on the machine
+# that runs the suite (macOS has no setsid) it never does, and a test of what
+# fails it is held by the machines that have both.
+doctor_passes() {
+    if command -v setsid >/dev/null 2>&1 && command -v script >/dev/null 2>&1; then assert_success; fi
+}
+
 # at_terminal COMMAND — run a shell command on a terminal that script(1)
 # makes, which stands for the user's. What it prints is in $output.
 at_terminal() {
@@ -3126,7 +3133,7 @@ EOF
     assert_output_contains '  gpu                 NVIDIA A — passed through'
     launch --sandbox-runtime=apptainer --sandbox-no-gpu --sandbox-doctor
     assert_output_contains '  gpu                 NVIDIA A — left out, SANDBOX_NO_GPU is set'
-    assert_success
+    doctor_passes
     FAKE_APPTAINER_ALWAYS_NV=1 launch --sandbox-runtime=apptainer --sandbox-no-gpu --sandbox-doctor
     assert_output_contains '  gpu                 NVIDIA A — CANNOT BE LEFT OUT: this installation gives every container the GPU'
     # Such a launch is refused, and so the report does not end 0.
@@ -3174,7 +3181,7 @@ EOF
     # The status was set by the nesting line that follows, wherever that
     # failed too.
     SANDBOX_FAKE_DEV_FUSE=no launch --sandbox-runtime=apptainer --sandbox-doctor
-    assert_success
+    doctor_passes
     SANDBOX_FAKE_DEV_FUSE=no FAKE_APPTAINER_PROBE_SECCOMP=0 launch --sandbox-runtime=apptainer --sandbox-doctor
     assert_output_contains '  system-call filter  MISSING (Seccomp: 0, expected 2)'
     assert_status 1
@@ -3182,7 +3189,7 @@ EOF
 
 @test "doctor: an image too old for this launcher, which every launch is refused for, fails the report" {
     launch --sandbox-runtime=apptainer --sandbox-doctor
-    assert_success
+    doctor_passes
     stage claude 1.0.0
     launch --sandbox-runtime=apptainer --sandbox-doctor
     assert_output_contains 'TOO OLD for this launcher'
@@ -3227,7 +3234,7 @@ EOF
 @test "doctor: what every such launch is refused for fails the report: a workdir, a path that is not there, the other runtime's setting" {
     # Each printed its REFUSED line and the report ended 0.
     launch --sandbox-runtime=apptainer --sandbox-doctor
-    assert_success
+    doctor_passes
     SANDBOX_WORKDIR=/opt launch --sandbox-runtime=apptainer
     assert_status 1
     SANDBOX_WORKDIR=/opt launch --sandbox-runtime=apptainer --sandbox-doctor
