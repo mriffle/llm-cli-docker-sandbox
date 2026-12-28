@@ -4931,6 +4931,12 @@ five of the installer that only reading holds.
   letters now.
 - **Not run:** what §12 lists as never measured.
 
+CI for this round's work: the first run (52397158747, on `da05e43`) had five
+jobs green and `macos` red, in four of the round's own tests of doctor. Each
+began with "the report ends 0", which it never does on a machine with no
+`setsid`, and macOS has none. They ask that only where it can be so. The
+second run (52403353593, on `61057a0`) is green in all six jobs.
+
 ## 9. Testing
 
 - **Fake `apptainer`** (`tests/fixtures/fakebin/apptainer`), modelled on the fake
