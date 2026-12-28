@@ -967,9 +967,11 @@ runtime is named:
     assert_success
     assert_output_contains 'With --runtime apptainer or all, read the above for Apptainer'"'"'s files as well:'
     assert_output_contains '--uninstall takes no --runtime'
-    # Every line of v1.8.1's help is still there, in order.
-    bash "$(old_installer)" --help > "$TESTDIR/old" 2>&1 || true
-    printf '%s\n' "$output" > "$TESTDIR/new"
+    # Every line of v1.8.1's help is still there, in order. But for the one
+    # that says which release this is: each side's own number is taken out.
+    bash "$(old_installer)" --help 2>&1 | sed '1s/ (v[0-9][0-9.]*)$/ (vN)/' > "$TESTDIR/old" || true
+    printf '%s\n' "$output" | sed '1s/ (v[0-9][0-9.]*)$/ (vN)/' > "$TESTDIR/new"
+    grep -qx 'Claude Code sandbox installer (vN)' "$TESTDIR/old" || fail_with "v1.8.1's help does not begin as expected: $(head -1 "$TESTDIR/old")"
     [ -z "$(diff "$TESTDIR/old" "$TESTDIR/new" | grep '^<')" ] || fail_with "a line of v1.8.1's help is gone: $(diff "$TESTDIR/old" "$TESTDIR/new" | grep '^<')"
 }
 
