@@ -9,16 +9,15 @@
 > roughly doubled since; find the function by name before editing.
 >
 > **Status now (2026-12-27).** Everything this plan sets out, through M2, is
-> built, on the branch `apptainer-runtime`. Nothing is merged or released.
+> built, and is v1.9.0. What is wanted next is in §12.
 > What follows this paragraph is a dated log, oldest first, kept as the
 > record of how it got here: its early entries say things that were true
 > then ("nothing has been implemented", "50 and 49 rules"). **Where the log,
 > or a design section below, and the code differ, the code and `CLAUDE.md`
 > are right**; each design section in §5 ends with an "As built" part for
-> that reason. Six reviews followed the build (§8.5 to §8.10). The owner's
-> condition for a merge is a clean run of a fresh reviewer on the code as it
-> will be merged (§8.10). Still his: the nine questions in §8.9, a rerun on
-> his cluster, a read of the user-facing wording, and the word to release.
+> that reason. Review after review followed the build (§8.5 to §8.11 and
+> on), and the owner's condition for the merge was a clean run of a fresh
+> reviewer on the code as merged. His decisions are D1 to D51 in §2.2.
 >
 > **Status, 2026-12-18 (repository at v1.8.0).** The §7 spike has been run and
 > its results are in §3.1. The make-or-break question passed: both agents work
@@ -275,7 +274,17 @@
 > launcher and the installer both need is now written once, in two files
 > the build splices into both, with a test that it stays once. **His
 > condition for a merge is a clean run of a fresh reviewer on the code as
-> it will be merged**; that run has not been made. Nothing is released.
+> it will be merged**.
+>
+> **A seventh round (2026-12-27, §8.11)**, of the whole branch. The Apptainer
+> reviewer would release it as it stood. The other found one thing that had
+> to be in this release and no later: an upgrade replaces the Windows shim
+> under a cmd.exe that is still reading the old one, which then ran a stray
+> command and the launcher a second time. Fixed, with what else the two
+> found. The owner answered the open questions (D42 to D51) and gave the
+> word to release: when a review is clean and the tests are green, a pull
+> request, CI, the merge and v1.9.0. The version is 1.9.0 in the tree from
+> here on. What is wanted and was put off is §12.
 
 ---
 
@@ -372,6 +381,16 @@ decision owed: GPU passthrough (§5.6) and login profiles (§5.3).
 
 | D40 | **On Windows, a `docker`, `git` or `gh` that is a batch file is refused**, by the launchers and by the installer, naming the file. Decided 2026-12-26. | Owner's decision ("refuse a batch-file docker, git or gh"), over only documenting it. The audit of §8.8 ran it: with a `docker.cmd` on `PATH`, a git name planted in a project ran a command on the host under PowerShell 7.6, because cmd.exe takes a batch file's arguments apart by rules that 7.3's escaping does not cover. It is the hole D38 exists to close, by another door. The implementer's, not his: help and the version are not held up; doctor is refused like a launch, since it hands `gh` the remote's host; the installer refuses an install and only reports under `-Check`, and `-Uninstall` goes on, since nothing the installer passes comes from a project; an alias is followed to what it names, and a PowerShell function of that name passes. |
 | D41 | **The rules that the launcher and the installer both carry are written once**, in a file the build splices into both, before the release and not after it. Decided 2026-12-27. | Owner's decision ("I want the shared-include refactor done now"), asked after the sixth review's reading of the code as code (§8.10), which found the same rule kept in two places by hand to be what most of §8.9's rounds had tripped over, and had put the cure after the release. He also asked for that review ("I'm concerned about scar tissue left behind in the code from all these rounds of incremental fixes"), said to fix what it and the review of round 5's fixes found and to "proceed with the fix and review cycle until clean", and set the condition for a merge: "Before we merge this into main, we need a clean code review subagent run." Which rules are made one, under which names, and that the two other structural findings of that review (doctor deciding again what a launch decides; one way of starting a container) wait until after the release, are the implementer's (§2.3). |
+| D42 | **`--uninstall --purge` after the sandbox has already been uninstalled stays as it is for v1.9.0**: it finds no record of an install and does nothing, and a purge with Docker out of reach leaves the volumes. The README says so and gives the commands to remove what is left by hand. Decided 2026-12-27. | Owner's decision ("option A, but document somewhere we'll find it that we need to follow up on this"), over making the purge look for leftover logins without a record, which is new code that deletes. v1.8.1's behaviour. The follow-up is the first entry of §12. |
+| D43 | **A remote whose URL names an account (`https://work@host/...`) is asked for that account's credential**, as git asks, in both launchers. Decided 2026-12-27. | Owner's decision ("Yes, Option B"), over leaving it and documenting the other way of naming an account. v1.8.1 dropped the name and asked for the host alone, so a store with two accounts answered with whichever it had first, and a session could be handed the other account's token with nothing said. The name in the URL comes before one a setting names, as in git; a password after it is not part of it; it is decoded as git decodes it; and one with a control character in it is no name. Those four are the implementer's. |
+| D44 | **A capital in a Windows account name stays in the names of that user's volumes**, and is made small only in the image's name, where Docker refuses it. Decided 2026-12-27. | Owner's decision ("Option A"), over making both small, which would stop finding the volumes, and with them the logins, of anybody whose name has a capital. |
+| D45 | **A machine whose Apptainer gives a container no process or IPC namespace of its own is refused**: by the installer, at every launch and by doctor (§8.9 round 2). Decided 2026-12-27. | Owner's decision ("Option A"), over a warning, and over a refusal with a setting to go ahead. On such a site a session is among the user's own processes, which is most of the wall gone. His own cluster gives both namespaces. |
+| D46 | **A launch at a terminal on a machine with no `setsid` is refused** (§8.6, §8.9). Decided 2026-12-27. | Owner's decision ("Option A"), over a warning: the same footing as the refusal without `script`, which he approved after the second review. |
+| D47 | **Three fixes that a v1.8.1 user can notice are kept** (§5.10): a link to a file given to `--sandbox-ro`/`--sandbox-rw` is judged and mounted as the file it leads to; `--prefix` and `--src-dir` are remembered by later runs; a project on a Windows network share is mounted at its own path. Decided 2026-12-27. | Owner's decision ("Option A", keep all three). |
+| D48 | **All Claude logins go on sharing one copy of Claude Code** (`claude-local`), writable in every session. Decided 2026-12-27. | Owner's decision ("Option A"), over a copy for each login. So a profile is a guard against mistakes and no wall between accounts, under both runtimes, as since v1.8.0; the README says so. He was asked whether the other way should go on the list in §12 and did not say: it is not on it. |
+| D49 | **With `--sandbox-git --sandbox-tmux`, a token in `GH_TOKEN` or `GITHUB_TOKEN` is still read from the tmux server's environment in v1.9.0**, as in v1.8.1, and the README says so. Carrying the launching shell's token into the pane is wanted and is put off. Decided 2026-12-27. | Owner's decision ("Yes, A for now, but definitely note we will want to do B later"). B is a private file that the pane's launch reads and removes; a token cannot go on the pane's command line (§10). Second entry of §12. |
+| D50 | **The smaller fixes that a v1.8.1 user can notice are kept** (§5.10): doctor's one line when `SANDBOX_NO_GIT` is set; the warning after a home directory has moved; arguments from cmd.exe arriving whole; the purge's list shown under `--quiet`; what is done with a relative `--prefix` or `--src-dir` that v1.8.1 recorded; a `SANDBOX_RUNTIME` that names no runtime stopping the launch. Decided 2026-12-27. | Owner's decision ("Option A", keep all). |
+| D51 | **Four refusals under the Apptainer runtime are kept**: a launch whose container is not under its system-call filter; a session's request for a listener on a filter of its own; a session directory on a filesystem that gives no file locks; a relative `SANDBOX_SESSION_DIR`. Decided 2026-12-27. | Owner's decision ("Option A", keep all four), over a warning in place of any of them. |
 
 ### 2.3 Settled by the implementer, not by the owner
 
@@ -1079,6 +1098,24 @@ implementer's:
   - **A container that never answers the nesting probe is the filter's
     failure**, not the machine's: it is started with that filter and with
     nothing else that the ordinary check has not already passed.
+- **In the seventh round (§8.11).** On the same footing:
+  - **One frozen byte for the shim**, which serves a cmd.exe that is running
+    any earlier release's and one that is running this one's: the line that
+    ends the run begins there, and the `pwsh` line ends there.
+  - **The installer's last function is `Install-Sandbox`**, so that no
+    function's name is a beginning of the file's last line.
+  - **A session on a `noexec` directory is started, and said**: refusing
+    would stop what does work there, which is the agent itself.
+  - **The filter files keep their sub-architectures** for this release.
+  - **`GIT_WORK_TREE` and `GIT_COMMON_DIR` are still taken out of git's
+    environment with `GIT_DIR`**, in both launchers, though with `GIT_DIR`
+    gone and git asked from outside a repository no test can show either
+    doing anything: they cost nothing, and name the repository too.
+  - **D43's details**: the name in the URL comes before one a setting
+    names, as in git; a password after it is no part of it; it is decoded
+    as git decodes it, and a `%` that begins no escape, or a control
+    character after decoding, makes it no name; it is read from the origin
+    of the directory the launch is made in and from no clone below it.
 
 ## 3. What was measured (evidence)
 
@@ -2359,7 +2396,8 @@ up with it.
   is refused (the rule browsers use), so `2130706433`, `0x7f.1` and
   `0177.0.0.1` are 127.0.0.1 to the policy and never reach a resolver.
 - **One refused address refuses the name**, and each address tried is one
-  that was checked, in the order resolved. IPv4 written as IPv6
+  that was checked: the IPv4 ones first and then the IPv6 ones, each kind in
+  the order resolved (§8.9). IPv4 written as IPv6
   (`::ffff:a.b.c.d`) is the IPv4 address; the deprecated `::a.b.c.d` and
   NAT64's `64:ff9b::/96` are judged by the address they carry as well.
 - **An interface list that cannot be read refuses everything**, unless
@@ -2679,6 +2717,22 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
     delete, as bash's does since §8.9. v1.8.1 asked without them.
   - `--uninstall` of an install that v1.8.1 recorded by a relative name
     removes nothing by the manifest's two paths, in the usual places either.
+- **From the seventh round and the owner's answers (§8.11):**
+  - **`--sandbox-git` with a remote whose URL names an account**
+    (`https://work@host/...`) forwards that account's credential (D43).
+    v1.8.1 asked for the host alone and forwarded whichever account the
+    store had first. Somebody with one account, or with no name in the URL,
+    sees no change. Both launchers.
+  - **On Windows, an upgrade typed in cmd.exe, or made while a cmd.exe has a
+    session open, ends once and cleanly.** This is the first release whose
+    shim differs from v1.8.1's, so no earlier upgrade could go wrong this
+    way; the first shim of this branch would have.
+  - On Windows, `--sandbox-ro .\sub` from a project entered through a
+    junction pins `sub` where the project is, as v1.8.1 did; what docker is
+    given as the source is the resolved directory.
+  - PowerShell's `-Check` beside a `docker` that is a batch file ends after
+    saying so, and `-Uninstall` after a relative directory in the manifest
+    leaves the default directories alone, as bash's does.
 - **From M2, and each held by a test that names it**
   (`tests/integration/docker-differences.bats`):
   - `--sandbox-help` has every line it had, in order, and more: two
@@ -2797,8 +2851,10 @@ Rules 1 and 2 are the installer's, and M1's to test.
   profile uses `SCMP_ACT_TRACE` instead, which the kernel answers with ENOSYS
   when no tracer is attached. A tracer that set `PTRACE_O_TRACESECCOMP` would
   be asked instead and could wave the call through, so the profile also
-  refuses the two `ptrace` requests that can set that option. Measured: with
-  both rules, `clone3(CLONE_NEWUSER)` is ENOSYS traced or untraced. The first
+  refuses the two `ptrace` requests that can set that option. (As built
+  since §8.9: three requests, x86's old number for one of them among them,
+  and a third rule, for `seccomp`.) Measured: with both rules,
+  `clone3(CLONE_NEWUSER)` is ENOSYS traced or untraced. The first
   version of this plan recorded an open gap here; there is none on the
   versions measured. What differs from Docker:
   - a debugger that asks for seccomp events fails, `strace --seccomp-bpf`
@@ -2838,12 +2894,14 @@ Rules 1 and 2 are the installer's, and M1's to test.
   address. Under Docker the session can reach those. The setting in §5.7
   allows them; the host's loopback stays closed under both runtimes.
 - **Read-only rootfs:** `rustup target add`, `rustup update` and anything else
-  that writes under `/usr/local` fails with EROFS. Under Docker those work for
-  the session. The fix is a project-local toolchain, as with everything else
+  that writes under `/usr/local` fails with EROFS. Under Docker those fail
+  too, with "permission denied": the directories are root's and the session
+  is the agent. What Docker's session can write and this one cannot is the
+  rest of the container's own filesystem, where the agent's user may. The fix is a project-local toolchain, as with everything else
   the image doesn't ship.
 - State is separate per runtime: two logins and two memory stores (D8).
-- The session can read `APPTAINER_BIND` and `APPTAINER_CONTAINER`, which name
-  host paths. Docker's equivalent is `/proc/self/mountinfo`, which shows the
+- The session can read `APPTAINER_CONTAINER`, which names a host path
+  (`APPTAINER_BIND` is unset by the runscript, §5.2). Docker's equivalent is `/proc/self/mountinfo`, which shows the
   same under both runtimes.
 - SQLite on NFS homes (Codex's state DB) is unreliable.
 
@@ -4641,6 +4699,87 @@ launcher's compares by file at every level (a home mounted under two names).
   read. CI runs all of it on the two together.
 - **Not run:** what §8.9 lists, unchanged.
 
+CI for §8.10's work: run 52167256535 on `6b261f5`, all six jobs green at the
+first try.
+
+### 8.11 The seventh round (2026-12-27), the owner's answers, and the release
+
+Two reviewers of the whole branch at `6b261f5`, neither of which had seen
+any of it, briefed as in §8.9 and pointed first at the last day's changes:
+the shared include, the last two rounds' fixes, the pass over the comments.
+
+**The verdicts.** For the Apptainer runtime: "yes, I would release it as it
+stands. I found nothing that should hold the release: no way for a session
+to be given or reach anything of the host's, nothing that loses or mixes up
+logins, and no wrong behaviour on the kind of machine it was measured on",
+after about forty real sessions and 193 lines of the launcher taken out one
+at a time. For the rest: "No, not as it stands: one Windows fault has to be
+fixed in this release, because it happens during the upgrade from v1.8.1
+and cannot be fixed afterwards"; and "on the bash side, for a Docker user
+and under both runtimes, I found nothing that should hold the release".
+Both found the include and the comment pass to have changed nothing.
+
+*Docker, the installers, PowerShell and the docs:*
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| **An upgrade replaces the `.cmd` shim under a cmd.exe that is still running the old one, and that cmd.exe reads on in the new file from the byte it had reached in the old.** Every release from v1.5.0 to v1.8.1 had reached byte 392 (Codex: 390); the shim of §8.9's fourth round had the end of a comment there. So the upgrade typed in cmd.exe ended with `'m' is not recognized` and ran a second time, a session left open in cmd.exe during an upgrade started again with the same words when it ended, and an `m.bat` in the project would have been run. | Run, on real Windows. | The line that ends the run begins at that byte, the `pwsh` line is the line before it, and nothing above it may change its length in any release; what varies is below the last `exit`. A unit test holds the byte, and the Windows test swaps the file under a running cmd.exe, from v1.8.1's own installer. |
+| PowerShell: `--sandbox-ro` on a path inside a project that was entered through a junction or a link no longer pinned it. §8.9's following of links resolved the path given and not the project, so the read-only mount landed beside the project and not in it, with no word. | Run, v1.8.1 and this tree side by side. | A resolved path that lies under the resolved project is mounted at the project's own path and the remainder. The project is not resolved: that would move the agent's memory. |
+| The purge's guard against deleting through a link did not know the root: `"${1%/}"/*` does not match on bash from 4.2 on when `$1` is `/` (3.2 matches). Only the user can make such a link. | Run, for the guard alone, under four versions of bash. | The guard asks the launcher's own rule, `path_within`, which is now in the shared file. |
+| A PowerShell installer cut three bytes short ended in `Invoke-Install`, a function, and ran it without the version check. PowerShell's `-Uninstall`, after a relative directory in the manifest, removed from the default directories where bash since §8.10 removes nothing. The launcher's two messages for a damaged filter recommended `--force`, which also rebuilds the image and overwrites Codex's settings. | Run. | The function is `Install-Sandbox`, and every cut of the last line is tried; PowerShell does as bash does; `--force` is gone from the messages. |
+| Five PowerShell lines with no test. | Each undone. | Four have a test; `-Check` was found, in testing one, to go on to run a batch-file `docker` it had just reported, and stops there now. The fifth is in §2.3. |
+
+*The Apptainer runtime:*
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| **Three lines that matter and that no test held**, the product being right in each: a caller's output or error pipe is not handed to a session (the stand-in recorded descriptors inside `$( )`, where 1 and 2 are not the session's, so only the input was ever compared); the environment is cut down on the terminal path, the one every interactive session takes (every test goes through bats' `run`, which is no terminal); what copies a session's input lets go of the lifeline and the locks. | Each line changed in a copy and all tiers run; then on a real Apptainer, where the changed copies bound the host's `/media` into a session and left a session writing twelve seconds after its launcher was killed. | A test for each, from the reviewer's own; the stand-in looks at a descriptor under another number. |
+| A session directory on a filesystem mounted `noexec` gave a session whose home and `/tmp` could run nothing, and nothing said so. A hardened `/tmp` is ordinary on a shared machine. | Run, with such a filesystem made in a mount namespace. | The launch and doctor say so and name `SANDBOX_SESSION_DIR`; the README too. The session still starts: the agent runs from the image. |
+| Doctor ended 0 where every launch is refused: a link or a file where a shared directory belongs. | Run against the stand-in. | One function gives the reason to both (`shared_dir_refusal`). |
+| Seven statements the code does not bear out, in the README, this plan and CLAUDE.md; two tests that failed for another session's proxy and for a path with "fuse" in it; the test that the shared file runs nothing did not notice a word of the shell's own. | Read; run. | Corrected. |
+
+**Set aside, with the reason.** The filter files name the 32-bit
+sub-architectures, and "a 32-bit call ends the program" holds because
+Apptainer's loader drops them: writing the native one alone would make it
+the file's own property, and changes four generated files days before a
+release. A session can be ended with a proxy's `wait` unbounded, which no
+run could make hang. A download cut inside a function's name runs a host
+program of that prefix: four of 6,179 cuts, and v1.8.1 has the class.
+`version_gt` is written twice and differs for a version like `1.2rc1`,
+which nothing makes. `SANDBOX_WORKDIR=/opt/.` is taken where `/opt` is
+refused. Five lines of the launcher that the real tier alone holds, or
+nothing does, with no effect that could be shown. No test runs v1.8.1's
+PowerShell launcher against this tree beyond the shim. All of these are in
+§12.
+
+**The owner's answers.** Told there were nine open questions, he asked for
+them one at a time. They are decisions D42 to D51 in §2.2. Two made work:
+the commands for logins left after a plain `--uninstall`, with §12 begun to
+hold what is followed up (D42, D49); and the account a remote's URL names,
+asked for as git asks, in both launchers (D43).
+
+**The release.** His word, while this round was running: "When done and
+tests are all green, commit, push to this branch, submit a pull request so
+that CI runs. If CI is green, merge this into main, and create a new
+release." So the version is 1.9.0 in what the next reviewers read (D24,
+D25), `SIF_OLDEST` with it, and CLAUDE.md speaks of the runtime as
+released. "Done" is read with his condition of §8.10: a fresh review that
+comes back clean, on the code as it will be merged.
+
+**What was run after this round's work** (the same machine):
+
+- `tools/test.sh build lint unit intg`, in a copy: the build check and lint
+  pass; 200 unit and 831 integration tests, 183 of them the PowerShell
+  file. One failed, here and in the Darwin sweep: the test that every line of v1.8.1's installer help is still there met the line that says which release this is, which the version had just changed. The test takes each side's own number out now; it was run again both ways and nothing else was.
+- The Darwin sweep of the unit and integration tiers: 1,031 of 1,031, with that correction.
+- `tools/test.sh e2e-apptainer`: 57 of 57 on Apptainer 1.4.5.
+  `tools/test.sh e2e`: 76 of 76 against real Docker.
+- The PowerShell file whole under pwsh 7.3.12, 7.4.6 and 7.6.11, and
+  `tests/windows/launcher.ps1` on real Windows under Windows PowerShell 5.1,
+  pwsh 7.3.12 and pwsh 7.6.11, on the tree as committed.
+- **Each new test against the code without its line:** 11 lines of the bash side and 3 additions to the shared file; 15 of the PowerShell fixes, six of them on Windows; 7 of D43 in PowerShell. One test passed at first without its line (which mount decides for `noexec`) and was sharpened until it did not. All failed.
+- **Not run:** what §12 lists as never measured.
+
 ## 9. Testing
 
 - **Fake `apptainer`** (`tests/fixtures/fakebin/apptainer`), modelled on the fake
@@ -5018,6 +5157,59 @@ v1.8.1 and from which M2 moved the scenarios of §5.10's three intended
 differences.
 
 ---
+
+## 12. After v1.9.0
+
+What is known to be wanted and was put off, so that it is found again. Each
+is its own piece of work, with its own review.
+
+**The owner asked for these to be followed up:**
+
+1. **`--uninstall --purge` when no record of an install is left** (D42). It
+   should find this user's leftover logins by their names (the volumes
+   `<agent>-config-<user>`, `<agent>-local-<user>`,
+   `<agent>-profile-<name>-<user>`; the directories under
+   `agent-sandbox/apptainer/`), list them, ask and delete; and a purge that
+   cannot reach Docker should stop and keep the record, not forget the
+   install and leave the volumes. Until then the README has the commands.
+2. **A token in `GH_TOKEN` or `GITHUB_TOKEN` carried into a tmux pane from
+   the shell that launched it** (D49; "definitely"). Through a file only
+   the user can read, which the pane's launch reads and removes: never on
+   the pane's command line. Today the pane has the tmux server's token.
+
+**Found by the review of the code as code (§8.10), and waiting:**
+
+3. Doctor and a launch from one source for each check: the image's five
+   checks, the terminal, the filter, the GPU. The model is a function that
+   returns a reason (`workdir_refusal`, `apptainer_mount_refusal`,
+   `shared_dir_refusal`).
+4. One way of starting a container in place of the sequence over a dozen
+   globals that is written out at eight sites, and the git secret given
+   only to the session by construction and not by the order of calls.
+5. The rules that are still written twice in different shapes (CLAUDE.md
+   lists them): `private_dir`, deleting a login through a link, the login
+   lock, which option Apptainer refuses, the environment's scrubbing,
+   Codex's latest version, `version_gt`.
+6. PowerShell functions that return part of their answer in script
+   variables (`Get-GitCredential`, `Resolve-LinkPath`); `return ,$x`.
+7. The tests filed by what they test and not by the round that added them;
+   an `assert_row` for doctor's lines; the real-tier files loading the one
+   helper. CLAUDE.md's bug list under headings, each entry cut to its rule,
+   the stories moved to a file that is not loaded into every session. This
+   plan frozen as the record, and a short design document in its place.
+   `tools/apptainer-cluster-check.sh` retired or generated.
+
+**Found by reviewers and set aside** (§8.9, §8.10, §8.11 say why): the
+probes' containers started under `setsid`, so that a launcher killed in its
+first second leaves no `squashfuse_ll`; the watcher keeping the session
+lock; the filter files written for the native architecture alone;
+`--check` after two source directories for two runtimes; a test that
+upgrades from v1.8.1 through PowerShell beyond the shim; the smaller lists
+of those sections.
+
+**Never measured:** a setuid Apptainer, arm64, a native-Linux or AMD GPU,
+Enterprise Linux kernels, real NFS or Lustre, a real automounter, a
+scheduler, a session directory on a real `noexec` filesystem.
 
 ## Appendix A: prototype code (proven working; harden per §5.7 before shipping)
 
