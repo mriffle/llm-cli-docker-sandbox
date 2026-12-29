@@ -313,6 +313,52 @@ apptainer_fragment() {
     done
 }
 
+@test "apptainer lists: a link is followed as the kernel follows it: relative, through .., to nothing, and round in a circle" {
+    apptainer_fragment
+    # link_trail takes a path a step at a time where `cd && pwd -P` would
+    # do, so that it can name every link on the way and a far end that
+    # cannot be entered. Where the kernel can answer, the two must agree.
+    local base s got want
+    base=$(cd "$TESTDIR" && pwd -P)
+    s="$base/a/b/state"
+    mkdir -p "$s" "$base/a/store/login" "$base/deep/inner" "$base/deep/store2/login" "$base/area"
+    end_of() { link_trail "$s" "$1" | awk 'prev == "end" { print } { prev = $0 }'; }
+    links_of() { link_trail "$s" "$1" | awk 'prev == "link" { print } { prev = $0 }'; }
+
+    # A relative link is read from the directory the link is in.
+    ln -s ../../store/login "$s/rel"
+    want=$(cd "$s/rel" && pwd -P)
+    [ "$want" = "$base/a/store/login" ] || fail_with "the test's own tree: $want"
+    [ "$(end_of rel)" = "$want" ] || fail_with "a relative link led to: $(end_of rel)"
+    [ -z "$(links_of rel)" ] || fail_with "one link, and more were named: $(links_of rel)"
+
+    # `..` after a link is the parent of where the link led, not of where it
+    # was: via -> ../deep/inner, so via/.. is deep.
+    ln -s ../deep/inner "$base/area/via"
+    ln -s "$base/area/via/../store2/login" "$s/up"
+    want=$(cd "$s/up" && pwd -P)
+    [ "$want" = "$base/deep/store2/login" ] || fail_with "the test's own tree: $want"
+    [ "$(end_of up)" = "$want" ] || fail_with "through .. after a link it led to: $(end_of up)"
+    [ "$(links_of up)" = "$base/area/via" ] || fail_with "the link on the way: $(links_of up)"
+
+    # And `..` in a relative link's own text, above the state directory.
+    ln -s ../state/../../store/./login "$s/dots"
+    [ "$(end_of dots)" = "$(cd "$s/dots" && pwd -P)" ] || fail_with "with dots in it, it led to: $(end_of dots)"
+
+    # To nothing: as the link writes it, from the last place that is there.
+    ln -s ../../store/nothing/login "$s/gone"
+    [ "$(end_of gone)" = "$base/a/store/nothing/login" ] || fail_with "a link to nothing led to: $(end_of gone)"
+
+    # Round in a circle: it ends, having followed no more links than a
+    # kernel would, and names no far end.
+    ln -s "$base/l2" "$base/l1"
+    ln -s "$base/l1" "$base/l2"
+    ln -s "$base/l1" "$s/loop"
+    got=$(link_trail "$s" loop)
+    [ -z "$(printf '%s\n' "$got" | awk 'prev == "end" { print } { prev = $0 }')" ] || fail_with "a circle of links has a far end: $got"
+    [ "$(printf '%s\n' "$got" | grep -c '^link$')" -le 40 ] || fail_with "more links were followed than a kernel follows"
+}
+
 @test "apptainer lists: the machine's name goes into a session's hosts file only when it is a plain name" {
     apptainer_fragment
     APT_SESS="$TESTDIR"

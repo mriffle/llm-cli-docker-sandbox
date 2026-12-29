@@ -1347,6 +1347,28 @@ EOF
     assert_session
 }
 
+@test "session: a login behind a relative link is judged where that link leads" {
+    # Read from the directory the link is in, as the kernel reads it. Read
+    # from the root, it led nowhere, and a launch from above the login went
+    # ahead.
+    local far
+    mkdir -p "$TESTDIR/scratch/logins" "$TESTDIR/scratch/work"
+    mv "$STATE/claude-config" "$TESTDIR/scratch/logins/claude-config"
+    # $STATE is $HOME/.local/share/agent-sandbox/apptainer, and $HOME is in $TESTDIR.
+    ln -s ../../../../../scratch/logins/claude-config "$STATE/claude-config"
+    far=$(cd "$STATE/claude-config" && pwd -P)
+    [ "$far" = "$(cd "$TESTDIR/scratch/logins/claude-config" && pwd -P)" ] || fail_with "the link does not lead to the login; the test proves nothing: $far"
+    cd "$TESTDIR/scratch"
+    launch --sandbox-runtime=apptainer --sandbox-profile work
+    assert_status 1
+    assert_output_contains "the project directory cannot be mounted: $(pwd -P) contains $far, which $STATE_P/claude-config is a link to"
+    refute_container
+    cd "$TESTDIR/scratch/work"
+    launch --sandbox-runtime=apptainer
+    assert_success
+    assert_session
+}
+
 @test "session: a link on the way to a login is as good as the login to a session that is given its directory" {
     # state/claude-config -> links/cfg -> store/login: whoever can write
     # `links` can point cfg somewhere else, and the next bind goes there. And
