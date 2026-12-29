@@ -5156,12 +5156,28 @@ because any change to the product would be one no reviewer had read.
   `apptainer-launcher.bats`: 170 of 170. Both again as Darwin: 374 of 374.
 - **Each new test against the code without its line**: the three branches
   the reviewer named, each by itself, and a fourth (a `.` in a link's
-  text), in a copy. All failed; the limit on links by the count of them,
-  since a circle ends with or without it.
+  text), in a copy. All failed; the limit on links, raised to 3,000, by
+  the count of them. (With the limit taken out altogether a circle never
+  ends, and the test would hang until the suite's time limit ended it.)
 - **Not run again here**, the product being what round 9's runs tested
   (§8.13): the rest of the integration tier, the two real tiers, the
   PowerShell file under three versions and the Windows file. CI runs all
   but the last two on this head.
+
+**A third reader, for the claim itself.** Since the head had moved by two
+commits, a reviewer who had seen none of this was asked one thing: is the
+product at `d23c537` the product the two read at `121b955`, and do the new
+tests hold what they say? "Confirmed": the difference is three files, all
+added lines, none under `src`, `install` or `tools`; both tests pass, as
+Darwin and with the temporary directory reached through a link as on
+macOS, fifteen times over; and each of the four changes to `link_trail`,
+made alone in a copy, fails one of them. It found one sentence of this
+section inexact (the one about the limit, now corrected) and nothing
+plainly wrong in ten minutes with `link_trail` and what calls it.
+
+CI: run 52438625547, on `d23c537`, green in all six jobs. With that the
+owner's condition holds, and the pull request, its CI, the merge and the
+release follow, as he said (§8.11).
 
 ## 9. Testing
 
