@@ -1150,12 +1150,18 @@ beside the one in the bash file:
   each thing a launch is refused for before a session starts is one
   function, named `*_refusal`, that prints what the launch says or nothing
   (`apptainer_refusal`, `image_refusal`, `terminal_refusal`,
-  `session_dir_refusal`, `nest_refusal`, `container_refusal`, `gpu_refusal`;
-  `apptainer_gpu_look` and `host_mount_look` for the two that decide more
-  than yes or no). The launch stops at the first that says something, and
-  doctor's status is theirs: its rows show the detail with the same small
-  tests (`sif_missing`, `sif_too_old`, `terminal_lacks`) and set no status of
-  their own for these. **A new refusal is a new such function, called by
+  `session_dir_refusal`, `login_dirs_refusal`, `nest_refusal`,
+  `container_refusal`, `gpu_refusal`; `apptainer_gpu_look` and
+  `host_mount_look` for the two that decide more than yes or no). The launch
+  stops at the first that says something, and doctor's status is theirs: its
+  rows show the detail with the same small tests (`sif_missing`,
+  `sif_too_old`). Three are not asked that way: doctor fails for a missing
+  `script` or `setsid` wherever it is run (`terminal_lacks`), where
+  `terminal_refusal` is the launch's alone; both read what one probe for
+  nesting left (`NEST_FILTER`, `NEST_ERR`), and `nest_probe_refusal` is the
+  launch's words for it; and a filesystem without locks is found by taking
+  one, in `apptainer_session_begin`, which ends doctor's report there with
+  the launch's message. **A new refusal is a new such function, called by
   both, with a line in the test that sweeps them** ("wherever a launch is
   refused…" in `apptainer-launcher.bats`). Two things met on the way: a
   function that asks whether there is a terminal cannot ask inside `$( )`,

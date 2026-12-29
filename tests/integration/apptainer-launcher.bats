@@ -374,6 +374,19 @@ proxy_is_gone() {
     assert_status 1
     assert_output_contains 'sandbox: Docker is also set up here: a launch that names no runtime uses it'
     refute_docker_ran 'run -it'
+    # Not beside an image that is set up and needs putting right: there the
+    # way out is the upgrade the message names, and not another runtime.
+    stage claude 1.0.0
+    launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'can no longer'
+    refute_output_contains 'Docker is also set up here'
+    stage claude
+    rm -f "$STATE/seccomp-amd64.json"
+    launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'the system-call filter a session runs under is missing'
+    refute_output_contains 'Docker is also set up here'
 }
 
 @test "runtime: SingularityCE alone is refused by name; with an apptainer beside it, it is an Apptainer machine" {
@@ -2375,6 +2388,61 @@ EOF
     refute_output_contains 'REFUSED, and so is every launch'
 }
 
+@test "profile: a login, or what is kept beside it, whose link leads nowhere from here is refused with where it leads, by a launch and by doctor" {
+    # Kept on scratch space by a home with a quota, and that is not mounted.
+    local dir far="$TESTDIR/scratch/kept"
+    ln -s "$far" "$TESTDIR/on-the-way"
+    for dir in claude-config claude-local claude-shared codex-config codex-bin; do
+        local run=launch
+        case "$dir" in codex-*) stage codex; run=launch_codex ;; esac
+        rm -rf "${STATE:?}/$dir"
+        ln -s "$TESTDIR/on-the-way" "$STATE/$dir"
+        "$run" --sandbox-runtime=apptainer
+        assert_status 1
+        assert_output_contains "sandbox: $STATE/$dir is a link to $(cd "$TESTDIR" && pwd -P)/scratch/kept,"
+        refute_output_contains 'mkdir:'
+        refute_container
+        [ -L "$STATE/$dir" ] || fail_with "$dir: the link was taken away"
+        "$run" --sandbox-runtime=apptainer --sandbox-doctor
+        assert_status 1
+        assert_output_contains '                      REFUSED, and so is every launch under this login:'
+        assert_output_contains "                      $STATE/$dir is a link to $(cd "$TESTDIR" && pwd -P)/scratch/kept,"
+        case "$dir" in
+            *-config|*-local) assert_output_contains "  login directory     $STATE/$dir CANNOT BE USED" ;;
+        esac
+        # Something that is no directory at all.
+        rm "$STATE/$dir"; : > "$STATE/$dir"
+        "$run" --sandbox-runtime=apptainer
+        assert_status 1
+        assert_output_contains "sandbox: $STATE/$dir is not a directory, and has to be one"
+        refute_container
+        "$run" --sandbox-runtime=apptainer --sandbox-doctor
+        assert_status 1
+        assert_output_contains "                      $STATE/$dir is not a directory, and has to be one"
+        # One that is only not there yet is made, and is no fault.
+        rm "$STATE/$dir"
+        "$run" --sandbox-runtime=apptainer --sandbox-doctor
+        doctor_passes
+        "$run" --sandbox-runtime=apptainer
+        assert_success
+        assert_session
+        [ -d "$STATE/$dir" ] || fail_with "$dir was not made"
+    done
+    # A profile's is not said to be new, nor to be made by the first launch.
+    ln -s "$far" "$STATE/claude-profile-work"
+    launch --sandbox-runtime=apptainer --sandbox-profile work
+    assert_status 1
+    refute_output_contains 'is new'
+    launch --sandbox-runtime=apptainer --sandbox-profile work --sandbox-doctor
+    assert_status 1
+    refute_output_contains 'not created yet'
+    # And with the storage there, the login is used where it is.
+    mkdir -p "$far"
+    launch --sandbox-runtime=apptainer --sandbox-profile work
+    assert_success
+    session_has "$(mount_arg "$STATE/claude-profile-work" /home/agent/.claude)"
+}
+
 @test "profile: a login directory open to others is closed again, out loud" {
     chmod 755 "$STATE/claude-config"
     # Doctor says so, changes nothing, and does not end as though all were well.
@@ -2665,6 +2733,29 @@ EOF
     session_has "$(mount_arg /dev/dxg /dev/dxg)"
     session_has "$(mount_arg /usr/lib/wsl /usr/lib/wsl ro)"
     session_env_has 'LD_LIBRARY_PATH=/usr/lib/wsl/lib:/.singularity.d/libs'
+}
+
+@test "gpu: under WSL2 a session that could not be given the GPU gets neither the device nor the libraries" {
+    export SANDBOX_FAKE_NVIDIA_HOST=yes SANDBOX_FAKE_WSL_GPU=yes
+    launch --sandbox-runtime=apptainer
+    assert_success
+    assert_output_contains 'an NVIDIA driver is on this host, but apptainer could not pass a GPU through:'
+    assert_session
+    # The look itself had them: without them it could not have found one.
+    grep -qxF -- "$(mount_arg /dev/dxg /dev/dxg)" "$(grep -l 'nvidia-smi' "$TESTDIR"/argv.*)" \
+        || fail_with "the look for a GPU was made without the device, and the case proves nothing"
+    session_lacks '--nv'
+    session_lacks "$(mount_arg /dev/dxg /dev/dxg)"
+    session_lacks "$(mount_arg /usr/lib/wsl /usr/lib/wsl ro)"
+    ! grep -q 'LD_LIBRARY_PATH' "$TESTDIR/env.$(session_n)" || fail_with "the session was given the GPU's library path"
+}
+
+@test "gpu: --sandbox-no-gpu on a host that shows no driver starts no container to ask" {
+    export FAKE_APPTAINER_GPUS='NVIDIA A'
+    launch --sandbox-runtime=apptainer --sandbox-no-gpu
+    assert_success
+    assert_session
+    ! grep -q 'nvidia-smi' "$FAKE_APPTAINER_LOG" || fail_with "a GPU was looked for on a host that shows no driver"
 }
 
 @test "gpu: none is no --nv, no driver on the host is no probe, and --sandbox-gpu without one is refused" {
@@ -3251,6 +3342,9 @@ EOF
     launch --sandbox-runtime=apptainer --sandbox-no-gpu --sandbox-doctor
     assert_output_contains '  gpu                 NVIDIA A — left out, SANDBOX_NO_GPU is set'
     doctor_passes
+    # One this host shows no driver for is not passed unasked, and is said.
+    SANDBOX_FAKE_NVIDIA_HOST=no launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_output_contains '  gpu                 NVIDIA A — pass it with --sandbox-gpu'
     FAKE_APPTAINER_ALWAYS_NV=1 launch --sandbox-runtime=apptainer --sandbox-no-gpu --sandbox-doctor
     assert_output_contains '  gpu                 NVIDIA A — CANNOT BE LEFT OUT: this installation gives every container the GPU'
     # Such a launch is refused, and so the report does not end 0.
@@ -3503,6 +3597,16 @@ refused_by_both() {
     ln -s "$TESTDIR/data" "$STATE/claude-shared/plans"
     refused_by_both "a link where a shared directory belongs"
     rm "$STATE/claude-shared/plans"
+    mv "$STATE/claude-config" "$TESTDIR/login.kept"
+    ln -s "$TESTDIR/not-mounted" "$STATE/claude-config"
+    refused_by_both "a login on storage that is not mounted"
+    rm "$STATE/claude-config"
+    mv "$TESTDIR/login.kept" "$STATE/claude-config"
+    mv "$STATE/claude-shared" "$TESTDIR/shared.kept"
+    ln -s "$TESTDIR/not-mounted" "$STATE/claude-shared"
+    refused_by_both "what logins share on storage that is not mounted"
+    rm "$STATE/claude-shared"
+    mv "$TESTDIR/shared.kept" "$STATE/claude-shared"
 
     # The proxy.
     FAKE_APPTAINER_PROXY_RC=70 refused_by_both "a proxy that does not start"
@@ -3529,6 +3633,15 @@ refused_by_both() {
     assert_status 1
     assert_output_contains '  session files       REFUSED, and so is every launch:'
     assert_output_contains '                      SANDBOX_SESSION_DIR has to be an absolute path, and is "relative/dir"'
+    refute_container
+    # Somebody else's, at a name that can be guessed: a row of the report,
+    # and not the launch's own message in the middle of it.
+    mkdir -p "$TESTDIR/squat"
+    ln -s "$TESTDIR" "$TESTDIR/squat/agent-sandbox-$(id -u)"
+    SANDBOX_SESSION_DIR="$TESTDIR/squat" launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  session files       REFUSED, and so is every launch:'
+    assert_output_contains "                      $TESTDIR/squat/agent-sandbox-$(id -u) exists and is not a directory of yours"
     refute_container
     has_ns
     FAKE_APPTAINER_HOST_PIDNS=unread launch --sandbox-runtime=apptainer --sandbox-doctor

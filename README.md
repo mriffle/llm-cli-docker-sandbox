@@ -757,7 +757,7 @@ Nothing outside these paths is touched, except two small files under `~/.cache/a
 
 Plugins installed via `/plugin install` live in the config volume, so they persist and are shared across all of that user's projects.
 
-Under the Apptainer runtime the same things are kept, in directories instead of volumes. They are under `~/.local/share/agent-sandbox/apptainer/` (or `$XDG_DATA_HOME`), mode `0700`, and they are a separate set from Docker's: a login made under one runtime is not seen by the other. One of them may be a link to a directory kept elsewhere, where the home directory has a quota: keep that directory out of any project, since a session is refused a project or a mounted path that contains it.
+Under the Apptainer runtime the same things are kept, in directories instead of volumes. They are under `~/.local/share/agent-sandbox/apptainer/` (or `$XDG_DATA_HOME`), mode `0700`, and they are a separate set from Docker's: a login made under one runtime is not seen by the other. One of them may be a link to a directory kept elsewhere, where the home directory has a quota: keep that directory out of any project, since a session is refused a project or a mounted path that contains it. While the storage it is on is not mounted, a launch is refused, and it and `--sandbox-doctor` say where the link leads.
 
 | Path in session | Backing | Lifetime |
 | --- | --- | --- |

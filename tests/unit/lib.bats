@@ -57,6 +57,17 @@ teardown() { common_teardown; }
     [ "$(id -u)" -eq 0 ] || ! own_dir / || fail_with "a directory of root's was taken for one's own"
     # GNU stat names the kind of file in the user's language.
     LC_ALL=fr_FR.UTF-8 LANG=fr_FR.UTF-8 LANGUAGE=fr own_dir "$TESTDIR/mine" || fail_with "in another language"
+    # And where no such language is installed, which is most machines that run
+    # this, a stat that has one all the same.
+    (
+        # shellcheck disable=SC2317  # own_dir calls it
+        stat() {
+            [ "$1" = -c ] || return 1
+            if [ "${LC_ALL:-}" = C ]; then printf '%s directory\n' "$(id -u)"; else printf '%s répertoire\n' "$(id -u)"; fi
+        }
+        LC_ALL=fr_FR.UTF-8
+        own_dir "$TESTDIR/mine"
+    ) || fail_with "own_dir reads what stat says in the user's language"
 
     # One question. Asked as three (`-L`, then `-d`, then `-O`), somebody
     # else's directory at a name in /tmp can be a link to one of ours by the
