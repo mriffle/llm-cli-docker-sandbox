@@ -381,6 +381,9 @@ exec|run)
     # Whether a container is under a filter: with one given that says
     # something. Apptainer takes `{}` for none, and says nothing of it.
     fake_seccomp() {
+        # A container with no /proc to read its namespace from has none to
+        # read its filter from either.
+        case "${FAKE_APPTAINER_HOST_PIDNS:-}${FAKE_APPTAINER_HOST_IPCNS:-}" in *unread*) return 0 ;; esac
         if [ -z "$profile" ] || [ "$(tr -d ' \n\t' < "$profile" 2>/dev/null)" = '{}' ]; then printf 'seccomp=0\n'
         else printf 'seccomp=%s\n' "${FAKE_APPTAINER_PROBE_SECCOMP:-2}"; fi
     }

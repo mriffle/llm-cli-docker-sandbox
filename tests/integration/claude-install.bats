@@ -800,6 +800,29 @@ make_v2_installer() {
     refute_output_contains 'cannot be written to now'
 }
 
+@test "a directory that is named is not said to be the fall-back for a remembered one that cannot be written" {
+    [ "$(id -u)" -ne 0 ] || skip "root writes everywhere"
+    # --prefix and --src-dir are read after the manifest: what was found out
+    # about the remembered directories is nothing to a run that names its own.
+    local old="$REPO_ROOT/tests/fixtures/v1.8.1/claude.sh" was="$TESTDIR/home-before"
+    mkdir -p "$was"
+    HOME="$was" XDG_DATA_HOME="$was/.local/share" XDG_CACHE_HOME="$was/.cache" run bash "$old" --no-path-edit
+    assert_success
+    cp -R "$was/." "$HOME/"
+    chmod 555 "$was/.local/bin" "$was/claude-sandbox"
+    cp "$(MANIFEST)" "$TESTDIR/manifest.v181"
+    run bash "$(installer claude)" --no-path-edit --prefix "$TESTDIR/own/bin" --src-dir "$TESTDIR/own/src"
+    assert_success
+    refute_output_contains 'cannot be written to now'
+    # And in the other spelling, from the same beginning.
+    cp "$TESTDIR/manifest.v181" "$(MANIFEST)"
+    run bash "$(installer claude)" --no-path-edit --prefix="$TESTDIR/own2/bin" --src-dir="$TESTDIR/own2/src"
+    chmod 755 "$was/.local/bin" "$was/claude-sandbox"
+    assert_success
+    refute_output_contains 'cannot be written to now'
+    assert_executable "$TESTDIR/own2/bin/claude-sandbox"
+}
+
 @test "--uninstall removes the launcher of the home as it is now when the old one can no longer be written" {
     [ "$(id -u)" -ne 0 ] || skip "root writes everywhere"
     local old="$REPO_ROOT/tests/fixtures/v1.8.1/claude.sh" was="$TESTDIR/home-before"
@@ -814,6 +837,11 @@ make_v2_installer() {
     assert_output_contains "cannot be written to now ($was/.local/bin); using $HOME/.local/bin"
     assert_file_missing "$(LAUNCHER)"
     assert_file_missing "$(DF)"
+    # What is in the old place stays, and that is said in the installer's own
+    # words, not in rm's.
+    assert_output_contains "warning: could not remove $was/.local/bin/claude-sandbox"
+    assert_output_contains "warning: could not remove $was/claude-sandbox/Dockerfile"
+    refute_output_contains 'rm: '
 }
 
 @test "--check and --uninstall find what is in a home directory that has moved" {
@@ -831,6 +859,21 @@ make_v2_installer() {
     assert_file_missing "$(LAUNCHER)"
     assert_file_missing "$(DF)"
     [ ! -e "$was" ] || fail_with "the old home directory was made again"
+}
+
+@test "--uninstall after a home directory has moved takes the installer's own launcher, and not a program of that name" {
+    # The manifest names the old place, so the one in the usual place is
+    # known for the installer's by its header alone.
+    local old="$REPO_ROOT/tests/fixtures/v1.8.1/claude.sh" was="$TESTDIR/home-before"
+    mkdir -p "$was"
+    HOME="$was" XDG_DATA_HOME="$was/.local/share" XDG_CACHE_HOME="$was/.cache" run bash "$old" --no-path-edit
+    assert_success
+    cp -R "$was/." "$HOME/" && rm -rf "$was"
+    printf '#!/bin/sh\necho mine\n' > "$(LAUNCHER)"
+    run bash "$(installer claude)" --uninstall
+    assert_success
+    [ "$(sed -n 2p "$(LAUNCHER)")" = 'echo mine' ] || fail_with "a program that is not the installer's was removed"
+    refute_output_contains "removed $(LAUNCHER)"
 }
 
 @test "a remembered directory that is there is used, and nothing is said of it" {

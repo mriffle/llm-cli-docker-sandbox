@@ -3269,6 +3269,70 @@ EOF
     assert_file_exists "$TESTDIR/new/bin/claude-sandbox.ps1"
 }
 
+@test "ps: an option that arrives as the directory to install into is refused, and nothing is installed" {
+    # What v1.8.1's launcher does with `--sandbox-upgrade -Force`: its words
+    # go to the installer by position, and the first position is -Prefix.
+    # The launcher went into <project>/-Force, which was added to PATH and
+    # remembered, and the name typed went on running v1.8.1.
+    local word
+    mkdir -p "$TESTDIR/proj"
+    cd "$TESTDIR/proj"
+    for word in -Force -force -WithApptainer -Y -Check -Uninstall --with-apptainer --force; do
+        ps_install claude "-Prefix:$word"
+        assert_status 64
+        assert_output_contains "error: -Prefix was given \"$word\", which is an option and no directory."
+        assert_output_contains 'Nothing was installed.'
+        assert_output_contains '  claude-sandbox --sandbox-upgrade'
+        assert_file_missing "$MANIFEST"
+        [ -z "$(ls -A "$TESTDIR/proj")" ] || fail_with "something was made in the project: $(ls -A "$TESTDIR/proj")"
+        refute_docker_ran 'docker build'
+    done
+    ps_install claude "-SrcDir:-Yes"
+    assert_status 64
+    assert_output_contains 'error: -SrcDir was given "-Yes", which is an option and no directory.'
+    # A directory whose name begins with a dash and is no option's is a
+    # directory, as it was.
+    ps_install claude "-Prefix:-bin" -NoPathEdit
+    assert_success
+    assert_file_exists "$TESTDIR/proj/-bin/claude-sandbox.ps1"
+}
+
+@test "ps: the options the installer knows a directory from are the ones it has" {
+    local agent
+    for agent in claude codex; do
+        [ "$(sed -n '/^param(/,/^)/p' "$REPO_ROOT/src/ps/$agent.ps1" | sed -n 's/^ *\[[a-z]*\]\$\([A-Za-z]*\),\{0,1\}$/\1/p' | sort | tr '\n' ' ')" \
+            = "$(sed -n "/^\$script:OptionNames = /,/)\$/p" "$REPO_ROOT/src/ps/lib.ps1" | tr -c 'A-Za-z\n' '\n' | grep -v -e '^$' -e '^script$' -e '^OptionNames$' | sort | tr '\n' ' ')" ] \
+            || fail_with "$agent.ps1's parameters are not the list in lib.ps1"
+    done
+}
+
+@test "ps: v1.8.1's launcher, upgrading to this release with an option after --sandbox-upgrade, installs nothing into the project" {
+    # The first hop is made by the old launcher and the new installer, which
+    # is the only one of the two that can still be changed.
+    run "$PWSH" -NoProfile -File "$REPO_ROOT/tests/fixtures/v1.8.1/claude.ps1" -NoPathEdit
+    assert_success
+    local old="$HOME/bin/claude-sandbox.ps1"
+    # The one stand-in: the installer it fetches is this tree's, from a file.
+    grep -q 'Invoke-RestMethod -Uri "\$RawBase/install/\$Agent.ps1"' "$old" || fail_with "v1.8.1's launcher does not fetch as this test thinks"
+    sed 's|Invoke-RestMethod -Uri "\$RawBase/install/\$Agent.ps1"|Get-Content -Raw -LiteralPath $env:TEST_NEW_INSTALLER|' "$old" > "$old.new" && mv "$old.new" "$old"
+    export TEST_NEW_INSTALLER="$REPO_ROOT/install/claude.ps1"
+    mkdir -p "$TESTDIR/proj"
+    cd "$TESTDIR/proj"
+    local word
+    for word in -Force --with-apptainer; do
+        run "$PWSH" -NoProfile -File "$old" --sandbox-upgrade "$word"
+        assert_status 64
+        assert_output_contains "error: -Prefix was given \"$word\", which is an option and no directory."
+        [ -z "$(ls -A "$TESTDIR/proj")" ] || fail_with "something was made in the project: $(find "$TESTDIR/proj")"
+        grep -qxF "bin_dir=$HOME/bin" "$MANIFEST" || fail_with "the manifest was changed: $(grep bin_dir "$MANIFEST")"
+    done
+    # With nothing after it, the upgrade it is told to make goes where the
+    # install is, and the name typed runs this release.
+    run "$PWSH" -NoProfile -File "$old" --sandbox-upgrade
+    assert_success
+    grep -q "SandboxVersion = '$(tr -d ' \n' < "$REPO_ROOT/VERSION")'" "$HOME/bin/claude-sandbox.ps1" || fail_with "the launcher the name runs was not upgraded"
+}
+
 @test "ps: a directory the manifest remembers and that cannot be written now is not installed into: the usual one is, and said" {
     [ "$(id -u)" -ne 0 ] || skip "root writes everywhere"
     # The same manifest after a profile was copied to a new place and the old

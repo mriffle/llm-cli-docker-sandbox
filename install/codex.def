@@ -350,7 +350,12 @@ function ownAddresses(interfaces) {
 // bridge, a cluster's service addresses on a dummy interface. A service
 // listening on every address answers at each of those. So the kernel is
 // asked as well, without privilege: see routesToSelf.
-const NO_ROUTE = { ENETUNREACH: 1, EHOSTUNREACH: 1, EADDRNOTAVAIL: 1, EAFNOSUPPORT: 1, EACCES: 1 };
+// EINVAL is the kernel's answer for a destination under a `blackhole` route
+// (a VPN's kill switch null-routes a range that way). Nothing sent there
+// arrives anywhere, this machine included: it is elsewhere, and the next
+// two questions are still asked of it. Taken for "no answer", one such
+// address among a name's refused the whole name.
+const NO_ROUTE = { ENETUNREACH: 1, EHOSTUNREACH: 1, EADDRNOTAVAIL: 1, EAFNOSUPPORT: 1, EACCES: 1, EINVAL: 1 };
 
 const NOBODYS = { 4: '192.0.2.1', 6: '2001:db8:0:0:0:0:0:1' };   // set aside for documentation
 

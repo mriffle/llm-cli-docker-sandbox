@@ -313,6 +313,22 @@ apptainer_fragment() {
     done
 }
 
+@test "apptainer lists: the machine's name goes into a session's hosts file only when it is a plain name" {
+    apptainer_fragment
+    APT_SESS="$TESTDIR"
+    # What `hostname` prints is written into a file as a line of its own.
+    hostname() { printf 'node07.example\n'; }
+    apptainer_hosts_file
+    grep -qx '127.0.1.1 node07.example' "$TESTDIR/hosts" || fail_with "a plain name is not in it: $(cat "$TESTDIR/hosts")"
+    hostname() { printf 'odd name\n10.0.0.1 registry.example\n'; }
+    apptainer_hosts_file
+    [ "$(cat "$TESTDIR/hosts")" = '127.0.0.1 localhost
+::1 localhost ip6-localhost ip6-loopback' ] || fail_with "a name that is no name wrote: $(cat "$TESTDIR/hosts")"
+    hostname() { printf 'a b\n'; }
+    apptainer_hosts_file
+    ! grep -q '127.0.1.1' "$TESTDIR/hosts" || fail_with "a name with a space in it: $(cat "$TESTDIR/hosts")"
+}
+
 # ---------------------------------------------------------------------------
 # Asking git for a credential, with the real git. The project's .git/config is
 # the session's to write, and git runs what it names.

@@ -553,24 +553,54 @@ runtime is named:
     assert_output_contains 'there is no profile for Apptainer in /etc/apparmor.d'
 }
 
+@test "--check and --uninstall find the definition file in a home directory that has moved" {
+    # The manifest names the old home's. The Dockerfile was looked for where
+    # this run keeps its files, and the definition file by the manifest
+    # alone: "missing", an image that "needs a rebuild", and at --uninstall a
+    # file left behind with no record of it.
+    local was="$TESTDIR/home-before"
+    mkdir -p "$was"
+    HOME="$was" XDG_DATA_HOME="$was/.local/share" XDG_CACHE_HOME="$was/.cache" FAKE_APPTAINER=1 run_install claude --runtime apptainer --no-path-edit
+    assert_success
+    grep -qx "def=$was/claude-sandbox/claude.def" "$was/.local/share/agent-sandbox/claude.manifest" || fail_with "the manifest does not name the definition file as this test thinks: $(grep def= "$was/.local/share/agent-sandbox/claude.manifest")"
+    cp -R "$was/." "$HOME/" && rm -rf "$was"
+    FAKE_APPTAINER=1 run_install claude --check
+    assert_output_contains "($HOME/claude-sandbox/claude.def)"
+    refute_output_contains 'definition file     missing'
+    refute_output_contains 'needs rebuild'
+    FAKE_APPTAINER=1 run_install claude --uninstall
+    assert_success
+    assert_output_contains "removed $HOME/claude-sandbox/claude.def"
+    assert_file_missing "$HOME/claude-sandbox/claude.def"
+}
+
 @test "an installed image that no longer starts a container is said to be that, with the way to build it again" {
     # The machine is checked with the installed image when its record says it
     # is current. A file that was damaged since was reported as a machine
     # that cannot start a container, with a pointer to Docker, and nothing
-    # said that --force gets out of it.
-    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    # said how to get out of it.
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
     assert_success
-    printf 'garbage\n' > "$(STATE)/claude.sif"
-    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    printf 'garbage\n' > "$(STATE)/codex.sif"
+    echo '# mine' >> "$HOME/codex-sandbox/config.toml"
+    echo '# mine' >> "$(STATE)/codex-config/config.toml"
+    # The way out is said under --quiet as well: it is the message.
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer --quiet
     assert_status 11
-    assert_output_contains "No container starts from the image that is installed here: $(STATE)/claude.sif"
-    assert_output_contains '| bash -s -- --runtime apptainer --force'
+    assert_output_contains "No container starts from the image that is installed here: $(STATE)/codex.sif"
+    assert_output_contains "  rm $(STATE)/codex.sif"
+    assert_output_contains '| bash -s -- --runtime apptainer'
     refute_output_contains 'cannot start a container on this machine'
-    # And --force does get out of it.
-    FAKE_APPTAINER=1 run_install claude --runtime apptainer --force
+    # Not --force, which puts Codex's settings back as they shipped.
+    refute_output_contains '--force'
+    # And what it says does get out of it, with the settings as they were.
+    rm "$(STATE)/codex.sif"
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
     assert_success
-    [ "$(head -1 "$(STATE)/claude.sif")" = fake-sif ] || fail_with "the image was not built again"
-    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    [ "$(head -1 "$(STATE)/codex.sif")" = fake-sif ] || fail_with "the image was not built again"
+    grep -qx '# mine' "$HOME/codex-sandbox/config.toml" || fail_with "the settings beside the image definition were put back as shipped"
+    grep -qx '# mine' "$(STATE)/codex-config/config.toml" || fail_with "the login's settings were put back as shipped"
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
     assert_success
 }
 
@@ -1598,6 +1628,24 @@ runtime is named:
     refute_output_contains "removed $(STATE)/claude-config"
     [ -d "$TESTDIR/scratch/login" ] || fail_with "the far end went after all; the test proves nothing"
     [ -L "$(STATE)/claude-config" ] || fail_with "the link went, and what it led to is still there with nothing to name it"
+}
+
+@test "--purge does not say a plain login directory is removed when it could not be" {
+    [ "$(id -u)" -ne 0 ] || skip "root removes everything"
+    # In a directory that cannot be written, `rm -rf` empties the login and
+    # cannot take its name away: what is said goes by what is there.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    : > "$(STATE)/claude-config/marker"
+    # With the image and what belongs to it gone already, so that the
+    # logins are what the run comes to.
+    rm -f "$(STATE)"/claude.sif "$(STATE)"/claude.sif.labels "$(STATE)"/seccomp-*.json
+    chmod 500 "$(STATE)"
+    FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes
+    chmod 700 "$(STATE)"
+    assert_output_contains "could not remove $(STATE)/claude-config"
+    refute_output_contains "removed $(STATE)/claude-config"
+    [ -d "$(STATE)/claude-config" ] || fail_with "the directory went after all; the test proves nothing"
 }
 
 @test "--purge does not say a login is removed when what its link leads to could not be" {

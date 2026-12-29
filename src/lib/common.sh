@@ -1456,12 +1456,17 @@ explain_no_container() {
             # says it is current. Whether it is the file or the machine that
             # no longer works, this cannot tell: a build of a new one can.
             oops "No container starts from the image that is installed here: $sif"
-            say ''
-            say "This machine is checked with that image, since it is the one sessions"
-            say "would run, and Apptainer could not start a container from it. If the"
-            say "file is damaged, building it again puts that right; if it is the"
-            say "machine, the build says what is wrong with it:"
-            say "  curl -fsSL $RAW_BASE/install/$AGENT.sh | bash -s -- --runtime apptainer --force"
+            # Not through `say`, which --quiet shuts: the way out is the
+            # message. And not --force, which also puts every file back as
+            # it shipped, Codex's settings among them.
+            warn_more ''
+            warn_more "This machine is checked with that image, since it is the one sessions"
+            warn_more "would run, and Apptainer could not start a container from it. If the"
+            warn_more "file is damaged, remove it and run this again: a new one is built, and"
+            warn_more "the machine is checked with that. If it is the machine, that run says"
+            warn_more "what is wrong with it."
+            warn_more "  rm $sif"
+            warn_more "  curl -fsSL $RAW_BASE/install/$AGENT.sh | bash -s -- --runtime apptainer"
             apptainer_said "$e"
             apptainer_refuse
         fi
@@ -2056,7 +2061,7 @@ apptainer_check_report() {
     local rc=0 state sif def cur want v arch kind file name mode
     state=$(apptainer_state_dir); sif=$(sif_path)
     def=$(manifest_get_or def '')
-    [ -n "$def" ] || def=$(def_path)
+    if [ -z "$def" ] || [ ! -f "$def" ]; then def=$(def_path); fi
 
     if [ -f "$def" ]; then
         cur=$(sha256_file "$def")
@@ -2164,10 +2169,17 @@ apptainer_files_here() {
 apptainer_uninstall() {
     local state sif def f other=''
     state=$(apptainer_state_dir); sif=$(sif_path)
+    # Where the manifest says, while that is a file; else where this run
+    # keeps its files, as the Dockerfile is looked for: after a home
+    # directory has moved the manifest names the old one.
     def=$(manifest_get_or def '')
-    [ -n "$def" ] || def=$(def_path)
-    if [ -n "$def" ] && [ -f "$def" ]; then rm -f "$def" && ok "removed $def"; fi
-    if [ -f "$sif" ]; then rm -f "$sif" && ok "removed image $sif"; fi
+    if [ -z "$def" ] || [ ! -f "$def" ]; then def=$(def_path); fi
+    if [ -f "$def" ]; then
+        if rm -f "$def" 2>/dev/null; then ok "removed $def"; else warn "could not remove $def"; fi
+    fi
+    if [ -f "$sif" ]; then
+        if rm -f "$sif" 2>/dev/null; then ok "removed image $sif"; else warn "could not remove image $sif"; fi
+    fi
     rm -f "$sif.labels" "$sif".new.*
     # The profiles serve both agents: they go with the last image.
     for f in "$state"/*.sif; do [ ! -e "$f" ] || other=1; done
@@ -2267,15 +2279,22 @@ do_uninstall() {
     step "Removing the $AGENT_NAME sandbox"
 
     launcher=$(manifest_abs_or launcher "$BIN_DIR/$LAUNCHER_NAME")
-    if [ -f "$launcher" ]; then rm -f "$launcher" && ok "removed $launcher"; fi
+    if [ -f "$launcher" ]; then
+        if rm -f "$launcher" 2>/dev/null; then ok "removed $launcher"; else warn "could not remove $launcher"; fi
+    fi
     # And the one where an install goes now, when the manifest names a place
     # that is gone or shut: the launcher of a home directory that has moved.
-    if [ -n "${BIN_DIR_GONE:-}${BIN_DIR_SHUT:-}" ] && [ -f "$BIN_DIR/$LAUNCHER_NAME" ]; then
+    # Only the installer's own, by its header: the manifest does not name
+    # this one, and a program of that name somebody keeps there is theirs.
+    if [ -n "${BIN_DIR_GONE:-}${BIN_DIR_SHUT:-}" ] && [ -f "$BIN_DIR/$LAUNCHER_NAME" ] \
+        && grep -q '^# Installed by the agent-sandbox installer' "$BIN_DIR/$LAUNCHER_NAME" 2>/dev/null; then
         rm -f "$BIN_DIR/$LAUNCHER_NAME" && ok "removed $BIN_DIR/$LAUNCHER_NAME"
     fi
 
     dockerfile=$(manifest_abs_or dockerfile "$SRC_DIR/Dockerfile")
-    if [ -f "$dockerfile" ]; then rm -f "$dockerfile" && ok "removed $dockerfile"; fi
+    if [ -f "$dockerfile" ]; then
+        if rm -f "$dockerfile" 2>/dev/null; then ok "removed $dockerfile"; else warn "could not remove $dockerfile"; fi
+    fi
     # Docker's Dockerfile where the manifest does not name it: a plain run on
     # an install that was Apptainer's alone writes it before it builds, and a
     # build that fails leaves the manifest as it was. Only the installer's
@@ -2399,7 +2418,7 @@ do_uninstall() {
                     if [ -n "$led" ]; then ok "removed $state/$dir, and $led, which it was a link to"
                     else ok "removed $state/$dir"; fi
                 elif [ -n "$led" ]; then
-                    warn "could not remove $led, which $state/$dir is a link to — what is in it is still there"
+                    warn "could not remove $led, which $state/$dir is a link to — it is still there"
                 else
                     warn "could not remove $state/$dir"
                 fi

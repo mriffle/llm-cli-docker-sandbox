@@ -3623,12 +3623,17 @@ explain_no_container() {
             # says it is current. Whether it is the file or the machine that
             # no longer works, this cannot tell: a build of a new one can.
             oops "No container starts from the image that is installed here: $sif"
-            say ''
-            say "This machine is checked with that image, since it is the one sessions"
-            say "would run, and Apptainer could not start a container from it. If the"
-            say "file is damaged, building it again puts that right; if it is the"
-            say "machine, the build says what is wrong with it:"
-            say "  curl -fsSL $RAW_BASE/install/$AGENT.sh | bash -s -- --runtime apptainer --force"
+            # Not through `say`, which --quiet shuts: the way out is the
+            # message. And not --force, which also puts every file back as
+            # it shipped, Codex's settings among them.
+            warn_more ''
+            warn_more "This machine is checked with that image, since it is the one sessions"
+            warn_more "would run, and Apptainer could not start a container from it. If the"
+            warn_more "file is damaged, remove it and run this again: a new one is built, and"
+            warn_more "the machine is checked with that. If it is the machine, that run says"
+            warn_more "what is wrong with it."
+            warn_more "  rm $sif"
+            warn_more "  curl -fsSL $RAW_BASE/install/$AGENT.sh | bash -s -- --runtime apptainer"
             apptainer_said "$e"
             apptainer_refuse
         fi
@@ -4223,7 +4228,7 @@ apptainer_check_report() {
     local rc=0 state sif def cur want v arch kind file name mode
     state=$(apptainer_state_dir); sif=$(sif_path)
     def=$(manifest_get_or def '')
-    [ -n "$def" ] || def=$(def_path)
+    if [ -z "$def" ] || [ ! -f "$def" ]; then def=$(def_path); fi
 
     if [ -f "$def" ]; then
         cur=$(sha256_file "$def")
@@ -4331,10 +4336,17 @@ apptainer_files_here() {
 apptainer_uninstall() {
     local state sif def f other=''
     state=$(apptainer_state_dir); sif=$(sif_path)
+    # Where the manifest says, while that is a file; else where this run
+    # keeps its files, as the Dockerfile is looked for: after a home
+    # directory has moved the manifest names the old one.
     def=$(manifest_get_or def '')
-    [ -n "$def" ] || def=$(def_path)
-    if [ -n "$def" ] && [ -f "$def" ]; then rm -f "$def" && ok "removed $def"; fi
-    if [ -f "$sif" ]; then rm -f "$sif" && ok "removed image $sif"; fi
+    if [ -z "$def" ] || [ ! -f "$def" ]; then def=$(def_path); fi
+    if [ -f "$def" ]; then
+        if rm -f "$def" 2>/dev/null; then ok "removed $def"; else warn "could not remove $def"; fi
+    fi
+    if [ -f "$sif" ]; then
+        if rm -f "$sif" 2>/dev/null; then ok "removed image $sif"; else warn "could not remove image $sif"; fi
+    fi
     rm -f "$sif.labels" "$sif".new.*
     # The profiles serve both agents: they go with the last image.
     for f in "$state"/*.sif; do [ ! -e "$f" ] || other=1; done
@@ -4434,15 +4446,22 @@ do_uninstall() {
     step "Removing the $AGENT_NAME sandbox"
 
     launcher=$(manifest_abs_or launcher "$BIN_DIR/$LAUNCHER_NAME")
-    if [ -f "$launcher" ]; then rm -f "$launcher" && ok "removed $launcher"; fi
+    if [ -f "$launcher" ]; then
+        if rm -f "$launcher" 2>/dev/null; then ok "removed $launcher"; else warn "could not remove $launcher"; fi
+    fi
     # And the one where an install goes now, when the manifest names a place
     # that is gone or shut: the launcher of a home directory that has moved.
-    if [ -n "${BIN_DIR_GONE:-}${BIN_DIR_SHUT:-}" ] && [ -f "$BIN_DIR/$LAUNCHER_NAME" ]; then
+    # Only the installer's own, by its header: the manifest does not name
+    # this one, and a program of that name somebody keeps there is theirs.
+    if [ -n "${BIN_DIR_GONE:-}${BIN_DIR_SHUT:-}" ] && [ -f "$BIN_DIR/$LAUNCHER_NAME" ] \
+        && grep -q '^# Installed by the agent-sandbox installer' "$BIN_DIR/$LAUNCHER_NAME" 2>/dev/null; then
         rm -f "$BIN_DIR/$LAUNCHER_NAME" && ok "removed $BIN_DIR/$LAUNCHER_NAME"
     fi
 
     dockerfile=$(manifest_abs_or dockerfile "$SRC_DIR/Dockerfile")
-    if [ -f "$dockerfile" ]; then rm -f "$dockerfile" && ok "removed $dockerfile"; fi
+    if [ -f "$dockerfile" ]; then
+        if rm -f "$dockerfile" 2>/dev/null; then ok "removed $dockerfile"; else warn "could not remove $dockerfile"; fi
+    fi
     # Docker's Dockerfile where the manifest does not name it: a plain run on
     # an install that was Apptainer's alone writes it before it builds, and a
     # build that fails leaves the manifest as it was. Only the installer's
@@ -4566,7 +4585,7 @@ do_uninstall() {
                     if [ -n "$led" ]; then ok "removed $state/$dir, and $led, which it was a link to"
                     else ok "removed $state/$dir"; fi
                 elif [ -n "$led" ]; then
-                    warn "could not remove $led, which $state/$dir is a link to — what is in it is still there"
+                    warn "could not remove $led, which $state/$dir is a link to — it is still there"
                 else
                     warn "could not remove $state/$dir"
                 fi
@@ -7062,30 +7081,66 @@ EOF
     return 1
 }
 
-# What the state directory's own entries lead to, where one is a link: its
-# name and its far end, a line each. A login kept on scratch space, by a home
-# with a quota, is a link here, and the bind of it follows the link. The far
-# end by its physical name; where it cannot be followed from here (a closed
-# directory, scratch space that is not mounted), as the link writes it.
+# link_trail DIR NAME: where the name NAME in the directory DIR leads, a step
+# at a time as the kernel takes it, DIR being a physical path. Two lines for
+# every place on the way: `link` and each link that is met after the first,
+# by where it is; then `end` and where it all leads, by its physical name.
+# Where it cannot be followed to the end from here (a closed directory,
+# scratch space that is not mounted, a link to nothing): `end` and the rest
+# as the links write it, from the last place that could be reached.
+#
+# A link on the way is as good as the far end to whoever can write the
+# directory it is in: put another in its place, and the bind goes there.
+link_trail() {
+    local at=$1 todo=$2 c t n=0
+    while [ -n "$todo" ]; do
+        c=${todo%%/*}
+        case "$todo" in */*) todo=${todo#*/} ;; *) todo='' ;; esac
+        case "$c" in
+            ''|.) continue ;;
+            ..) at=${at%/*}; [ -n "$at" ] || at=/; continue ;;
+        esac
+        if [ -L "${at%/}/$c" ]; then
+            [ "$n" -eq 0 ] || printf 'link\n%s\n' "${at%/}/$c"
+            n=$((n + 1))
+            # More links than a kernel follows lead nowhere.
+            [ "$n" -le 40 ] || return 0
+            t=$(readlink "${at%/}/$c") || return 0
+            case "$t" in /*) at=/ ;; esac
+            todo="$t${todo:+/$todo}"
+        elif [ -e "${at%/}/$c" ]; then
+            at="${at%/}/$c"
+        else
+            printf 'end\n%s\n' "${at%/}/$c${todo:+/$todo}"
+            return 0
+        fi
+    done
+    printf 'end\n%s\n' "$at"
+}
+
+# What the state directory's own entries lead to, where one is a link: three
+# lines for each place on the way (link_trail), the entry's name first. A
+# login kept on scratch space, by a home with a quota, is a link here, and
+# the bind of it follows the link.
 #
 # The entries of the state directory alone, which no session is given. What
 # is inside a login is the session's to write, and no bind has its source
 # there.
 state_far_ends() {
-    local state=$1 e far
+    local state=$1 e kind place
     for e in "$state"/*; do
         [ -L "$e" ] || continue
-        if ! far=$(resolve_host_path "$e"); then
-            far=$(readlink "$e") || continue
-            case "$far" in /*) ;; *) far="$state/$far" ;; esac
-        fi
-        printf '%s\n%s\n' "$e" "$far"
+        while IFS= read -r kind && IFS= read -r place; do
+            printf '%s\n%s\n%s\n' "$e" "$kind" "$place"
+        done <<EOF
+$(link_trail "$state" "${e##*/}")
+EOF
     done
 }
 
 # Why SRC cannot be mounted under this runtime, or nothing when it can.
 apptainer_mount_refusal() {
-    local src=$1 state base parent e far
+    local src=$1 state base parent e kind far
     # Physical paths on both sides, as SRC is: on macOS /var is /private/var,
     # and anywhere a scratch directory may be reached through a link. The
     # session directory need not exist yet, so it is its parent that is
@@ -7110,9 +7165,19 @@ apptainer_mount_refusal() {
         # And the same, both ways round, for what a link in the state
         # directory leads to: that is where the login is, and a session
         # given it could read another login's credentials, or put a link
-        # where the next session's bind has its source.
-        while IFS= read -r e && IFS= read -r far; do
-            if path_shows "$src" "$far"; then
+        # where the next session's bind has its source. A link on the way
+        # there is such a place too, for a session that is given the
+        # directory it is in.
+        while IFS= read -r e && IFS= read -r kind && IFS= read -r far; do
+            if [ "$kind" = link ]; then
+                # By the directory it is in: asked of the link itself, the
+                # answer would be about what it leads to.
+                parent=${far%/*}
+                if path_shows "$src" "${parent:-/}"; then
+                    printf '%s contains %s, a link on the way to where %s leads: the sandbox keeps a login or its image there' "$src" "$far" "$e"
+                    return 0
+                fi
+            elif path_shows "$src" "$far"; then
                 printf '%s contains %s, which %s is a link to: the sandbox keeps a login or its image there' "$src" "$far" "$e"
                 return 0
             elif path_within "$src" "$far"; then
@@ -7542,11 +7607,31 @@ APT_SECCOMP=''      # the filter this session runs under, as a file in APT_SESS
 # wherever the launcher happens to be, which is the project. Asked before
 # anything is made; session_parent runs in a command substitution, where a
 # refusal would end the substitution and not the launch.
+#
+# Nor may it be inside where the logins are kept, or inside what a login's
+# link leads to: a session writes its login's directory, and the files it is
+# ended by, the script its terminal runs and its copy of the filter would be
+# among what it can write.
 apptainer_session_dir_check() {
+    local state parent e kind far
     case "${SANDBOX_SESSION_DIR:-/}" in
         /*) ;;
         *) ldie "SANDBOX_SESSION_DIR has to be an absolute path, and is \"$SANDBOX_SESSION_DIR\"" ;;
     esac
+    state=$(resolve_host_path "$(apptainer_state_dir)") || state=$(apptainer_state_dir)
+    parent=$(resolve_host_path "$(session_parent)") || parent=$(session_parent)
+    if path_within "$parent" "$state"; then
+        lwarn "a session's own files cannot be kept in $parent: that is inside $state,"
+        ldie "  where the sandbox keeps its image and every login (SANDBOX_SESSION_DIR names another place)"
+    fi
+    while IFS= read -r e && IFS= read -r kind && IFS= read -r far; do
+        if [ "$kind" = end ] && path_within "$parent" "$far"; then
+            lwarn "a session's own files cannot be kept in $parent: that is inside $far,"
+            ldie "  which $e is a link to (SANDBOX_SESSION_DIR names another place)"
+        fi
+    done <<EOF
+$(state_far_ends "$state")
+EOF
 }
 
 session_parent() {
@@ -8328,14 +8413,15 @@ apptainer_ns_check() {
     # file that says nothing (`{}`) for "no filter" and starts the container
     # without one; the file is in the user's own directory, and a session is
     # never started on the strength of its being there.
-    case "$out" in
-        *pidns=*)
-            if [ "$(probe_field "$out" seccomp)" != 2 ]; then
-                lwarn "a container started with the system-call filter is not under it (Seccomp: $(probe_field "$out" seccomp))."
-                lwarn "  The filter's file may be damaged: $(apptainer_state_dir)/seccomp-$(host_arch).json"
-                ldie "  A session is not started without it. The file is put back by: $(launcher_cmd) --sandbox-upgrade"
-            fi ;;
-    esac
+    # Only of a container that could read what it was asked for: on a site
+    # that mounts no /proc in one, nothing is answered, and that is a
+    # container that could not be asked (below), not a damaged file.
+    if [ -n "$(probe_field "$out" pidns)" ] && [ -n "$(probe_field "$out" ipcns)" ] \
+        && [ "$(probe_field "$out" seccomp)" != 2 ]; then
+        lwarn "a container started with the system-call filter is not under it (Seccomp: $(probe_field "$out" seccomp))."
+        lwarn "  The filter's file may be damaged: $(apptainer_state_dir)/seccomp-$(host_arch).json"
+        ldie "  A session is not started without it. The file is put back by: $(launcher_cmd) --sandbox-upgrade"
+    fi
     shared=$(apptainer_ns_shared "$(probe_field "$out" pidns)" "$(probe_field "$out" ipcns)")
     [ -n "$shared" ] || return 0
     # No answer, or an empty one (a site that mounts no /proc in a container
@@ -8686,6 +8772,10 @@ apptainer_doctor() {
     fi
     if [ -n "$(sidecar_get apptainer)" ]; then
         printf '  apptainer in image  yes\n'
+    elif [ -n "${SANDBOX_APPTAINER:-}" ]; then
+        # What this launch asks for, and is refused for.
+        printf '  apptainer in image  NO, and --sandbox-apptainer needs it — add it with: %s --sandbox-upgrade --with-apptainer\n' "$(launcher_cmd)"
+        rc=1
     else
         printf '  apptainer in image  no — add it with: %s --sandbox-upgrade --with-apptainer\n' "$(launcher_cmd)"
     fi
@@ -8856,6 +8946,11 @@ $out"
     elif nvidia_on_host; then
         printf '  gpu                 an NVIDIA driver is on this host, but apptainer cannot pass it\n'
         printf '                      through (%s)\n' "${GPU_PROBE_ERR:-no GPU was visible inside the container}"
+        # Asked for by name, it is what a launch is refused for.
+        [ -z "${SANDBOX_GPU:-}" ] || rc=1
+    elif [ -n "${SANDBOX_GPU:-}" ]; then
+        printf '  gpu                 NONE, and --sandbox-gpu asks for one (%s)\n' "${GPU_PROBE_ERR:-no GPU was visible inside the container}"
+        rc=1
     else
         printf '  gpu                 none\n'
     fi
@@ -8863,12 +8958,14 @@ $out"
 
     if ! host_has_fuse; then
         printf '  nested containers   UNAVAILABLE — this machine has no /dev/fuse\n'
+        [ -z "${SANDBOX_APPTAINER:-}" ] || rc=1
     elif apptainer_nest_resolve; then
         printf '  nested containers   ok — run Apptainer with --sandbox-apptainer\n'
     else
         printf '  nested containers   UNAVAILABLE (%s)\n' "${NEST_ERR:-the probe failed without saying why}"
         if [ -n "$NEST_FILTER" ]; then rc=1
         else printf '                      are user namespaces switched off or restricted on this machine?\n'; fi
+        [ -z "${SANDBOX_APPTAINER:-}" ] || rc=1
     fi
     apptainer_cleanup
     return "$rc"
@@ -9188,9 +9285,11 @@ delete_profile() {
 # What --sandbox-ro or --sandbox-rw would mount, or why it would refuse.
 # Reported, never fatal: doctor is for finding out.
 doctor_host_mounts() {
-    local mode=$1 given src reason note label
+    local mode=$1 given src reason note label other nl
     shift
-    if [ "$mode" = ro ]; then label='read-only mount '; else label='read-write mount'; fi
+    nl='
+'
+    if [ "$mode" = ro ]; then label='read-only mount '; other=rw; else label='read-write mount'; other=ro; fi
     for given in "$@"; do
         if ! src=$(resolve_host_path "$given"); then
             printf '  %s    %s REFUSED — does not exist (or cannot be entered)\n' "$label" "$given"
@@ -9201,6 +9300,15 @@ doctor_host_mounts() {
         # And what the Apptainer runtime refuses besides: a path that takes
         # in the sandbox's own files.
         if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then reason=$(apptainer_mount_refusal "$src"); fi
+        # One path in both modes, which a launch refuses to settle. Under
+        # the Apptainer runtime, where what a launch refuses fails the
+        # report; Docker's report is v1.8.1's.
+        if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then
+            case "$DOCTOR_SEEN" in
+                *"$nl$other:$src$nl"*) reason="is also given to --sandbox-$other; pick one" ;;
+            esac
+            DOCTOR_SEEN="$DOCTOR_SEEN$nl$mode:$src$nl"
+        fi
         if [ -n "$reason" ]; then
             printf '  %s    %s REFUSED — %s\n' "$label" "$given" "$reason"
             DOCTOR_REFUSED=1
@@ -9236,7 +9344,7 @@ doctor() {
     printf '  launcher version    %s (%s)\n' "$SANDBOX_VERSION" "$(launcher_self)"
     printf '  user / uid          %s / %s\n' "$(sandbox_user)" "$(id -u)"
     printf '  login profile       %s\n' "${SANDBOX_PROFILE:-default}"
-    DOCTOR_REFUSED=''
+    DOCTOR_REFUSED=''; DOCTOR_SEEN=''
     reason=$(workdir_refusal)
     if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then
         reason=$(apptainer_mount_refusal "$(host_workdir)")
@@ -10383,7 +10491,12 @@ function ownAddresses(interfaces) {
 // bridge, a cluster's service addresses on a dummy interface. A service
 // listening on every address answers at each of those. So the kernel is
 // asked as well, without privilege: see routesToSelf.
-const NO_ROUTE = { ENETUNREACH: 1, EHOSTUNREACH: 1, EADDRNOTAVAIL: 1, EAFNOSUPPORT: 1, EACCES: 1 };
+// EINVAL is the kernel's answer for a destination under a `blackhole` route
+// (a VPN's kill switch null-routes a range that way). Nothing sent there
+// arrives anywhere, this machine included: it is elsewhere, and the next
+// two questions are still asked of it. Taken for "no answer", one such
+// address among a name's refused the whole name.
+const NO_ROUTE = { ENETUNREACH: 1, EHOSTUNREACH: 1, EADDRNOTAVAIL: 1, EAFNOSUPPORT: 1, EACCES: 1, EINVAL: 1 };
 
 const NOBODYS = { 4: '192.0.2.1', 6: '2001:db8:0:0:0:0:0:1' };   // set aside for documentation
 

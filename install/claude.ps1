@@ -555,7 +555,12 @@ function Test-Installed { Test-Path -LiteralPath (Get-ManifestPath) -PathType Le
 $script:UnknownDirs = @()
 function Get-InstallDir {
     param([string]$Given, [string]$Key, [string]$Default)
-    if ($Given) { return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Given) }
+    if ($Given) {
+        $option = '-SrcDir'
+        if ($Key -eq 'bin_dir') { $option = '-Prefix' }
+        Assert-DirGiven $option $Given
+        return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Given)
+    }
     $recorded = Get-ManifestValue $Key ''
     if (-not $recorded) { return $Default }
     # Only a whole path. Up to v1.8.1 -Prefix and -SrcDir were recorded as
@@ -579,6 +584,39 @@ function Get-InstallDir {
         Warn "the last install went to $recorded, which is no longer there: $Default is used"
     }
     return $Default
+}
+
+# The installer's own options. A directory that is given as one of them is
+# no directory.
+$script:OptionNames = @('Check', 'Force', 'Uninstall', 'Purge', 'Yes', 'NoBuild', 'WithApptainer', 'WithoutApptainer',
+    'NoPathEdit', 'PrintPath', 'Quiet', 'Version', 'Help', 'Prefix', 'SrcDir', 'Runtime')
+
+# Refuse -Prefix or -SrcDir with an option for its value: `-Force`, any
+# beginning of an option's name, or a word with two dashes.
+#
+# Every launcher up to v1.8.1 handed what followed --sandbox-upgrade to the
+# installer by position, and the first position is -Prefix. So the upgrade
+# to this release, typed as `claude-sandbox --sandbox-upgrade -Force` in a
+# project, would put the launcher into a directory called -Force there, add
+# that to PATH and remember it, while the name typed went on running the
+# old one. A launcher in a project is a file a session can write.
+function Assert-DirGiven {
+    param([string]$Option, [string]$Value)
+    $isOption = $Value.StartsWith('--')
+    if (-not $isOption -and $Value -match '^-([A-Za-z]+)$') {
+        $word = $Matches[1]
+        $isOption = (@($script:OptionNames | Where-Object { $_ -like "$word*" }).Count -gt 0)
+    }
+    if (-not $isOption) { return }
+    Oops "$Option was given `"$Value`", which is an option and no directory."
+    Say ''
+    Say 'A launcher older than v1.9.0 hands what follows --sandbox-upgrade to the installer'
+    Say 'by position, and the first word arrives as the directory to install into.'
+    Say 'Nothing was installed. Upgrade with nothing after it, or run the installer'
+    Say 'itself with the options you want:'
+    Say "  $script:LauncherName --sandbox-upgrade"
+    Say "  & ([scriptblock]::Create((irm $script:RawBase/install/$script:Agent.ps1))) $Value"
+    Stop-Installer 64
 }
 
 # Whether a file can be made in a directory, asked by making one: on Windows

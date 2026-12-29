@@ -1728,9 +1728,11 @@ delete_profile() {
 # What --sandbox-ro or --sandbox-rw would mount, or why it would refuse.
 # Reported, never fatal: doctor is for finding out.
 doctor_host_mounts() {
-    local mode=$1 given src reason note label
+    local mode=$1 given src reason note label other nl
     shift
-    if [ "$mode" = ro ]; then label='read-only mount '; else label='read-write mount'; fi
+    nl='
+'
+    if [ "$mode" = ro ]; then label='read-only mount '; other=rw; else label='read-write mount'; other=ro; fi
     for given in "$@"; do
         if ! src=$(resolve_host_path "$given"); then
             printf '  %s    %s REFUSED — does not exist (or cannot be entered)\n' "$label" "$given"
@@ -1741,6 +1743,15 @@ doctor_host_mounts() {
         # And what the Apptainer runtime refuses besides: a path that takes
         # in the sandbox's own files.
         if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then reason=$(apptainer_mount_refusal "$src"); fi
+        # One path in both modes, which a launch refuses to settle. Under
+        # the Apptainer runtime, where what a launch refuses fails the
+        # report; Docker's report is v1.8.1's.
+        if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then
+            case "$DOCTOR_SEEN" in
+                *"$nl$other:$src$nl"*) reason="is also given to --sandbox-$other; pick one" ;;
+            esac
+            DOCTOR_SEEN="$DOCTOR_SEEN$nl$mode:$src$nl"
+        fi
         if [ -n "$reason" ]; then
             printf '  %s    %s REFUSED — %s\n' "$label" "$given" "$reason"
             DOCTOR_REFUSED=1
@@ -1776,7 +1787,7 @@ doctor() {
     printf '  launcher version    %s (%s)\n' "$SANDBOX_VERSION" "$(launcher_self)"
     printf '  user / uid          %s / %s\n' "$(sandbox_user)" "$(id -u)"
     printf '  login profile       %s\n' "${SANDBOX_PROFILE:-default}"
-    DOCTOR_REFUSED=''
+    DOCTOR_REFUSED=''; DOCTOR_SEEN=''
     reason=$(workdir_refusal)
     if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then
         reason=$(apptainer_mount_refusal "$(host_workdir)")

@@ -387,6 +387,9 @@ async function liveGroup() {
         'both.example': ['93.184.216.34', '172.18.0.1'],
         'unsure.example': ['203.0.113.77'],
         'dual.example': ['2001:db8:5::1', '93.184.216.34'],
+        // The address the kernel will not answer about, carried in an IPv6
+        // one (NAT64's prefix).
+        'carried.example': ['64:ff9b::cb00:714d'],
     };
     const lookups = [];
     const connects = [];
@@ -563,6 +566,11 @@ async function liveGroup() {
     got = await talk(port, ['CONNECT unsure.example:443 HTTP/1.1\r\n\r\n']);
     check('live: an address the kernel would not answer about is refused', status(got), 'HTTP/1.1 403 Forbidden');
     check('live: and no connection is made', connects, []);
+    // Nor is one about the IPv4 address that an IPv6 one carries.
+    reset();
+    got = await talk(port, ['CONNECT carried.example:443 HTTP/1.1\r\n\r\n']);
+    check('live: no answer about the IPv4 address an IPv6 one carries is a refusal', [status(got), connects.length], ['HTTP/1.1 403 Forbidden', 0]);
+    check('live: and the carried address was asked about', asked.indexOf('203.0.113.77') !== -1, true);
     // And an ordinary address is asked about, once, and let through.
     reset();
     got = await talk(port, ['CONNECT good.example:443 HTTP/1.1\r\n\r\n'], /UPSTREAM-HELLO/);
@@ -728,6 +736,34 @@ async function routeGroup() {
         });
         try { check('route: a question the kernel will not answer has no answer', await ask('198.51.100.7'), 'unknown'); }
         finally { dgram.createSocket = real; }
+        // A destination under a blackhole route: the kernel's answer to the
+        // first question is EINVAL, which is "nowhere", and the other two
+        // questions decide. Taken for no answer, a name with one such
+        // address among its own was refused whole.
+        dgram.createSocket = () => ({
+            on(ev, fn) { if (ev === 'error') this.failed = fn; }, close() {}, address() { return { address: '0.0.0.0' }; },
+            connect(port, address, cb) { const e = new Error('blackhole'); e.code = 'EINVAL'; process.nextTick(cb, e); },
+            bind() { const e = new Error('not here'); e.code = 'EADDRNOTAVAIL'; process.nextTick(() => this.failed(e)); },
+        });
+        try { check('route: a destination under a blackhole route is elsewhere', await ask('198.51.100.7'), 'other'); }
+        finally { dgram.createSocket = real; }
+        // For an IPv6 address the third question is the kernel's list of
+        // routes, and one that is there and cannot be read is no answer.
+        {
+            const fs = require('fs');
+            const realRead = fs.readFileSync;
+            dgram.createSocket = () => ({
+                on(ev, fn) { if (ev === 'error') this.failed = fn; }, close() {}, address() { return { address: '2001:db8:1::1' }; },
+                connect(port, address, cb) { process.nextTick(cb); },
+                bind() { const e = new Error('not here'); e.code = 'EADDRNOTAVAIL'; process.nextTick(() => this.failed(e)); },
+            });
+            fs.readFileSync = (file, ...rest) => {
+                if (file === '/proc/net/ipv6_route') throw Object.assign(new Error('closed'), { code: 'EACCES' });
+                return realRead(file, ...rest);
+            };
+            try { check('route: an IPv6 route list that cannot be read is no answer', await ask('2001:db8:66::9'), 'unknown'); }
+            finally { dgram.createSocket = real; fs.readFileSync = realRead; }
+        }
         // The first question answered ("from elsewhere"), and the second,
         // the bind, failed for a reason that says nothing: no answer either.
         dgram.createSocket = () => ({

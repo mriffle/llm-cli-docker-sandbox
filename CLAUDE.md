@@ -744,7 +744,12 @@ beside the one in the bash file:
   each link among the state directory's own entries leads, and
   `apptainer_mount_refusal` judges every far end both ways round; one that
   cannot be followed is judged by what the link says. The stand-in follows
-  no link: the real tier has the session.
+  no link: the real tier has the session. And the far end is the last of
+  the places such a bind goes through: a second link on the way, or a
+  directory on the way that is itself a link, sends the bind wherever
+  whoever can write its directory says. `link_trail` takes the path a step
+  at a time, as the kernel does, and gives every link it meets with the far
+  end; each is judged by the directory it is in.
 - **NFS takes a shared lock only on a file open for reading**, and an
   exclusive one only on a file open for writing. The login lock was opened
   with `>>`, so on an NFS home no session held it, and a login in use could be
@@ -886,6 +891,18 @@ beside the one in the bash file:
   `, $w` keeps the item whole.
 - **A window hands `-Name:Value` to a script without parameters as two
   words**, `-Name:` and `Value`. `Invoke-Upgrade` reads both forms.
+- **The first upgrade to a release is made by the old launcher and the new
+  installer.** Every PowerShell launcher up to v1.8.1 handed what followed
+  `--sandbox-upgrade` to the installer by position (below), and the first
+  position is `-Prefix`. Fixing the launcher fixed every hop but that one:
+  `claude-sandbox --sandbox-upgrade -Force`, typed in a project under
+  v1.8.1, made this release's installer put the launcher into
+  `<project>\-Force`, add that to `PATH` and remember it, and the name went
+  on running v1.8.1. The installer refuses a directory that is one of its
+  own options (`Assert-DirGiven`), and a test drives v1.8.1's launcher from
+  the fixtures against this tree's installer. When a fix is in the thing an
+  upgrade replaces, ask what the thing that is not yet replaced will do to
+  the new half.
 - **`return ,$list` and `@(...)` do not go together.** The comma makes the
   list one object, so that an empty or single one survives the return, and
   `@()` around the call then holds that one object: two profile volumes were
@@ -1065,6 +1082,19 @@ beside the one in the bash file:
   looked only at its being there. The container that is asked for its
   namespaces at every launch is started with the session's filter and asked
   for `Seccomp:` too.
+- **A container that cannot read `/proc` can answer nothing, the filter's
+  state included.** The launch asks a container for its namespaces and its
+  `Seccomp:` line together. On a site that mounts no `/proc` in a container
+  all three come back empty, and the empty `Seccomp:` was read first: "the
+  filter's file may be damaged", with an upgrade recommended that could not
+  help. The filter is judged only where the namespaces could be read; the
+  rest is "a container could not be asked". The stand-in had answered
+  `seccomp=2` for a container with no `/proc`, which no real one can.
+- **A session's own files must not be inside what a session is given.**
+  `SANDBOX_SESSION_DIR` pointed into a login's directory put the files a
+  session is ended by, the script its terminal runs and its copy of the
+  filter where the session writes. `apptainer_session_dir_check` refuses a
+  place inside the state directory, or inside what a login's link leads to.
 - **An interface is not a network.** The installer's check and doctor took
   "no network of its own" for "no interface but `lo`". A machine with a
   tunnel module loaded (`sit`, `ipip`, `ip_gre`) has that module's idle
@@ -1084,7 +1114,10 @@ beside the one in the bash file:
   list does not say which table a route is in: a transparent proxy's
   `local ::/0`, which only the packets it marks ever take, made every IPv6
   address the machine's own, and every name with one was refused. A local
-  route to everything names no address.
+  route to everything names no address. And the first question has an answer
+  the list of "no route" errors did not have: `EINVAL`, for a destination
+  under a `blackhole` route. Taken for "no answer", one such address among a
+  name's refused the whole name.
 - **A tmux pane works a path out again unless it is handed the path.** The
   state directory comes from `XDG_DATA_HOME` and `HOME`, and in a pane those
   are the tmux server's. Under Apptainer the pane is given the directory the
@@ -1109,7 +1142,12 @@ beside the one in the bash file:
   refused, a `--sandbox-ro` path that is not there, a setting of the other
   runtime's, and `--sandbox-no-gpu` where every container is given the GPU.
   Under Apptainer each fails the report (`DOCTOR_REFUSED`). Docker's report
-  ends as v1.8.1's did.
+  ends as v1.8.1's did. The round after found three more of what the launch
+  itself asks for: `--sandbox-apptainer` with no Apptainer in the image or
+  on a machine that will not nest, `--sandbox-gpu` with no GPU, and one path
+  given to both mount flags. Until doctor and a launch decide from one
+  function each (the plan's section 12), a refusal added to a launch is
+  added to doctor in the same commit.
 - **In node, `socket.connect`'s error comes to its callback.** The proxy
   read the source address in that callback without looking at the argument,
   so a question that had failed was answered "from elsewhere", which lets
@@ -1253,8 +1291,13 @@ beside the one in the bash file:
   the machine.** The installer checks a machine with the image that is
   there when its record says it is current. One that was damaged since was
   reported as a machine that cannot start a container, with a pointer to
-  Docker. It is said to be the image, with the `--force` command that
-  builds another and checks the machine with that.
+  Docker. It is said to be the image, with the way out: remove the file and
+  run the same command again. Not `--force`, which the first version of the
+  message recommended: that also puts every installed file back as it
+  shipped, a Codex user's `config.toml` among them, which is why it was
+  taken out of the launcher's messages a round earlier. Before a message
+  recommends a flag, read everything the flag does. And the lines that say
+  the way out go through `warn_more`, not `say`, which `--quiet` shuts.
 - **Two empty strings are equal.** `[ "$latest" != "$current" ] || return`
   skipped the Codex install when the registry could not be reached and
   nothing was installed yet: both were empty. Test for "nothing installed"

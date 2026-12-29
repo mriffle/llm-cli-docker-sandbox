@@ -841,10 +841,14 @@ has_ns() { [ -r /proc/self/ns/pid ] || skip "no /proc/self/ns here to compare a 
     FAKE_APPTAINER_HOST_PIDNS=unread launch --sandbox-runtime=apptainer
     assert_status 1
     assert_output_contains 'a container could not be asked which processes it sees'
+    # Such a container (a site that mounts no /proc in one) cannot say what
+    # filter it is under either, and that is not a damaged filter file.
+    refute_output_contains "The filter's file may be damaged"
     refute_session
     FAKE_APPTAINER_HOST_IPCNS=unread launch --sandbox-runtime=apptainer
     assert_status 1
     assert_output_contains 'a container could not be asked which processes it sees'
+    refute_output_contains "The filter's file may be damaged"
     refute_session
     no_session_left
 }
@@ -1318,6 +1322,70 @@ EOF
     assert_session
 }
 
+@test "session: a session's own files are not kept inside a login, by a setting or through a link" {
+    # The session writes its login's directory: the files it is ended by,
+    # the script its terminal runs and its copy of the filter would be there.
+    mkdir -p "$STATE/claude-config/tmp" "$TESTDIR/scratch/login/tmp" "$STATE/claude-profile-work"
+    SANDBOX_SESSION_DIR="$STATE/claude-config/tmp" launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains "a session's own files cannot be kept in $STATE_P/claude-config/tmp: that is inside $STATE_P,"
+    refute_container
+    SANDBOX_SESSION_DIR="$STATE/claude-config/tmp" launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains "a session's own files cannot be kept in"
+    rmdir "$STATE/claude-profile-work"
+    ln -s "$TESTDIR/scratch/login" "$STATE/claude-profile-work"
+    SANDBOX_SESSION_DIR="$TESTDIR/scratch/login/tmp" launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains "that is inside $(cd "$TESTDIR/scratch/login" && pwd -P),"
+    assert_output_contains "which $STATE_P/claude-profile-work is a link to"
+    refute_container
+    # Beside it, as anywhere else, a session starts.
+    mkdir -p "$TESTDIR/scratch/tmp"
+    SANDBOX_SESSION_DIR="$TESTDIR/scratch/tmp" launch --sandbox-runtime=apptainer
+    assert_success
+    assert_session
+}
+
+@test "session: a link on the way to a login is as good as the login to a session that is given its directory" {
+    # state/claude-config -> links/cfg -> store/login: whoever can write
+    # `links` can point cfg somewhere else, and the next bind goes there. And
+    # a directory on the way that is itself a link (area/via -> store) is
+    # the same, to whoever can write `area`.
+    local links area store
+    mkdir -p "$TESTDIR/links" "$TESTDIR/area" "$TESTDIR/store" "$TESTDIR/beside"
+    mv "$STATE/claude-config" "$TESTDIR/store/login"
+    ln -s "$TESTDIR/store" "$TESTDIR/area/via"
+    ln -s "$TESTDIR/area/via/login" "$TESTDIR/links/cfg"
+    ln -s "$TESTDIR/links/cfg" "$STATE/claude-config"
+    links=$(cd "$TESTDIR/links" && pwd -P); area=$(cd "$TESTDIR/area" && pwd -P); store=$(cd "$TESTDIR/store" && pwd -P)
+    cd "$TESTDIR/links"
+    launch --sandbox-runtime=apptainer --sandbox-profile work
+    assert_status 1
+    assert_output_contains "the project directory cannot be mounted: $links contains $links/cfg, a link on the way to where $STATE_P/claude-config leads"
+    refute_container
+    cd "$TESTDIR/area"
+    launch --sandbox-runtime=apptainer --sandbox-profile work
+    assert_status 1
+    assert_output_contains "$area contains $area/via, a link on the way to where $STATE_P/claude-config leads"
+    refute_container
+    cd "$TESTDIR/store"
+    launch --sandbox-runtime=apptainer --sandbox-profile work
+    assert_status 1
+    assert_output_contains "$store contains $store/login, which $STATE_P/claude-config is a link to"
+    refute_container
+    cd "$PROJECT"
+    launch --sandbox-runtime=apptainer --sandbox-rw "$TESTDIR/area"
+    assert_status 1
+    assert_output_contains "--sandbox-rw: $area contains $area/via, a link on the way"
+    # Beside all of it nothing is refused, and the login is the one at the end.
+    cd "$TESTDIR/beside"
+    launch --sandbox-runtime=apptainer
+    assert_success
+    refute_output_contains 'a link'
+    assert_session
+}
+
 @test "session: a login's link that cannot be followed from here is judged by what it says" {
     [ "$(id -u)" -ne 0 ] || skip "root reads everything"
     # A closed directory is the user's own, and a session that is given it
@@ -1330,7 +1398,19 @@ EOF
     launch --sandbox-runtime=apptainer
     chmod 700 "$TESTDIR/scratch/closed"
     assert_status 1
-    assert_output_contains "contains $TESTDIR/scratch/closed/login, which $STATE_P/claude-profile-work is a link to"
+    assert_output_contains "contains $(cd "$TESTDIR/scratch" && pwd -P)/closed/login, which $STATE_P/claude-profile-work is a link to"
+    refute_container
+    # Through a second link that is somewhere else, the same: it is followed
+    # a step at a time, and judged by the last place the links name.
+    mkdir -p "$TESTDIR/links"
+    ln -s "$TESTDIR/scratch/closed/login" "$TESTDIR/links/cfg"
+    rm "$STATE/claude-profile-work"
+    ln -s "$TESTDIR/links/cfg" "$STATE/claude-profile-work"
+    chmod 000 "$TESTDIR/scratch/closed"
+    launch --sandbox-runtime=apptainer
+    chmod 700 "$TESTDIR/scratch/closed"
+    assert_status 1
+    assert_output_contains "contains $(cd "$TESTDIR/scratch" && pwd -P)/closed/login, which $STATE_P/claude-profile-work is a link to"
     refute_container
     # A link to nothing takes nothing in, and stops no launch.
     rm "$STATE/claude-profile-work"
@@ -3250,4 +3330,57 @@ EOF
     SANDBOX_DOCKER=1 launch --sandbox-runtime=apptainer --sandbox-doctor
     assert_output_contains '  settings            REFUSED — '
     assert_status 1
+}
+
+@test "doctor: what this launch asks for and cannot have fails the report: nesting, a GPU, one path in both modes" {
+    # Each of these launches is refused, and the report for it ended 0.
+    launch --sandbox-runtime=apptainer --sandbox-apptainer
+    assert_status 1
+    assert_output_contains '--sandbox-apptainer: this image has no Apptainer in it'
+    launch --sandbox-runtime=apptainer --sandbox-apptainer --sandbox-doctor
+    assert_output_contains '  apptainer in image  NO, and --sandbox-apptainer needs it — add it with: '
+    assert_status 1
+    # With Apptainer in the image, and no /dev/fuse on the machine.
+    stage claude "$(tr -d ' \n' < "$REPO_ROOT/VERSION")" 1
+    SANDBOX_FAKE_DEV_FUSE=no launch --sandbox-runtime=apptainer --sandbox-apptainer
+    assert_status 1
+    SANDBOX_FAKE_DEV_FUSE=no launch --sandbox-runtime=apptainer --sandbox-apptainer --sandbox-doctor
+    assert_output_contains '  nested containers   UNAVAILABLE — this machine has no /dev/fuse'
+    assert_status 1
+    # And on a machine that will not let a container make a namespace.
+    FAKE_APPTAINER_NO_USERNS=1 launch --sandbox-runtime=apptainer --sandbox-apptainer
+    assert_status 1
+    FAKE_APPTAINER_NO_USERNS=1 launch --sandbox-runtime=apptainer --sandbox-apptainer --sandbox-doctor
+    assert_output_contains '  nested containers   UNAVAILABLE (unshare'
+    assert_status 1
+    FAKE_APPTAINER_NO_USERNS=1 launch --sandbox-runtime=apptainer --sandbox-doctor
+    doctor_passes
+    stage claude
+    # A GPU asked for by name where there is none, with and without a driver.
+    launch --sandbox-runtime=apptainer --sandbox-gpu
+    assert_status 1
+    launch --sandbox-runtime=apptainer --sandbox-gpu --sandbox-doctor
+    assert_output_contains '  gpu                 NONE, and --sandbox-gpu asks for one'
+    assert_status 1
+    SANDBOX_FAKE_NVIDIA_HOST=yes launch --sandbox-runtime=apptainer --sandbox-gpu --sandbox-doctor
+    assert_output_contains '  gpu                 an NVIDIA driver is on this host, but apptainer cannot pass it'
+    assert_status 1
+    # One path given to both flags.
+    mkdir -p "$TESTDIR/data"
+    launch --sandbox-runtime=apptainer --sandbox-ro "$TESTDIR/data" --sandbox-rw "$TESTDIR/data"
+    assert_status 1
+    assert_output_contains 'is also given to --sandbox-ro; pick one'
+    launch --sandbox-runtime=apptainer --sandbox-ro "$TESTDIR/data" --sandbox-rw "$TESTDIR/data" --sandbox-doctor
+    assert_output_contains "  read-write mount    $TESTDIR/data REFUSED — is also given to --sandbox-ro; pick one"
+    assert_status 1
+    # Without the setting, none of the three says anything is wrong.
+    launch --sandbox-runtime=apptainer --sandbox-ro "$TESTDIR/data" --sandbox-doctor
+    assert_output_contains '  apptainer in image  no — add it with: '
+    assert_output_contains '  gpu                 none'
+    refute_output_contains 'REFUSED'
+    doctor_passes
+    # Under Docker the report says of a path in both modes what v1.8.1's said.
+    stage_docker
+    launch --sandbox-ro "$TESTDIR/data" --sandbox-rw "$TESTDIR/data" --sandbox-doctor
+    refute_output_contains 'REFUSED'
 }
