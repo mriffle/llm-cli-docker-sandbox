@@ -302,6 +302,15 @@
 > v1.8.1's launcher, which hands the installer its options by position, and
 > the new installer took the first for a directory to install into and
 > remembered it. Fixed, with what else the two found. A tenth follows.
+>
+> **A tenth round (2026-12-28, §8.14)**, at `121b955`, and the first in
+> which both reviewers would release: "I found nothing that should hold the
+> release", and "I found no way for a session to be given or reach anything
+> of the host's that it should not have, and nothing that loses or mixes up
+> a login". What they found is small and is in §12, but for one thing the
+> owner's own measure counts: three branches of round 9's link-following
+> code had no test. They have now, and nothing but tests and this plan has
+> changed since the head the two reviewed.
 
 ---
 
@@ -1194,6 +1203,11 @@ implementer's:
   - **A failed removal at `--uninstall` is said in the installer's words**
     ("could not remove"), for the launcher, the Dockerfile, the definition
     file and the image, where `rm`'s own were printed.
+- **After the tenth round (§8.14).** Both reviewers would release. What
+  they found was answered with tests and with this plan, and with no
+  change to the product, so that what is merged is what they read. Their
+  smaller findings wait in §12 for that reason, the hardening of the
+  session directory's check among them.
 
 ## 3. What was measured (evidence)
 
@@ -2800,6 +2814,9 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
     delete, as bash's does since §8.9. v1.8.1 asked without them.
   - `--uninstall` of an install that v1.8.1 recorded by a relative name
     removes nothing by the manifest's two paths, in the usual places either.
+    (One thing excepted, found in the tenth round: bash's Codex uninstall
+    still removes `config.toml` from the default source directory, as
+    v1.8.1 did. PowerShell's leaves it. §12.)
 - **From the seventh round and the owner's answers (§8.11):**
   - **`--sandbox-git` with a remote whose URL names an account**
     (`https://work@host/...`) forwards that account's credential (D43).
@@ -5075,6 +5092,77 @@ ran: `--with-apptainer` for an account with no subordinate ID range, and
 CI for this round's work: run 52428843147, on `aaeb7ee`, green in all six
 jobs at the first attempt.
 
+### 8.14 The tenth round (2026-12-28)
+
+Two new reviewers of the whole branch at `121b955`, briefed as before and
+pointed first at the ninth round's fixes. CI was green on that code (run
+52428843147).
+
+**The verdicts.** For Docker, the installers, PowerShell and the docs:
+"yes — on what I reviewed I would release this branch as it stands. I found
+nothing that should hold the release; there are four small things to fix
+afterwards", after some 200 launcher scenarios and six installer sequences
+an agent side by side with v1.8.1, the upgrade from v1.8.1's PowerShell
+launcher on real Windows, which §8.13 had only run on Linux, and 23 lines
+undone. For the Apptainer runtime: "yes — on what I reviewed I would
+release this branch as it stands. I found no way for a session to be given
+or reach anything of the host's that it should not have, and nothing that
+loses or mixes up a login. Nothing below should hold the release", after a
+real install and real sessions, and each part of round 9's fixes undone.
+
+**What was done about it: tests, and nothing else.** The owner's measure
+of what is significant includes a claimed fix that no test fails without,
+and the Apptainer reviewer found one:
+
+| Finding | How it was established | What was done |
+|---|---|---|
+| Three branches of `link_trail` had no test: `..` in a link's target, a relative target, and the limit on how many links are followed. The product was right in each, by the reviewer's own runs against `cd && pwd -P` and on a real Apptainer with a login behind `area/via/../store/login`. | All three undone at once: 169 of 169 integration tests passed. | A unit test that builds such links and compares `link_trail`'s answer with the kernel's, for a relative link, `..` after a link, dots in a link's own text, a link to nothing and a circle of links; and a launch refused through a relative link. Each branch undone by itself fails one of them, a `.` in a link's text too. |
+
+No line of `src/` or `install/` has changed since the head the two
+reviewed: `git diff 121b955 -- src install` is empty. That is the reading
+taken of "a clean round on the code as it will be merged": the round's
+verdicts are for the product as merged, and what was added afterwards can
+only fail it.
+
+**Set aside, with the reason** (all in §12). Nothing here was changed,
+because any change to the product would be one no reviewer had read.
+
+- bash's Codex `--uninstall`, over a manifest in which v1.8.1 recorded a
+  relative `--src-dir`, removes `config.toml` from the default source
+  directory. v1.8.1 did too; PowerShell does not; §5.10 said neither did,
+  and says now what is so.
+- Three or more options after `--sandbox-upgrade` from v1.8.1's launcher
+  are refused as "unknown runtime", the third position being `-Runtime`,
+  and not with round 9's explanation. Nothing is installed either way.
+- The command that explanation suggests repeats the word that was refused,
+  which for `-Prefix C:\tools` is a `-Prefix` with no value.
+- `–Force` with a long dash, `-?`, `-9` and `-` are still taken for a
+  directory, as by v1.8.1.
+- The check of an existing `/tmp/agent-sandbox-<uid>` (and of the build
+  directory) is three tests one after another. Where the kernel does not
+  protect links in a sticky directory (`fs.protected_symlinks=0`, which no
+  current distribution has), another user of the machine who owns that
+  name could swap in a link between them. Read, not run. One `stat` for
+  type and owner together would leave no gap.
+- A link on the way *to* the state directory (`~/.local/share` kept on
+  scratch) is not judged; a project that holds it is the home directory or
+  `~/.local`, which hold the launcher and the shell's own files already.
+- The tests of a failed build leave their log in the real `/tmp`.
+
+**What was run after this round's work** (the same machine):
+
+- `tools/test.sh build lint unit`, in a copy: the build check and lint
+  pass, and 204 unit tests. The integration file that changed,
+  `apptainer-launcher.bats`: 170 of 170. Both again as Darwin: 374 of 374.
+- **Each new test against the code without its line**: the three branches
+  the reviewer named, each by itself, and a fourth (a `.` in a link's
+  text), in a copy. All failed; the limit on links by the count of them,
+  since a circle ends with or without it.
+- **Not run again here**, the product being what round 9's runs tested
+  (§8.13): the rest of the integration tier, the two real tiers, the
+  PowerShell file under three versions and the Windows file. CI runs all
+  but the last two on this head.
+
 ## 9. Testing
 
 - **Fake `apptainer`** (`tests/fixtures/fakebin/apptainer`), modelled on the fake
@@ -5518,6 +5606,14 @@ From the ninth round (§8.13): the self-check's explanations under
 installer's; "nested containers ok" beside an image with no Apptainer;
 `--with-apptainer` without a subordinate ID range, and `apptainer build
 --bind` on Apptainer 1.2, each worth one real run.
+
+From the tenth round (§8.14), the first of these worth doing soon: one
+`stat` in place of three tests for a session directory or a build
+directory that is already there; Codex's `config.toml` at an uninstall
+over a relative `src_dir`; the PowerShell installer's explanation for
+three options handed over by position, the command it suggests, and a
+directory given as a dash of another kind; a link on the way to the state
+directory; the suite's build logs in the real `/tmp`.
 
 **Never measured:** a setuid Apptainer and arm64 beyond the design's own
 checks (§8.1), a native-Linux or AMD GPU, Enterprise Linux kernels, real
