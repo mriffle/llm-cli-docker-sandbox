@@ -1340,6 +1340,52 @@ beside the one in the bash file:
   its `Run 'docker run --help'` footer, so it passed for the failure's reason.
   Use `$_.Exception.Message`.
 
+## Independent reviews with Astra
+
+The work here is mostly Claude's, and so are its usual reviewers. For a judgement
+that is not, another vendor's model reviews it: Astra 6.3 at medium effort,
+through the Codex CLI. For a code review of a change, an audit of one part, or a
+usability test; when the owner asks for one, or has agreed to it (it is his
+Codex account that pays). It is an addition to the tests and to CI, and takes the
+place of neither.
+
+- **Start the `astra-review` agent** (`.claude/agents/astra-review.md`, a
+  Sonnet), one for each session. Give it the question, what to look at, and what
+  the work says it does. Do not give it your opinion of the work, or where you
+  expect the trouble: that is what makes the answer worth having. Where the
+  agent is not on offer (a session begun before the file was there), start a
+  general-purpose agent on Sonnet and tell it to follow that file.
+- It writes a brief, runs the session, checks every finding against the code
+  itself, and reports what holds. **You** then decide with the owner what is
+  done about it. Nothing Astra says is acted on unread.
+- `tools/astra-review.sh` is the only way a session is started. It makes a clone
+  under `.reviews/` (not committed), pins the model and the effort, and gives
+  the session our test tools and nothing else of the machine: it cannot read
+  the home directory or the logins in it, nothing it runs has a network, and it
+  cannot ask for more. It can look things up with Codex's own web search, which
+  works from OpenAI's side. Before a session the script asks from inside the
+  sandbox whether that holds, and afterwards it reads in the session's own
+  record which model answered, at what effort, and what it was held to. A
+  review it cannot prove is not one. When an update of Codex changes any of
+  this the script stops; mend it, and never loosen it.
+- What is in the repository, and with `--uncommitted` what is in the working
+  tree, is sent to OpenAI. Nothing else may go into a brief.
+- No container starts in there: neither docker nor Apptainer. What needs one is
+  run outside, by the agent, with our own tiers.
+- **Tests and tools that a session writes come back as proposals**
+  (`tools/astra/standing.md` has the form). `tools/astra-review.sh check` tries
+  each: that it applies, passes lint, passes, and *fails with the code it guards
+  broken*. That makes it ready to be read. It goes into `tests/` or `tools/` only
+  when the owner has said so, in a commit like any other.
+- The briefs to start from and the standing instructions are in `tools/astra/`.
+  When a review was poor because of what it was told, or a proposal keeps
+  failing for one reason, mend them there.
+
+`tools/astra-review.sh prepare NAME` makes the clone with no session, and
+`tools/astra-review.sh sandbox RUN_DIR -- COMMAND` runs a command where a
+session would be: both cost nothing. The script is held by
+`tests/unit/tools.bats`, against a stand-in for `codex`.
+
 ## Docs
 
 `README.md` (installers, daily use), `MANUAL.md` (the hand-build reference),
