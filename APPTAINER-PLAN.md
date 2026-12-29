@@ -311,6 +311,9 @@
 > owner's own measure counts: three branches of round 9's link-following
 > code had no test. They have now, and nothing but tests and this plan has
 > changed since the head the two reviewed.
+>
+> **v1.9.0 was merged and released on 2026-12-28.** What has been done since
+> is at the head of §12.
 
 ---
 
@@ -5562,6 +5565,39 @@ differences.
 What is known to be wanted and was put off, so that it is found again. Each
 is its own piece of work, with its own review.
 
+**Done since the release** (2026-12-29, on the owner's word, "Fix: race in
+the /tmp session-directory check" and "Fix: Doctor and a launch still decide
+separately"; not yet reviewed by anybody independent):
+
+- **The check of a session directory, or a build directory, that is already
+  there is one question** (`own_dir` in `src/lib/shared.sh`: one `stat` of
+  the name itself, for its kind and its owner). It was three tests, of which
+  two follow a link (§8.14).
+- **Doctor and a launch from one source** (item 3 below, and more than it
+  named). Each thing a launch under Apptainer is refused for before a
+  session starts is a function that prints the launch's words or nothing:
+  `apptainer_refusal`, `image_refusal`, `terminal_refusal`,
+  `session_dir_refusal`, `nest_refusal`, `container_refusal`, `gpu_refusal`,
+  with `apptainer_gpu_look` and `host_mount_look` where more than yes or no
+  is decided. The launch stops at the first that says something; doctor's
+  status for these is theirs, and its rows show the detail with the same
+  small tests. Every message of a launch is byte for byte what it was, and
+  so is every row of doctor's but two that are new: a session directory no
+  launch can use is `session files REFUSED` (doctor used to end there with
+  the launch's own message), and a container that could not say which
+  processes it sees is `COULD NOT BE ASKED` where it was called shared.
+  Docker's launch and Docker's doctor are untouched; the parity file holds
+  that, and caught a helper that had taken a name of Docker's. One test
+  stages every refusal the stand-in can and asks both of each. Run against
+  v1.9.0's launcher it passes too: after the eighth and ninth rounds no
+  disagreement was left that anybody knew of, and what this changes is that
+  the next refusal cannot be added to one and forgotten in the other.
+  The implementer's choices, the owner's to overrule: doctor still fails
+  for a machine without `script` or `setsid` wherever it is run, though a
+  launch that is not at a terminal goes ahead there; and under Docker
+  nothing was changed, so Docker's doctor still ends 0 for a path that is
+  not there, as v1.8.1's does (D16).
+
 **The owner asked for these to be followed up:**
 
 1. **`--uninstall --purge` when no record of an install is left** (D42). It
@@ -5578,10 +5614,8 @@ is its own piece of work, with its own review.
 
 **Found by the review of the code as code (§8.10), and waiting:**
 
-3. Doctor and a launch from one source for each check: the image's five
-   checks, the terminal, the filter, the GPU. The model is a function that
-   returns a reason (`workdir_refusal`, `apptainer_mount_refusal`,
-   `shared_dir_refusal`).
+3. ~~Doctor and a launch from one source for each check: the image's five
+   checks, the terminal, the filter, the GPU.~~ Done, above.
 4. One way of starting a container in place of the sequence over a dozen
    globals that is written out at eight sites, and the git secret given
    only to the session by construction and not by the order of calls.
@@ -5623,9 +5657,9 @@ installer's; "nested containers ok" beside an image with no Apptainer;
 `--with-apptainer` without a subordinate ID range, and `apptainer build
 --bind` on Apptainer 1.2, each worth one real run.
 
-From the tenth round (§8.14), the first of these worth doing soon: one
-`stat` in place of three tests for a session directory or a build
-directory that is already there; Codex's `config.toml` at an uninstall
+From the tenth round (§8.14): ~~one `stat` in place of three tests for a
+session directory or a build directory that is already there~~ (done,
+above); Codex's `config.toml` at an uninstall
 over a relative `src_dir`; the PowerShell installer's explanation for
 three options handed over by position, the command it suggests, and a
 directory given as a dash of another kind; a link on the way to the state

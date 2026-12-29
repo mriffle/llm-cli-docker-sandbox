@@ -192,6 +192,27 @@ path_mode() { stat -L -c '%a' "$1" 2>/dev/null || stat -L -f '%Lp' "$1" 2>/dev/n
 # (path_mode), since a link's own is 777 whatever it leads to.
 mode_private() { case "$1" in 700|[0-7]700) return 0 ;; *) return 1 ;; esac; }
 
+# True when $1 is a directory of this user's own, and not a link to one.
+#
+# One question of the file system, for the name itself and not for what it
+# leads to. Asked as three (`-L`, `-d`, `-O`), with a name in /tmp that
+# anybody could have made first, another user's directory could be a link to
+# one of ours by the third: on a machine whose kernel follows such a link
+# (fs.protected_symlinks=0), a session's own files, the script its terminal
+# runs among them, would then be kept wherever that user points the link
+# next. A directory that is ours cannot be taken away or renamed by anybody
+# else where the directory it is in has the sticky bit, as /tmp has.
+#
+# In the C locale: GNU stat writes the kind of file in the user's language.
+own_dir() {
+    local got
+    got=$(LC_ALL=C stat -c '%u %F' "$1" 2>/dev/null) || got=$(LC_ALL=C stat -f '%u %HT' "$1" 2>/dev/null) || return 1
+    case "$got" in
+        "$(id -u) directory"|"$(id -u) Directory") return 0 ;;
+    esac
+    return 1
+}
+
 # What a container says about itself, from inside. One answer a line. The
 # installer asks it of a trial container and the launcher's doctor of a
 # session's; `sysfs=` is read by doctor alone.
@@ -3487,10 +3508,10 @@ build_begin() {
     esac
     if ! mkdir -m 700 "$dir" 2>/dev/null; then
         # Somebody else's file at a name anybody could have guessed is not
-        # something to build in.
-        if [ -L "$dir" ] || [ ! -d "$dir" ] || [ ! -O "$dir" ]; then
-            die "$dir exists and is not a directory of yours; remove it, or point SANDBOX_APPTAINER_TMPDIR at another local directory"
-        fi
+        # something to build in. Asked in one question (own_dir): between
+        # two, the answer can be changed.
+        own_dir "$dir" \
+            || die "$dir exists and is not a directory of yours; remove it, or point SANDBOX_APPTAINER_TMPDIR at another local directory"
         pid=$(cat "$dir/pid" 2>/dev/null || printf '')
         case "$pid" in ''|*[!0-9]*) pid='' ;; esac
         if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
@@ -5064,6 +5085,27 @@ path_mode() { stat -L -c '%a' "$1" 2>/dev/null || stat -L -f '%Lp' "$1" 2>/dev/n
 # (2700), and chmod leaves it there. The mode is read through a link
 # (path_mode), since a link's own is 777 whatever it leads to.
 mode_private() { case "$1" in 700|[0-7]700) return 0 ;; *) return 1 ;; esac; }
+
+# True when $1 is a directory of this user's own, and not a link to one.
+#
+# One question of the file system, for the name itself and not for what it
+# leads to. Asked as three (`-L`, `-d`, `-O`), with a name in /tmp that
+# anybody could have made first, another user's directory could be a link to
+# one of ours by the third: on a machine whose kernel follows such a link
+# (fs.protected_symlinks=0), a session's own files, the script its terminal
+# runs among them, would then be kept wherever that user points the link
+# next. A directory that is ours cannot be taken away or renamed by anybody
+# else where the directory it is in has the sticky bit, as /tmp has.
+#
+# In the C locale: GNU stat writes the kind of file in the user's language.
+own_dir() {
+    local got
+    got=$(LC_ALL=C stat -c '%u %F' "$1" 2>/dev/null) || got=$(LC_ALL=C stat -f '%u %HT' "$1" 2>/dev/null) || return 1
+    case "$got" in
+        "$(id -u) directory"|"$(id -u) Directory") return 0 ;;
+    esac
+    return 1
+}
 
 # What a container says about itself, from inside. One answer a line. The
 # installer asks it of a trial container and the launcher's doctor of a
@@ -6770,25 +6812,49 @@ host_mount_note() {
 # mounted once, and one given in both modes is refused rather than settled by
 # whichever docker happens to apply last.
 HOST_MOUNT_SEEN=''
-add_host_mounts() {
-    local mode=$1 given src reason note other label nl
-    shift
-    nl='
+
+# host_mount_look MODE GIVEN: one path given to --sandbox-ro or --sandbox-rw,
+# as a launch takes it and as doctor reports it. Into HM_SRC, the path it
+# resolves to, and HM_IS:
+#
+#   ok       it is mounted in MODE
+#   missing  it is not there, or cannot be entered: refused, since docker
+#            would make the path on the host as root's directory and mount that
+#   refused  it may not be mounted in MODE, for HM_WHY (host_mount_check)
+#   both     it is given to the other flag as well: refused, and not settled
+#            by whichever comes last
+#   again    it was given to this flag already, and is mounted once
+#
+# HOST_MOUNT_SEEN carries "mode:path" from one call to the next.
+HM_SRC=''; HM_IS=ok; HM_WHY=''
+host_mount_look() {
+    local mode=$1 given=$2 other=ro nl='
 '
+    [ "$mode" != ro ] || other=rw
+    HM_SRC=''; HM_IS=ok; HM_WHY=''
+    if ! HM_SRC=$(resolve_host_path "$given"); then HM_IS=missing; return 0; fi
+    HM_WHY=$(host_mount_check "$mode" "$HM_SRC")
+    if [ -n "$HM_WHY" ]; then HM_IS=refused; return 0; fi
+    case "$HOST_MOUNT_SEEN" in
+        *"$nl$mode:$HM_SRC$nl"*) HM_IS=again; return 0 ;;
+        *"$nl$other:$HM_SRC$nl"*) HM_IS=both; return 0 ;;
+    esac
+    HOST_MOUNT_SEEN="$HOST_MOUNT_SEEN$nl$mode:$HM_SRC$nl"
+}
+
+add_host_mounts() {
+    local mode=$1 given src note other label
+    shift
     if [ "$mode" = ro ]; then other=rw; label=read-only; else other=ro; label=read-write; fi
     for given in "$@"; do
-        if ! src=$(resolve_host_path "$given"); then
-            # Refuse rather than let docker create the path on the host as a
-            # root-owned directory and mount that.
-            ldie "--sandbox-$mode: $given does not exist (or cannot be entered)"
-        fi
-        reason=$(host_mount_check "$mode" "$src")
-        [ -z "$reason" ] || ldie "--sandbox-$mode: $reason"
-        case "$HOST_MOUNT_SEEN" in
-            *"$nl$mode:$src$nl"*) continue ;;
-            *"$nl$other:$src$nl"*) ldie "--sandbox-$mode: $src is also given to --sandbox-$other; pick one" ;;
+        host_mount_look "$mode" "$given"
+        src=$HM_SRC
+        case "$HM_IS" in
+            missing) ldie "--sandbox-$mode: $given does not exist (or cannot be entered)" ;;
+            refused) ldie "--sandbox-$mode: $HM_WHY" ;;
+            both)    ldie "--sandbox-$mode: $src is also given to --sandbox-$other; pick one" ;;
+            again)   continue ;;
         esac
-        HOST_MOUNT_SEEN="$HOST_MOUNT_SEEN$nl$mode:$src$nl"
         lwarn "$label: $src"
         note=$(host_mount_note "$mode" "$src")
         if [ -n "$note" ]; then
@@ -6984,56 +7050,100 @@ docker_hint() {
     lwarn "  logins and memory."
 }
 
+# --- why a launch cannot go ahead ----------------------------------------------
+# Each thing a launch looks at before it starts a session is one function
+# here or further down, named *_refusal, that prints what the launch then
+# says, in the launcher's voice, or nothing. A launch stops at the first that
+# says something. Doctor asks the same functions for its status, and what it
+# shows in a row of its own it works out with the same small tests
+# (apptainer_too_old, sif_missing and the like): nothing a launch is refused
+# for is decided a second time there.
+
+# A line of a reason, in the launcher's voice, on the output a *_refusal is
+# read from. Never its error stream: whatever a program it runs says there
+# (a loader's complaint about the caller's LD_PRELOAD, say) is no reason.
+rline() { printf 'sandbox: %s\n' "$*"; }
+
+apptainer_too_old() { version_gt "$APPTAINER_MIN" "$1"; }
+
+# apptainer_refusal VERSION: with the version `apptainer --version` gave, or
+# nothing where it gave none.
+apptainer_refusal() {
+    local v=$1 other
+    if [ -z "$v" ]; then
+        if other=$(singularity_version); then
+            rline "SingularityCE was found here ($other), and it is not supported: it is a different"
+            rline "  program from Apptainer, and nothing that isolates a session has been checked on it"
+        elif have apptainer; then
+            rline "there is an \`apptainer\` on PATH, but \`apptainer --version\` fails"
+        else
+            rline "apptainer is not installed or not on PATH (on a cluster it may be a module:"
+            rline "  module load apptainer) — see $REPO_URL"
+        fi
+    elif apptainer_too_old "$v"; then
+        rline "Apptainer $v is too old: the sandbox needs $APPTAINER_MIN or later"
+    fi
+}
+
+arch_unsupported() { [ -z "$(host_arch)" ]; }
+sif_missing() { [ ! -f "$(sif_path)" ]; }
+# The filter a session runs under, as the installer left it.
+filter_path() { printf '%s/seccomp-%s.json' "$(apptainer_state_dir)" "$(host_arch)"; }
+filter_missing() { [ ! -r "$(filter_path)" ]; }
+# The release that built the image: too old for this launcher to start a
+# session from, or only older than the launcher, which still works.
+sif_built() { sidecar_get installer_version; }
+sif_too_old() { local b; b=$(sif_built); [ -n "$b" ] && version_gt "$SIF_OLDEST" "$b"; }
+sif_older() { local b; b=$(sif_built); [ -n "$b" ] && version_gt "$SANDBOX_VERSION" "$b"; }
+
+# Everything about the image that can be told without starting a container.
+image_refusal() {
+    if arch_unsupported; then
+        rline "the Apptainer runtime is not available on this kind of machine (${SANDBOX_FAKE_UNAME_M:-$(uname -m)})"
+    elif sif_missing; then
+        # Never built here: that is minutes at the prompt, and fails where an
+        # account cannot build at all. The installer does it, and says why not.
+        printf 'sandbox: image %s does not exist.\n' "$(sif_path)"
+        printf 'sandbox: install it with:\n  curl -fsSL %s/install/%s.sh | bash -s -- --runtime apptainer\n' "$RAW_BASE" "$AGENT"
+    elif filter_missing; then
+        rline "the system-call filter a session runs under is missing ($(filter_path)),"
+        rline "  and a session is never started without it. Put it back with:"
+        rline "  $(launcher_cmd) --sandbox-upgrade"
+    elif sif_too_old; then
+        rline "the image was built by installer v$(sif_built), and this launcher (v$SANDBOX_VERSION) can no longer"
+        rline "  start a session from it. Rebuild it with:"
+        rline "  $(launcher_cmd) --sandbox-upgrade"
+    fi
+}
+
+# Say a refusal and leave. $1 is what a *_refusal printed.
+refuse() { printf '%s\n' "$1" >&2; exit 1; }
+
 # --- is the runtime there, and its image -------------------------------------
 # Everything that can be told without starting a container. Refuses, or says
 # which Apptainer the session will run on.
 require_sif() {
-    local v sif built profile
-    sif=$(sif_path)
-    if ! v=$(apptainer_version); then
-        if v=$(singularity_version); then
-            lwarn "SingularityCE was found here ($v), and it is not supported: it is a different"
-            lwarn "  program from Apptainer, and nothing that isolates a session has been checked on it"
-        elif have apptainer; then
-            lwarn "there is an \`apptainer\` on PATH, but \`apptainer --version\` fails"
-        else
-            lwarn "apptainer is not installed or not on PATH (on a cluster it may be a module:"
-            lwarn "  module load apptainer) — see $REPO_URL"
-        fi
+    local v reason
+    v=$(apptainer_version) || v=''
+    reason=$(apptainer_refusal "$v")
+    if [ -n "$reason" ]; then
+        printf '%s\n' "$reason" >&2
         docker_hint
         exit 1
     fi
-    if version_gt "$APPTAINER_MIN" "$v"; then
-        lwarn "Apptainer $v is too old: the sandbox needs $APPTAINER_MIN or later"
-        docker_hint
+    reason=$(image_refusal)
+    if [ -n "$reason" ]; then
+        printf '%s\n' "$reason" >&2
+        # Docker is pointed at where this runtime was never set up; a
+        # machine it does not run on, and an image that needs putting
+        # right, are said and left at that.
+        if ! arch_unsupported && sif_missing; then docker_hint; fi
         exit 1
-    fi
-    [ -n "$(host_arch)" ] \
-        || ldie "the Apptainer runtime is not available on this kind of machine (${SANDBOX_FAKE_UNAME_M:-$(uname -m)})"
-    # Never built here: that is minutes at the prompt, and fails where an
-    # account cannot build at all. The installer does it, and says why not.
-    if [ ! -f "$sif" ]; then
-        printf 'sandbox: image %s does not exist.\n' "$sif" >&2
-        printf 'sandbox: install it with:\n  curl -fsSL %s/install/%s.sh | bash -s -- --runtime apptainer\n' "$RAW_BASE" "$AGENT" >&2
-        docker_hint
-        exit 1
-    fi
-    profile="$(apptainer_state_dir)/seccomp-$(host_arch).json"
-    if [ ! -r "$profile" ]; then
-        lwarn "the system-call filter a session runs under is missing ($profile),"
-        lwarn "  and a session is never started without it. Put it back with:"
-        ldie "  $(launcher_cmd) --sandbox-upgrade"
-    fi
-    built=$(sidecar_get installer_version)
-    if [ -n "$built" ] && version_gt "$SIF_OLDEST" "$built"; then
-        lwarn "the image was built by installer v$built, and this launcher (v$SANDBOX_VERSION) can no longer"
-        lwarn "  start a session from it. Rebuild it with:"
-        ldie "  $(launcher_cmd) --sandbox-upgrade"
     fi
     # One launcher serves both runtimes, so upgrading Docker's half leaves
     # this image as an older release built it. It still runs.
-    if [ -n "$built" ] && version_gt "$SANDBOX_VERSION" "$built"; then
-        lwarn "the Apptainer image was built by an older release (v$built; this launcher is v$SANDBOX_VERSION)."
+    if sif_older; then
+        lwarn "the Apptainer image was built by an older release (v$(sif_built); this launcher is v$SANDBOX_VERSION)."
         lwarn "  It still works. Rebuild it with: $(launcher_cmd) --sandbox-upgrade"
     fi
     # Said at every launch that is not Docker's: which runtime this is, and
@@ -7422,24 +7532,55 @@ apptainer_become() {
 
 have_terminal() { [ -t 0 ] && [ -t 1 ]; }
 
-# Refused before anything is made, and before a tmux pane is.
-apptainer_terminal_check() {
-    if have_terminal && ! have script; then
-        lwarn "\`script\` is not installed, and an Apptainer session needs it for a terminal of its"
-        lwarn "  own: on yours it could read what you type after it has ended. It is part of"
-        ldie "  util-linux (the package is bsdutils on Debian and Ubuntu, util-linux-script on Fedora)"
-    fi
-    apptainer_setsid_check
+# Which of the two tools a session at a terminal needs this machine has not:
+# "script", "setsid", "script and setsid", or nothing.
+terminal_lacks() {
+    local l=''
+    have script || l=script
+    have setsid || l="${l:+$l and }setsid"
+    printf '%s' "$l"
 }
 
-# setsid as well, wherever the launcher has a terminal: the session's own is
-# script's doing, but whatever else runs a login's files (the listing of
-# logins, Codex's install) is kept off the user's by setsid alone. Nothing is
-# to be kept from where the launcher has no terminal itself.
+# setsid wherever the launcher has a terminal: the session's own is script's
+# doing, but whatever else runs a login's files (the listing of logins,
+# Codex's install) is kept off the user's by setsid alone. Nothing is to be
+# kept from where the launcher has no terminal itself.
+setsid_refusal() {
+    case "$(terminal_lacks)" in *setsid*) ;; *) return 0 ;; esac
+    ( : < /dev/tty ) 2>/dev/null || return 0
+    rline "\`setsid\` is not installed, and without it an Apptainer session could read what is"
+    rline "  typed at this terminal. It is part of util-linux"
+}
+
+# Why a session cannot be started from where this launcher is: at a terminal
+# without `script`, or with a terminal in reach and no `setsid`. $1 says
+# whether the launcher is at a terminal (non-empty), asked by the caller:
+# this runs in a command substitution, whose output is a pipe.
+terminal_refusal() {
+    if [ -n "$1" ]; then
+        case "$(terminal_lacks)" in
+            script*)
+                rline "\`script\` is not installed, and an Apptainer session needs it for a terminal of its"
+                rline "  own: on yours it could read what you type after it has ended. It is part of"
+                rline "  util-linux (the package is bsdutils on Debian and Ubuntu, util-linux-script on Fedora)"
+                return 0 ;;
+        esac
+    fi
+    setsid_refusal
+}
+
+# Refused before anything is made, and before a tmux pane is.
+apptainer_terminal_check() {
+    local reason at=''
+    if have_terminal; then at=1; fi
+    reason=$(terminal_refusal "$at")
+    [ -z "$reason" ] || refuse "$reason"
+}
+
 apptainer_setsid_check() {
-    if have setsid || ! ( : < /dev/tty ) 2>/dev/null; then return 0; fi
-    lwarn "\`setsid\` is not installed, and without it an Apptainer session could read what is"
-    ldie "  typed at this terminal. It is part of util-linux"
+    local reason
+    reason=$(setsid_refusal)
+    [ -z "$reason" ] || refuse "$reason"
 }
 
 # What script runs on the new terminal, as a file: its -c takes a string, and
@@ -7678,26 +7819,53 @@ APT_SECCOMP=''      # the filter this session runs under, as a file in APT_SESS
 # link leads to: a session writes its login's directory, and the files it is
 # ended by, the script its terminal runs and its copy of the filter would be
 # among what it can write.
-apptainer_session_dir_check() {
-    local state parent e kind far
+#
+# And it has to be somewhere a session's files can be kept at all: a path
+# Apptainer can be given, in a directory that can be written, and not at a
+# name that is already somebody else's.
+session_dir_refusal() {
+    local state parent base e kind far
     case "${SANDBOX_SESSION_DIR:-/}" in
         /*) ;;
-        *) ldie "SANDBOX_SESSION_DIR has to be an absolute path, and is \"$SANDBOX_SESSION_DIR\"" ;;
+        *)  rline "SANDBOX_SESSION_DIR has to be an absolute path, and is \"$SANDBOX_SESSION_DIR\""
+            return 0 ;;
     esac
     state=$(resolve_host_path "$(apptainer_state_dir)") || state=$(apptainer_state_dir)
     parent=$(resolve_host_path "$(session_parent)") || parent=$(session_parent)
     if path_within "$parent" "$state"; then
-        lwarn "a session's own files cannot be kept in $parent: that is inside $state,"
-        ldie "  where the sandbox keeps its image and every login (SANDBOX_SESSION_DIR names another place)"
+        rline "a session's own files cannot be kept in $parent: that is inside $state,"
+        rline "  where the sandbox keeps its image and every login (SANDBOX_SESSION_DIR names another place)"
+        return 0
     fi
     while IFS= read -r e && IFS= read -r kind && IFS= read -r far; do
         if [ "$kind" = end ] && path_within "$parent" "$far"; then
-            lwarn "a session's own files cannot be kept in $parent: that is inside $far,"
-            ldie "  which $e is a link to (SANDBOX_SESSION_DIR names another place)"
+            rline "a session's own files cannot be kept in $parent: that is inside $far,"
+            rline "  which $e is a link to (SANDBOX_SESSION_DIR names another place)"
+            return 0
         fi
     done <<EOF
 $(state_far_ends "$state")
 EOF
+    parent=$(session_parent)
+    base=$(session_base)
+    # --home takes source:destination, and --security a list.
+    case "$base" in
+        *[:,]*) rline "a session's files cannot be kept in $base: Apptainer cannot be given a path with a comma or a colon in it (SANDBOX_SESSION_DIR names another place)"
+                return 0 ;;
+    esac
+    if ! { [ -d "$parent" ] && [ -w "$parent" ]; }; then
+        rline "a session's files cannot be kept in $parent: not a writable directory (SANDBOX_SESSION_DIR names another place)"
+    elif { [ -e "$base" ] || [ -L "$base" ]; } && ! own_dir "$base"; then
+        # Somebody else's, at a name anybody could have guessed, is not
+        # somewhere to keep a session's home.
+        rline "$base exists and is not a directory of yours; remove it, or point SANDBOX_SESSION_DIR at another local directory"
+    fi
+}
+
+apptainer_session_dir_check() {
+    local reason
+    reason=$(session_dir_refusal)
+    [ -z "$reason" ] || refuse "$reason"
 }
 
 session_parent() {
@@ -7778,22 +7946,16 @@ apptainer_sweep() {
 }
 
 apptainer_session_begin() {
-    local parent base lock tries=0 arch flock_rc
+    local base lock tries=0 arch flock_rc
     apptainer_session_dir_check
-    parent=$(session_parent)
     base=$(session_base)
-    # --home takes source:destination, and --security a list.
-    case "$base" in
-        *[:,]*) ldie "a session's files cannot be kept in $base: Apptainer cannot be given a path with a comma or a colon in it (SANDBOX_SESSION_DIR names another place)" ;;
-    esac
-    { [ -d "$parent" ] && [ -w "$parent" ]; } \
-        || ldie "a session's files cannot be kept in $parent: not a writable directory (SANDBOX_SESSION_DIR names another place)"
     if ! mkdir -m 700 "$base" 2>/dev/null; then
-        # Somebody else's, at a name anybody could have guessed, is not
-        # somewhere to keep a session's home.
-        if [ -L "$base" ] || [ ! -d "$base" ] || [ ! -O "$base" ]; then
-            ldie "$base exists and is not a directory of yours; remove it, or point SANDBOX_SESSION_DIR at another local directory"
-        fi
+        # It was there already. Whether it is ours is asked again here, of
+        # the name as it is at this moment and in one question (own_dir):
+        # between the look above and now, and between two questions, what
+        # is at a name in /tmp can be changed by whoever made it.
+        own_dir "$base" \
+            || ldie "$base exists and is not a directory of yours; remove it, or point SANDBOX_SESSION_DIR at another local directory"
         chmod 700 "$base" || ldie "cannot make $base private"
     fi
     apptainer_sweep "$base"
@@ -8295,39 +8457,88 @@ EOF
     return 1
 }
 
-apptainer_gpu_args() {
-    GPU_ARGS=(); APT_GPU_WSL=''
+# apptainer_gpu_look [ALL]: what this launch's settings and this machine make
+# of the GPU, into GPU_IS, for the launch to act on and for doctor to show:
+#
+#   none    there is none, and none was asked for
+#   on      it is passed through (GPU_NAMES)
+#   offer   there is one, and it is passed only when asked for: the host
+#           shows no driver (doctor alone comes to this)
+#   off     left out, as SANDBOX_NO_GPU asks
+#   forced  SANDBOX_NO_GPU, and this installation gives every container the
+#           GPU ("always use nv"): a launch is refused
+#   wanted  --sandbox-gpu, and no container was given one: a launch is refused
+#   failed  a driver on the host, and Apptainer cannot pass the GPU through
+#
+# A launch looks only where the host shows a driver or a GPU was asked for by
+# name, since each look is a container start. ALL, for doctor, looks whatever
+# the host shows.
+GPU_IS=none
+apptainer_gpu_look() {
+    local all=${1:-} names=''
+    GPU_IS=none; GPU_NAMES=''; GPU_PROBE_ERR=''; APT_GPU_WSL=''
     if [ -n "${SANDBOX_NO_GPU:-}" ]; then
-        # A site can have every container given the GPU ("always use nv"),
-        # and then leaving it out is not something this launcher can do.
-        # Found by looking, in a container that asked for none; and only on a
-        # host that shows a driver, since without one there is nothing a site
-        # could hand over.
-        nvidia_on_host || return 0
-        if apptainer_gpu_probe ''; then
-            lwarn "$(no_gpu_setting) this Apptainer installation gives every container the GPU"
-            lwarn "  (its configuration says \"always use nv\"), so it cannot be left out here."
-            ldie "  A session started without that setting will have: $GPU_NAMES"
+        if [ -n "$all" ]; then
+            # Which GPU it is that is left out, for the report.
+            if gpu_is_wsl; then APT_GPU_WSL=1; fi
+            if apptainer_gpu_probe 1; then names=$GPU_NAMES; fi
+            APT_GPU_WSL=''
+            if [ -z "$names" ]; then
+                if nvidia_on_host; then GPU_IS=failed; fi
+                return 0
+            fi
+        elif ! nvidia_on_host; then
+            # Without a driver on the host there is nothing a site could
+            # hand over.
+            GPU_IS=off
+            return 0
         fi
+        # A site can have every container given the GPU, and then leaving it
+        # out is not something this launcher can do. Found by looking, in a
+        # container that asked for none.
+        if apptainer_gpu_probe ''; then GPU_IS=forced; else GPU_IS=off; fi
+        [ -z "$names" ] || GPU_NAMES=$names
         return 0
     fi
-    if [ -z "${SANDBOX_GPU:-}" ]; then
-        nvidia_on_host || return 0
-    fi
+    if [ -z "$all" ] && [ -z "${SANDBOX_GPU:-}" ] && ! nvidia_on_host; then return 0; fi
     if gpu_is_wsl; then APT_GPU_WSL=1; fi
     if apptainer_gpu_probe 1; then
-        lwarn "GPU: $GPU_NAMES (--sandbox-no-gpu to leave it out)"
-        GPU_ARGS=(--nv)
-    elif [ -n "${SANDBOX_GPU:-}" ]; then
-        APT_GPU_WSL=''
-        lwarn "--sandbox-gpu: apptainer could not give this session a GPU:"
-        ldie "  ${GPU_PROBE_ERR:-no GPU was visible inside the container}"
-    else
-        APT_GPU_WSL=''
-        lwarn "an NVIDIA driver is on this host, but apptainer could not pass a GPU through:"
-        lwarn "  ${GPU_PROBE_ERR:-no GPU was visible inside the container}"
-        lwarn "  (SANDBOX_NO_GPU=1 to stop checking)"
+        if nvidia_on_host || [ -n "${SANDBOX_GPU:-}" ]; then GPU_IS=on; else GPU_IS=offer; fi
+        return 0
     fi
+    APT_GPU_WSL=''
+    if [ -n "${SANDBOX_GPU:-}" ]; then GPU_IS=wanted
+    elif nvidia_on_host; then GPU_IS=failed
+    fi
+}
+
+# What the launch says when the GPU cannot be as it was asked for, by GPU_IS.
+gpu_refusal() {
+    case "$GPU_IS" in
+        forced)
+            rline "$(no_gpu_setting) this Apptainer installation gives every container the GPU"
+            rline "  (its configuration says \"always use nv\"), so it cannot be left out here."
+            rline "  A session started without that setting will have: $GPU_NAMES" ;;
+        wanted)
+            rline "--sandbox-gpu: apptainer could not give this session a GPU:"
+            rline "  ${GPU_PROBE_ERR:-no GPU was visible inside the container}" ;;
+    esac
+}
+
+apptainer_gpu_args() {
+    local reason
+    GPU_ARGS=()
+    apptainer_gpu_look
+    reason=$(gpu_refusal)
+    [ -z "$reason" ] || refuse "$reason"
+    case "$GPU_IS" in
+        on) lwarn "GPU: $GPU_NAMES (--sandbox-no-gpu to leave it out)"
+            GPU_ARGS=(--nv) ;;
+        failed)
+            lwarn "an NVIDIA driver is on this host, but apptainer could not pass a GPU through:"
+            lwarn "  ${GPU_PROBE_ERR:-no GPU was visible inside the container}"
+            lwarn "  (SANDBOX_NO_GPU=1 to stop checking)" ;;
+    esac
 }
 
 # --- Apptainer inside an Apptainer session (--sandbox-apptainer) -------------
@@ -8346,16 +8557,39 @@ host_has_fuse() {
     [ -e /dev/fuse ]
 }
 
-# The refusals that need no container, before anything is made.
-apptainer_nest_precheck() {
+sif_has_apptainer() { [ -n "$(sidecar_get apptainer)" ]; }
+
+# Why --sandbox-apptainer cannot be had, as far as that can be told without
+# a container. Nothing where it was not asked for.
+nest_refusal() {
     [ -n "${SANDBOX_APPTAINER:-}" ] || return 0
-    if [ -z "$(sidecar_get apptainer)" ]; then
-        lwarn "--sandbox-apptainer: this image has no Apptainer in it. Add it with:"
-        ldie "  $(launcher_cmd) --sandbox-upgrade --with-apptainer"
+    if ! sif_has_apptainer; then
+        rline "--sandbox-apptainer: this image has no Apptainer in it. Add it with:"
+        rline "  $(launcher_cmd) --sandbox-upgrade --with-apptainer"
+    elif ! host_has_fuse; then
+        rline "--sandbox-apptainer: this machine has no /dev/fuse, which Apptainer needs to mount"
+        rline "  an image (as root: modprobe fuse)"
     fi
-    if ! host_has_fuse; then
-        lwarn "--sandbox-apptainer: this machine has no /dev/fuse, which Apptainer needs to mount"
-        ldie "  an image (as root: modprobe fuse)"
+}
+
+# Before anything is made.
+apptainer_nest_precheck() {
+    local reason
+    reason=$(nest_refusal)
+    [ -z "$reason" ] || refuse "$reason"
+}
+
+# What the launch says when the probe for nesting has failed
+# (apptainer_nest_resolve, which leaves NEST_ERR and NEST_FILTER).
+nest_probe_refusal() {
+    if [ -n "$NEST_FILTER" ]; then
+        rline "--sandbox-apptainer: $NEST_ERR"
+        rline "  A session is not started without it. The file is put back by: $(launcher_cmd) --sandbox-upgrade"
+    else
+        rline "--sandbox-apptainer: apptainer could not start a session that can run Apptainer:"
+        rline "  ${NEST_ERR:-the probe container failed without saying why}"
+        rline "  User namespaces may be switched off or restricted on this machine:"
+        rline "    sysctl user.max_user_namespaces kernel.unprivileged_userns_clone kernel.apparmor_restrict_unprivileged_userns"
     fi
 }
 
@@ -8420,16 +8654,7 @@ apptainer_nest_args() {
     [ -n "${SANDBOX_APPTAINER:-}" ] || return 0
     [ -z "${SANDBOX_APPARMOR_PROFILE:-}" ] \
         || lwarn "SANDBOX_APPARMOR_PROFILE is not used under the Apptainer runtime: there is no profile to choose"
-    if ! apptainer_nest_resolve; then
-        if [ -n "$NEST_FILTER" ]; then
-            lwarn "--sandbox-apptainer: $NEST_ERR"
-            ldie "  A session is not started without it. The file is put back by: $(launcher_cmd) --sandbox-upgrade"
-        fi
-        lwarn "--sandbox-apptainer: apptainer could not start a session that can run Apptainer:"
-        lwarn "  ${NEST_ERR:-the probe container failed without saying why}"
-        lwarn "  User namespaces may be switched off or restricted on this machine:"
-        ldie "    sysctl user.max_user_namespaces kernel.unprivileged_userns_clone kernel.apparmor_restrict_unprivileged_userns"
-    fi
+    apptainer_nest_resolve || refuse "$(nest_probe_refusal)"
     APT_NESTED=1
     lwarn "--sandbox-apptainer: this session can create user namespaces and mount"
     lwarn "  inside them, so Apptainer runs. The session is still the boundary,"
@@ -8470,42 +8695,52 @@ ns_shared_means() {
     esac
 }
 
+# container_refusal OUT: why a session is not started on what a container
+# said of itself (its pidns=, ipcns= and seccomp= lines), or nothing.
+#
+# The filter is judged with the namespaces because a container is being asked
+# anyway. Apptainer takes a file that says nothing (`{}`) for "no filter" and
+# starts the container without one; the file is in the user's own directory,
+# and a session is never started on the strength of its being there. Only of
+# a container that could read what it was asked for: on a site that mounts
+# no /proc in one, nothing is answered, and that is a container that could
+# not be asked, not a damaged file.
+container_refusal() {
+    local out=$1 pid ipc sec shared
+    pid=$(probe_field "$out" pidns); ipc=$(probe_field "$out" ipcns); sec=$(probe_field "$out" seccomp)
+    if [ -n "$pid" ] && [ -n "$ipc" ] && [ "$sec" != 2 ]; then
+        rline "a container started with the system-call filter is not under it (Seccomp: $sec)."
+        rline "  The filter's file may be damaged: $(filter_path)"
+        rline "  A session is not started without it. The file is put back by: $(launcher_cmd) --sandbox-upgrade"
+        return 0
+    fi
+    shared=$(apptainer_ns_shared "$pid" "$ipc")
+    [ -n "$shared" ] || return 0
+    # No answer, or an empty one: that is not "shared", and is not called so.
+    if [ -z "$pid" ] || [ -z "$ipc" ]; then
+        rline "a container could not be asked which processes it sees, and a session is not started"
+        rline "  on that. What apptainer said:"
+        printf '%s\n' "$out" | grep -v -e '^[[:space:]]*$' -e '^pidns=' -e '^ipcns=' | tail -n 3 | sed 's/^/sandbox:   /'
+        rline "  $(launcher_cmd) --sandbox-doctor checks what this machine's Apptainer will do"
+        return 0
+    fi
+    rline "this machine's Apptainer does not give a container a namespace of its own ($shared):"
+    case "$shared" in
+        ipc) rline "  a session would $(ns_shared_means "$shared") here, and" ;;
+        *)   rline "  a session would $(ns_shared_means "$shared") here and could signal them, and" ;;
+    esac
+    rline "  no option changes that. Its configuration decides it (\`allow pid ns\` and"
+    rline "  \`allow ipc ns\` in apptainer.conf, which only an administrator can set)."
+    rline "  A session is not started without it. $(launcher_cmd) --sandbox-doctor says more"
+}
+
 apptainer_ns_check() {
-    local out shared
+    local out reason
     # shellcheck disable=SC2016  # for the shell in the container to expand
     out=$(let_go; apptainer_container exec "${APPTAINER_FLAGS[@]}" --security "seccomp:$APT_SECCOMP" "$APT_SIF" \
             sh -c 'echo "pidns=$(readlink /proc/self/ns/pid)"; echo "ipcns=$(readlink /proc/self/ns/ipc)"; sed -n "s/^Seccomp:[[:space:]]*/seccomp=/p" /proc/self/status' 2>&1) || true
-    # The filter, while a container is being asked anyway. Apptainer takes a
-    # file that says nothing (`{}`) for "no filter" and starts the container
-    # without one; the file is in the user's own directory, and a session is
-    # never started on the strength of its being there.
-    # Only of a container that could read what it was asked for: on a site
-    # that mounts no /proc in one, nothing is answered, and that is a
-    # container that could not be asked (below), not a damaged file.
-    if [ -n "$(probe_field "$out" pidns)" ] && [ -n "$(probe_field "$out" ipcns)" ] \
-        && [ "$(probe_field "$out" seccomp)" != 2 ]; then
-        lwarn "a container started with the system-call filter is not under it (Seccomp: $(probe_field "$out" seccomp))."
-        lwarn "  The filter's file may be damaged: $(apptainer_state_dir)/seccomp-$(host_arch).json"
-        ldie "  A session is not started without it. The file is put back by: $(launcher_cmd) --sandbox-upgrade"
-    fi
-    shared=$(apptainer_ns_shared "$(probe_field "$out" pidns)" "$(probe_field "$out" ipcns)")
-    [ -n "$shared" ] || return 0
-    # No answer, or an empty one (a site that mounts no /proc in a container
-    # leaves nothing to read): that is not "shared", and is not called so.
-    if [ -z "$(probe_field "$out" pidns)" ] || [ -z "$(probe_field "$out" ipcns)" ]; then
-        lwarn "a container could not be asked which processes it sees, and a session is not started"
-        lwarn "  on that. What apptainer said:"
-        printf '%s\n' "$out" | grep -v -e '^[[:space:]]*$' -e '^pidns=' -e '^ipcns=' | tail -n 3 | sed 's/^/sandbox:   /' >&2
-        ldie "  $(launcher_cmd) --sandbox-doctor checks what this machine's Apptainer will do"
-    fi
-    lwarn "this machine's Apptainer does not give a container a namespace of its own ($shared):"
-    case "$shared" in
-        ipc) lwarn "  a session would $(ns_shared_means "$shared") here, and" ;;
-        *)   lwarn "  a session would $(ns_shared_means "$shared") here and could signal them, and" ;;
-    esac
-    lwarn "  no option changes that. Its configuration decides it (\`allow pid ns\` and"
-    lwarn "  \`allow ipc ns\` in apptainer.conf, which only an administrator can set)."
-    ldie "  A session is not started without it. $(launcher_cmd) --sandbox-doctor says more"
+    reason=$(container_refusal "$out")
+    [ -z "$reason" ] || refuse "$reason"
 }
 
 # --- the session -------------------------------------------------------------
@@ -8784,23 +9019,24 @@ apptainer_doctor() {
         printf '  docker runtime      also set up — a launch that names no runtime uses it\n'
     fi
 
-    if ! v=$(apptainer_version); then
+    # Each row is what the launch's own question came to (the *_refusal
+    # functions), shown with the same tests those are made of.
+    v=$(apptainer_version) || v=''
+    if [ -z "$v" ]; then
         if out=$(singularity_version); then
             printf '  apptainer           NOT INSTALLED — SingularityCE was found (%s), and is not supported\n' "$out"
         else
             printf '  apptainer           NOT INSTALLED\n'
         fi
-        return 1
+    elif apptainer_too_old "$v"; then
+        printf '  apptainer           %s — TOO OLD, the sandbox needs %s or later\n' "$v" "$APPTAINER_MIN"
     fi
+    [ -z "$(apptainer_refusal "$v")" ] || return 1
     out=$(apptainer buildcfg 2>/dev/null)
     libexec=$(probe_field "$out" LIBEXECDIR)
     conf=$(probe_field "$out" APPTAINER_CONF_FILE)
     kind=unprivileged
     [ -z "$libexec" ] || [ ! -e "$libexec/apptainer/bin/starter-suid" ] || kind='setuid starter installed'
-    if version_gt "$APPTAINER_MIN" "$v"; then
-        printf '  apptainer           %s — TOO OLD, the sandbox needs %s or later\n' "$v" "$APPTAINER_MIN"
-        return 1
-    fi
     printf '  apptainer           %s (%s)\n' "$v" "$kind"
 
     # What a module system or a shell profile has exported for Apptainer.
@@ -8821,40 +9057,40 @@ apptainer_doctor() {
         done
     fi
 
-    if [ ! -f "$sif" ]; then
+    if sif_missing; then
         printf '  image               MISSING (%s)\n' "$sif"
         printf '                      install it with: curl -fsSL %s/install/%s.sh | bash -s -- --runtime apptainer\n' "$RAW_BASE" "$AGENT"
         return 1
     fi
     printf '  image               %s\n' "$sif"
-    built=$(sidecar_get installer_version)
-    if [ -n "$built" ] && version_gt "$SIF_OLDEST" "$built"; then
+    built=$(sif_built)
+    if sif_too_old; then
         printf '  image built by      installer v%s — TOO OLD for this launcher; rebuild with %s --sandbox-upgrade\n' "$built" "$(launcher_cmd)"
-        rc=1
-    elif [ -n "$built" ] && version_gt "$SANDBOX_VERSION" "$built"; then
+    elif sif_older; then
         printf '  image built by      installer v%s — older than this launcher; rebuild with %s --sandbox-upgrade\n' "$built" "$(launcher_cmd)"
     else
         printf '  image built by      installer v%s\n' "${built:-unknown (no record beside the image)}"
     fi
-    if [ -n "$(sidecar_get apptainer)" ]; then
+    if sif_has_apptainer; then
         printf '  apptainer in image  yes\n'
     elif [ -n "${SANDBOX_APPTAINER:-}" ]; then
         # What this launch asks for, and is refused for.
         printf '  apptainer in image  NO, and --sandbox-apptainer needs it — add it with: %s --sandbox-upgrade --with-apptainer\n' "$(launcher_cmd)"
-        rc=1
     else
         printf '  apptainer in image  no — add it with: %s --sandbox-upgrade --with-apptainer\n' "$(launcher_cmd)"
     fi
-    if [ -z "$(host_arch)" ]; then
+    if arch_unsupported; then
         printf '  seccomp profile     NONE for this kind of machine\n'
         return 1
     fi
-    profile="$state/seccomp-$(host_arch).json"
-    if [ ! -r "$profile" ]; then
+    profile=$(filter_path)
+    if filter_missing; then
         printf '  seccomp profile     MISSING (%s) — %s --sandbox-upgrade puts it back\n' "$profile" "$(launcher_cmd)"
         return 1
     fi
     printf '  seccomp profile     %s\n' "$profile"
+    # Whatever of the image a launch is refused for: an image too old, above.
+    [ -z "$(image_refusal)" ] || rc=1
 
     agent_apptainer_doctor
 
@@ -8894,6 +9130,13 @@ apptainer_doctor() {
     fi
 
     base=$(session_base)
+    why=$(session_dir_refusal)
+    if [ -n "$why" ]; then
+        # No session can be started, and nothing of what follows can be asked.
+        printf '  session files       REFUSED, and so is every launch:\n'
+        printf '%s\n' "$why" | sed -e 's/^sandbox: //' -e 's/^/                      /'
+        return 1
+    fi
     free=$(df -Pk "$(session_parent)" 2>/dev/null | awk 'NR == 2 { printf "%d", $4 / 1048576 }')
     printf "  session files       %s (%s GB free) — a session's home and /tmp, removed when it ends\n" "$base" "${free:-?}"
     if why=$(session_noexec_note "$(session_parent)"); then
@@ -8915,11 +9158,15 @@ $out"
         *sandbox-probe*) ;;
         *) apptainer_doctor_why "$out"; apptainer_cleanup; return 1 ;;
     esac
+    # The filter and the namespaces: what a launch asks of a container at
+    # every start, of this container's answers. The two rows that follow
+    # show them; whether they fail the report is the launch's own verdict.
+    [ -z "$(container_refusal "$out")" ] || rc=1
     field=$(probe_field "$out" seccomp)
     if [ "$field" = 2 ]; then
         printf '  system-call filter  on\n'
     else
-        printf '  system-call filter  MISSING (Seccomp: %s, expected 2) — a session here would run unfiltered\n' "${field:-unknown}"; rc=1
+        printf '  system-call filter  MISSING (Seccomp: %s, expected 2) — a session here would run unfiltered\n' "${field:-unknown}"
     fi
     field=$(probe_field "$out" capeff)
     case "$field" in ''|*[!0]*) field=held ;; *) field='' ;; esac
@@ -8932,12 +9179,13 @@ $out"
     field=$(apptainer_ns_shared "$(probe_field "$out" pidns)" "$(probe_field "$out" ipcns)")
     if [ -z "$field" ]; then
         printf '  processes           its own: a session sees none of yours\n'
+    elif [ -z "$(probe_field "$out" pidns)" ] || [ -z "$(probe_field "$out" ipcns)" ]; then
+        printf '  processes           COULD NOT BE ASKED — the container did not say which it sees, and a session is not started on that\n'
     else
         case "$field" in
             ipc) printf "  processes           SHARED WITH THIS MACHINE (%s) — a session here would %s\n" "$field" "$(ns_shared_means "$field")" ;;
             *)   printf "  processes           SHARED WITH THIS MACHINE (%s) — a session here would %s, and could signal them\n" "$field" "$(ns_shared_means "$field")" ;;
         esac
-        rc=1
     fi
     # By what connects and what is routed, not by which devices are listed:
     # an idle tunnel device (sit0, tunl0) is in every new network namespace
@@ -8960,7 +9208,7 @@ $out"
     else
         printf "  the host's /sys     WRITABLE (%s) — a session here could end your other processes\n" "${field:-unknown}"; rc=1
     fi
-    if have script && have setsid; then
+    if [ -z "$(terminal_lacks)" ]; then
         printf '  terminal            one of its own\n'
     else
         printf '  terminal            script or setsid is NOT INSTALLED (util-linux) — a session cannot start on a terminal\n'; rc=1
@@ -8993,45 +9241,40 @@ $out"
         printf "  host services       refused — this machine's own addresses are out of reach (--sandbox-host-services allows them)\n"
     fi
 
-    # The GPU, whatever the host shows, as under Docker.
-    if gpu_is_wsl; then APT_GPU_WSL=1; else APT_GPU_WSL=''; fi
-    if apptainer_gpu_probe 1; then
-        names=$GPU_NAMES
-        if [ -n "${SANDBOX_NO_GPU:-}" ]; then
-            if apptainer_gpu_probe ''; then
-                printf '  gpu                 %s — CANNOT BE LEFT OUT: this installation gives every container the GPU\n' "$names"
-                rc=1
-            else
-                printf '  gpu                 %s — left out, SANDBOX_NO_GPU is set\n' "$names"
-            fi
-        elif nvidia_on_host || [ -n "${SANDBOX_GPU:-}" ]; then
-            printf '  gpu                 %s — passed through\n' "$names"
-        else
-            printf '  gpu                 %s — pass it with --sandbox-gpu\n' "$names"
-        fi
-    elif nvidia_on_host; then
-        printf '  gpu                 an NVIDIA driver is on this host, but apptainer cannot pass it\n'
-        printf '                      through (%s)\n' "${GPU_PROBE_ERR:-no GPU was visible inside the container}"
-        # Asked for by name, it is what a launch is refused for.
-        [ -z "${SANDBOX_GPU:-}" ] || rc=1
-    elif [ -n "${SANDBOX_GPU:-}" ]; then
-        printf '  gpu                 NONE, and --sandbox-gpu asks for one (%s)\n' "${GPU_PROBE_ERR:-no GPU was visible inside the container}"
-        rc=1
-    else
-        printf '  gpu                 none\n'
-    fi
+    # The GPU, whatever the host shows, as under Docker: by the launch's own
+    # reading of it, taken further where the host shows no driver.
+    apptainer_gpu_look all
+    [ -z "$(gpu_refusal)" ] || rc=1
+    case "$GPU_IS" in
+        forced) printf '  gpu                 %s — CANNOT BE LEFT OUT: this installation gives every container the GPU\n' "$GPU_NAMES" ;;
+        off)    printf '  gpu                 %s — left out, SANDBOX_NO_GPU is set\n' "$GPU_NAMES" ;;
+        on)     printf '  gpu                 %s — passed through\n' "$GPU_NAMES" ;;
+        offer)  printf '  gpu                 %s — pass it with --sandbox-gpu\n' "$GPU_NAMES" ;;
+        failed) printf '  gpu                 an NVIDIA driver is on this host, but apptainer cannot pass it\n'
+                printf '                      through (%s)\n' "${GPU_PROBE_ERR:-no GPU was visible inside the container}" ;;
+        wanted) # Asked for by name, and not there: what a launch is refused for.
+                if nvidia_on_host; then
+                    printf '  gpu                 an NVIDIA driver is on this host, but apptainer cannot pass it\n'
+                    printf '                      through (%s)\n' "${GPU_PROBE_ERR:-no GPU was visible inside the container}"
+                else
+                    printf '  gpu                 NONE, and --sandbox-gpu asks for one (%s)\n' "${GPU_PROBE_ERR:-no GPU was visible inside the container}"
+                fi ;;
+        *)      printf '  gpu                 none\n' ;;
+    esac
     APT_GPU_WSL=''
 
+    # Nesting. What a launch that asks for it is refused for fails the
+    # report (nest_refusal, and the probe when it is asked for); a filter
+    # for it that is damaged does whether it is asked for or not.
+    [ -z "$(nest_refusal)" ] || rc=1
     if ! host_has_fuse; then
         printf '  nested containers   UNAVAILABLE — this machine has no /dev/fuse\n'
-        [ -z "${SANDBOX_APPTAINER:-}" ] || rc=1
     elif apptainer_nest_resolve; then
         printf '  nested containers   ok — run Apptainer with --sandbox-apptainer\n'
     else
         printf '  nested containers   UNAVAILABLE (%s)\n' "${NEST_ERR:-the probe failed without saying why}"
-        if [ -n "$NEST_FILTER" ]; then rc=1
-        else printf '                      are user namespaces switched off or restricted on this machine?\n'; fi
-        [ -z "${SANDBOX_APPTAINER:-}" ] || rc=1
+        [ -n "$NEST_FILTER" ] || printf '                      are user namespaces switched off or restricted on this machine?\n'
+        if [ -n "$NEST_FILTER" ] || [ -n "${SANDBOX_APPTAINER:-}" ]; then rc=1; fi
     fi
     apptainer_cleanup
     return "$rc"
@@ -9351,30 +9594,28 @@ delete_profile() {
 # What --sandbox-ro or --sandbox-rw would mount, or why it would refuse.
 # Reported, never fatal: doctor is for finding out.
 doctor_host_mounts() {
-    local mode=$1 given src reason note label other nl
+    local mode=$1 given src reason note label other
     shift
-    nl='
-'
     if [ "$mode" = ro ]; then label='read-only mount '; other=rw; else label='read-write mount'; other=ro; fi
     for given in "$@"; do
-        if ! src=$(resolve_host_path "$given"); then
-            printf '  %s    %s REFUSED — does not exist (or cannot be entered)\n' "$label" "$given"
-            DOCTOR_REFUSED=1
-            continue
-        fi
-        reason=$(host_mount_check "$mode" "$src")
+        # As a launch takes it (host_mount_look), so that what is refused
+        # there is what is shown as refused here.
+        host_mount_look "$mode" "$given"
+        src=$HM_SRC; reason=''
+        case "$HM_IS" in
+            missing)
+                printf '  %s    %s REFUSED — does not exist (or cannot be entered)\n' "$label" "$given"
+                DOCTOR_REFUSED=1
+                continue ;;
+            refused) reason=$HM_WHY ;;
+            # Under the Apptainer runtime, where what a launch refuses fails
+            # the report. Docker's report is v1.8.1's, which showed the path
+            # once for each flag.
+            both) [ "$RUNTIME" != apptainer ] || reason="is also given to --sandbox-$other; pick one" ;;
+        esac
         # And what the Apptainer runtime refuses besides: a path that takes
         # in the sandbox's own files.
         if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then reason=$(apptainer_mount_refusal "$src"); fi
-        # One path in both modes, which a launch refuses to settle. Under
-        # the Apptainer runtime, where what a launch refuses fails the
-        # report; Docker's report is v1.8.1's.
-        if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then
-            case "$DOCTOR_SEEN" in
-                *"$nl$other:$src$nl"*) reason="is also given to --sandbox-$other; pick one" ;;
-            esac
-            DOCTOR_SEEN="$DOCTOR_SEEN$nl$mode:$src$nl"
-        fi
         if [ -n "$reason" ]; then
             printf '  %s    %s REFUSED — %s\n' "$label" "$given" "$reason"
             DOCTOR_REFUSED=1
@@ -9410,7 +9651,7 @@ doctor() {
     printf '  launcher version    %s (%s)\n' "$SANDBOX_VERSION" "$(launcher_self)"
     printf '  user / uid          %s / %s\n' "$(sandbox_user)" "$(id -u)"
     printf '  login profile       %s\n' "${SANDBOX_PROFILE:-default}"
-    DOCTOR_REFUSED=''; DOCTOR_SEEN=''
+    DOCTOR_REFUSED=''; HOST_MOUNT_SEEN=''
     reason=$(workdir_refusal)
     if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then
         reason=$(apptainer_mount_refusal "$(host_workdir)")

@@ -1567,6 +1567,21 @@ $TESTDIR/elsewhere/secret" launch --sandbox-runtime=apptainer --sandbox-ro "$TES
     assert_status 1
     assert_output_contains 'exists and is not a directory of yours'
     refute_container
+    # A file at the name is no directory either.
+    mkdir -p "$TESTDIR/squat2"
+    : > "$TESTDIR/squat2/agent-sandbox-$(id -u)"
+    SANDBOX_SESSION_DIR="$TESTDIR/squat2" launch --sandbox-runtime=apptainer
+    assert_status 1
+    assert_output_contains 'exists and is not a directory of yours'
+    refute_container
+    # One that is there and is one's own is used, and closed to others.
+    mkdir -p "$TESTDIR/own/agent-sandbox-$(id -u)"
+    chmod 755 "$TESTDIR/own/agent-sandbox-$(id -u)"
+    SANDBOX_SESSION_DIR="$TESTDIR/own" launch --sandbox-runtime=apptainer
+    assert_success
+    assert_session
+    [ "$(stat -c '%a' "$TESTDIR/own/agent-sandbox-$(id -u)" 2>/dev/null || stat -f '%Lp' "$TESTDIR/own/agent-sandbox-$(id -u)")" = 700 ] \
+        || fail_with "the session directory was left open to others"
 }
 
 # ---------------------------------------------------------------------------
@@ -3405,4 +3420,119 @@ EOF
     stage_docker
     launch --sandbox-ro "$TESTDIR/data" --sandbox-rw "$TESTDIR/data" --sandbox-doctor
     refute_output_contains 'REFUSED'
+}
+
+# refused_by_both WHAT [args...]: with the environment as it is, the launch is
+# refused, and the report for the same launch does not end 0 either.
+refused_by_both() {
+    local what=$1 said
+    shift
+    launch --sandbox-runtime=apptainer "$@"
+    [ "$status" -ne 0 ] || fail_with "$what: the launch was not refused, and the case proves nothing"
+    refute_session
+    said=$output
+    launch --sandbox-runtime=apptainer "$@" --sandbox-doctor
+    [ "$status" -ne 0 ] || fail_with "$what: the launch is refused ($(printf '%s' "$said" | tail -1)), and the report for it ended 0"
+}
+
+@test "doctor: wherever a launch is refused before a session starts, the report for that launch does not end 0" {
+    # The two were worked out apart, and each review found another setting
+    # that a launch refused and doctor let through. Each is one function
+    # now, asked by both; this is every such refusal the stand-in can stage,
+    # one after another, asked of both.
+    local uid; uid=$(id -u)
+    mkdir -p "$TESTDIR/data" "$TESTDIR/squat" "$TESTDIR/a,b" "$STATE/claude-config/tmp"
+
+    # The runtime and the image.
+    FAKE_APPTAINER='' refused_by_both "no Apptainer"
+    FAKE_APPTAINER='' FAKE_SINGULARITY=1 refused_by_both "SingularityCE in its place"
+    FAKE_APPTAINER_VERSION=1.1.9 refused_by_both "an Apptainer too old"
+    SANDBOX_FAKE_UNAME_M=riscv64 refused_by_both "a machine there is no filter for"
+    SANDBOX_FAKE_UNAME_S=Darwin refused_by_both "macOS"
+    stage claude 1.0.0
+    refused_by_both "an image too old for the launcher"
+    stage claude
+    mv "$STATE/seccomp-amd64.json" "$TESTDIR/filter.kept"
+    refused_by_both "no filter file"
+    mv "$TESTDIR/filter.kept" "$STATE/seccomp-amd64.json"
+    mv "$STATE/claude.sif" "$TESTDIR/sif.kept"
+    refused_by_both "no image"
+    mv "$TESTDIR/sif.kept" "$STATE/claude.sif"
+
+    # Settings, the project and the mounts.
+    SANDBOX_DOCKER=1 refused_by_both "the other runtime's setting"
+    SANDBOX_WORKDIR=/opt refused_by_both "a working directory that is refused"
+    refused_by_both "a path that is not there" --sandbox-ro "$TESTDIR/not-there"
+    refused_by_both "one path given to both flags" --sandbox-ro "$TESTDIR/data" --sandbox-rw "$TESTDIR/data"
+    refused_by_both "a mount that takes in the logins" --sandbox-ro "$HOME/.local/share"
+    refused_by_both "the home directory, writable" --sandbox-rw "$HOME"
+    cd "$STATE/claude-config"
+    refused_by_both "a project inside a login"
+    cd "$PROJECT"
+
+    # Where a session's own files are kept.
+    SANDBOX_SESSION_DIR=relative/dir refused_by_both "a relative session directory"
+    SANDBOX_SESSION_DIR="$STATE/claude-config/tmp" refused_by_both "a session directory inside a login"
+    SANDBOX_SESSION_DIR="$TESTDIR/a,b" refused_by_both "a session directory Apptainer cannot be given"
+    SANDBOX_SESSION_DIR="$TESTDIR/nowhere" refused_by_both "a session directory that is not there"
+    ln -s "$TESTDIR/data" "$TESTDIR/squat/agent-sandbox-$uid"
+    SANDBOX_SESSION_DIR="$TESTDIR/squat" refused_by_both "a session directory that is somebody else's"
+
+    # What a container says of itself.
+    FAKE_APPTAINER_PROBE_SECCOMP=0 refused_by_both "a filter that is not in force"
+    if [ -r /proc/self/ns/pid ]; then
+        FAKE_APPTAINER_HOST_PIDNS=1 refused_by_both "the host's processes"
+        FAKE_APPTAINER_HOST_IPCNS=1 refused_by_both "the host's IPC"
+        FAKE_APPTAINER_HOST_PIDNS=unread refused_by_both "a container that cannot say"
+    fi
+    FAKE_APPTAINER_RUN_ERR='container creation failed' refused_by_both "no container starts"
+
+    # What the launch asks for and cannot have.
+    refused_by_both "nesting with no Apptainer in the image" --sandbox-apptainer
+    refused_by_both "a GPU that is not there" --sandbox-gpu
+    SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_APPTAINER_GPUS='NVIDIA A' FAKE_APPTAINER_ALWAYS_NV=1 \
+        refused_by_both "a GPU that cannot be left out" --sandbox-no-gpu
+    stage claude "$(tr -d ' \n' < "$REPO_ROOT/VERSION")" 1
+    SANDBOX_FAKE_DEV_FUSE=no refused_by_both "nesting with no /dev/fuse" --sandbox-apptainer
+    FAKE_APPTAINER_NO_USERNS=1 refused_by_both "nesting on a machine that will not" --sandbox-apptainer
+    stage claude
+
+    # The login.
+    mkdir -p "$STATE/claude-shared"
+    rm -rf "$STATE/claude-shared/plans"
+    ln -s "$TESTDIR/data" "$STATE/claude-shared/plans"
+    refused_by_both "a link where a shared directory belongs"
+    rm "$STATE/claude-shared/plans"
+
+    # The proxy.
+    FAKE_APPTAINER_PROXY_RC=70 refused_by_both "a proxy that does not start"
+
+    # And with none of it, both go ahead.
+    launch --sandbox-runtime=apptainer
+    assert_success
+    assert_session
+    launch --sandbox-runtime=apptainer --sandbox-doctor
+    doctor_passes
+    # A reason is what a *_refusal printed, and nothing a program it ran
+    # said on its error stream: with a library named in the caller's
+    # LD_PRELOAD that is not there, the loader says so for every program
+    # that is started, and that was once read as a refusal.
+    LD_PRELOAD="$TESTDIR/not-there.so" launch --sandbox-runtime=apptainer
+    assert_success
+    assert_session
+    LD_PRELOAD="$TESTDIR/not-there.so" launch --sandbox-runtime=apptainer --sandbox-doctor
+    doctor_passes
+}
+
+@test "doctor: a session directory no launch can use, and a container that cannot say what it sees, are rows of their own" {
+    SANDBOX_SESSION_DIR=relative/dir launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  session files       REFUSED, and so is every launch:'
+    assert_output_contains '                      SANDBOX_SESSION_DIR has to be an absolute path, and is "relative/dir"'
+    refute_container
+    has_ns
+    FAKE_APPTAINER_HOST_PIDNS=unread launch --sandbox-runtime=apptainer --sandbox-doctor
+    assert_status 1
+    assert_output_contains '  processes           COULD NOT BE ASKED — the container did not say which it sees, and a session is not started on that'
+    refute_output_contains 'SHARED WITH THIS MACHINE'
 }
