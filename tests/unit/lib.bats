@@ -43,6 +43,37 @@ teardown() { common_teardown; }
     ! no_login_dir "$home/.local/share/agent-sandbox/apptainer/claude-config" || fail_with "a login in its usual place"
 }
 
+@test "own_dir: a directory of one's own and no link to one, by one question of the file system" {
+    mkdir -p "$TESTDIR/mine"
+    : > "$TESTDIR/file"
+    ln -s "$TESTDIR/mine" "$TESTDIR/link"
+    ln -s "$TESTDIR/nothing" "$TESTDIR/dangling"
+    own_dir "$TESTDIR/mine" || fail_with "a directory of one's own"
+    ! own_dir "$TESTDIR/link" || fail_with "a link to a directory of one's own was taken for one"
+    ! own_dir "$TESTDIR/file" || fail_with "a file"
+    ! own_dir "$TESTDIR/dangling" || fail_with "a link to nothing"
+    ! own_dir "$TESTDIR/nothing" || fail_with "nothing at all"
+    # Somebody else's: the root directory is root's.
+    [ "$(id -u)" -eq 0 ] || ! own_dir / || fail_with "a directory of root's was taken for one's own"
+    # GNU stat names the kind of file in the user's language.
+    LC_ALL=fr_FR.UTF-8 LANG=fr_FR.UTF-8 LANGUAGE=fr own_dir "$TESTDIR/mine" || fail_with "in another language"
+
+    # One question. Asked as three (`-L`, then `-d`, then `-O`), somebody
+    # else's directory at a name in /tmp can be a link to one of ours by the
+    # third, and no test can stage that moment: what can be held is that the
+    # function asks once, and that nothing asks the old way.
+    local body
+    body=$(declare -f own_dir)
+    [ "$(printf '%s\n' "$body" | grep -c 'stat ')" -eq 1 ] || fail_with "own_dir looks more than once: $body"
+    case "$body" in
+        *'[ -'[A-Za-z]' '*|*'[ ! -'[A-Za-z]' '*|*'test -'*) fail_with "own_dir asks the file system a second question: $body" ;;
+    esac
+    ! grep -n -e '\[ ! -O ' -e '\[ -O ' "$REPO_ROOT/src/lib/common.sh" "$REPO_ROOT/src/assets/launcher-apptainer.sh" \
+        || fail_with "a directory's owner is asked apart from its kind"
+    grep -q 'own_dir "\$base" \\$' "$REPO_ROOT/src/assets/launcher-apptainer.sh" || fail_with "the session directory is not asked through own_dir"
+    grep -q 'own_dir "\$dir" \\$' "$REPO_ROOT/src/lib/common.sh" || fail_with "the build directory is not asked through own_dir"
+}
+
 @test "version_gt: basic ordering" {
     version_gt 1.2.0 1.1.9
     version_gt 2.0.0 1.99.99

@@ -103,6 +103,27 @@ path_mode() { stat -L -c '%a' "$1" 2>/dev/null || stat -L -f '%Lp' "$1" 2>/dev/n
 # (path_mode), since a link's own is 777 whatever it leads to.
 mode_private() { case "$1" in 700|[0-7]700) return 0 ;; *) return 1 ;; esac; }
 
+# True when $1 is a directory of this user's own, and not a link to one.
+#
+# One question of the file system, for the name itself and not for what it
+# leads to. Asked as three (`-L`, `-d`, `-O`), with a name in /tmp that
+# anybody could have made first, another user's directory could be a link to
+# one of ours by the third: on a machine whose kernel follows such a link
+# (fs.protected_symlinks=0), a session's own files, the script its terminal
+# runs among them, would then be kept wherever that user points the link
+# next. A directory that is ours cannot be taken away or renamed by anybody
+# else where the directory it is in has the sticky bit, as /tmp has.
+#
+# In the C locale: GNU stat writes the kind of file in the user's language.
+own_dir() {
+    local got
+    got=$(LC_ALL=C stat -c '%u %F' "$1" 2>/dev/null) || got=$(LC_ALL=C stat -f '%u %HT' "$1" 2>/dev/null) || return 1
+    case "$got" in
+        "$(id -u) directory"|"$(id -u) Directory") return 0 ;;
+    esac
+    return 1
+}
+
 # What a container says about itself, from inside. One answer a line. The
 # installer asks it of a trial container and the launcher's doctor of a
 # session's; `sysfs=` is read by doctor alone.

@@ -80,7 +80,7 @@ setting() { grep "^$2=" "$1"; }
 # in. A rule that is still written twice is compared as before.
 
 SHARED="$REPO_ROOT/src/lib/shared.sh"
-SHARED_FUNCTIONS='profile_valid host_arch sif_path sidecar_get apptainer_version singularity_version path_mode mode_private apptainer_probe_script probe_field path_within'
+SHARED_FUNCTIONS='profile_valid host_arch sif_path sidecar_get apptainer_version singularity_version path_mode mode_private own_dir apptainer_probe_script probe_field path_within'
 SHARED_SETTINGS='APPTAINER_MIN APPTAINER_FLAGS'
 
 # Every file under src/ that defines the shell function, or sets the

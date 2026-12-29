@@ -1311,25 +1311,49 @@ host_mount_note() {
 # mounted once, and one given in both modes is refused rather than settled by
 # whichever docker happens to apply last.
 HOST_MOUNT_SEEN=''
-add_host_mounts() {
-    local mode=$1 given src reason note other label nl
-    shift
-    nl='
+
+# host_mount_look MODE GIVEN: one path given to --sandbox-ro or --sandbox-rw,
+# as a launch takes it and as doctor reports it. Into HM_SRC, the path it
+# resolves to, and HM_IS:
+#
+#   ok       it is mounted in MODE
+#   missing  it is not there, or cannot be entered: refused, since docker
+#            would make the path on the host as root's directory and mount that
+#   refused  it may not be mounted in MODE, for HM_WHY (host_mount_check)
+#   both     it is given to the other flag as well: refused, and not settled
+#            by whichever comes last
+#   again    it was given to this flag already, and is mounted once
+#
+# HOST_MOUNT_SEEN carries "mode:path" from one call to the next.
+HM_SRC=''; HM_IS=ok; HM_WHY=''
+host_mount_look() {
+    local mode=$1 given=$2 other=ro nl='
 '
+    [ "$mode" != ro ] || other=rw
+    HM_SRC=''; HM_IS=ok; HM_WHY=''
+    if ! HM_SRC=$(resolve_host_path "$given"); then HM_IS=missing; return 0; fi
+    HM_WHY=$(host_mount_check "$mode" "$HM_SRC")
+    if [ -n "$HM_WHY" ]; then HM_IS=refused; return 0; fi
+    case "$HOST_MOUNT_SEEN" in
+        *"$nl$mode:$HM_SRC$nl"*) HM_IS=again; return 0 ;;
+        *"$nl$other:$HM_SRC$nl"*) HM_IS=both; return 0 ;;
+    esac
+    HOST_MOUNT_SEEN="$HOST_MOUNT_SEEN$nl$mode:$HM_SRC$nl"
+}
+
+add_host_mounts() {
+    local mode=$1 given src note other label
+    shift
     if [ "$mode" = ro ]; then other=rw; label=read-only; else other=ro; label=read-write; fi
     for given in "$@"; do
-        if ! src=$(resolve_host_path "$given"); then
-            # Refuse rather than let docker create the path on the host as a
-            # root-owned directory and mount that.
-            ldie "--sandbox-$mode: $given does not exist (or cannot be entered)"
-        fi
-        reason=$(host_mount_check "$mode" "$src")
-        [ -z "$reason" ] || ldie "--sandbox-$mode: $reason"
-        case "$HOST_MOUNT_SEEN" in
-            *"$nl$mode:$src$nl"*) continue ;;
-            *"$nl$other:$src$nl"*) ldie "--sandbox-$mode: $src is also given to --sandbox-$other; pick one" ;;
+        host_mount_look "$mode" "$given"
+        src=$HM_SRC
+        case "$HM_IS" in
+            missing) ldie "--sandbox-$mode: $given does not exist (or cannot be entered)" ;;
+            refused) ldie "--sandbox-$mode: $HM_WHY" ;;
+            both)    ldie "--sandbox-$mode: $src is also given to --sandbox-$other; pick one" ;;
+            again)   continue ;;
         esac
-        HOST_MOUNT_SEEN="$HOST_MOUNT_SEEN$nl$mode:$src$nl"
         lwarn "$label: $src"
         note=$(host_mount_note "$mode" "$src")
         if [ -n "$note" ]; then
@@ -1728,30 +1752,28 @@ delete_profile() {
 # What --sandbox-ro or --sandbox-rw would mount, or why it would refuse.
 # Reported, never fatal: doctor is for finding out.
 doctor_host_mounts() {
-    local mode=$1 given src reason note label other nl
+    local mode=$1 given src reason note label other
     shift
-    nl='
-'
     if [ "$mode" = ro ]; then label='read-only mount '; other=rw; else label='read-write mount'; other=ro; fi
     for given in "$@"; do
-        if ! src=$(resolve_host_path "$given"); then
-            printf '  %s    %s REFUSED — does not exist (or cannot be entered)\n' "$label" "$given"
-            DOCTOR_REFUSED=1
-            continue
-        fi
-        reason=$(host_mount_check "$mode" "$src")
+        # As a launch takes it (host_mount_look), so that what is refused
+        # there is what is shown as refused here.
+        host_mount_look "$mode" "$given"
+        src=$HM_SRC; reason=''
+        case "$HM_IS" in
+            missing)
+                printf '  %s    %s REFUSED — does not exist (or cannot be entered)\n' "$label" "$given"
+                DOCTOR_REFUSED=1
+                continue ;;
+            refused) reason=$HM_WHY ;;
+            # Under the Apptainer runtime, where what a launch refuses fails
+            # the report. Docker's report is v1.8.1's, which showed the path
+            # once for each flag.
+            both) [ "$RUNTIME" != apptainer ] || reason="is also given to --sandbox-$other; pick one" ;;
+        esac
         # And what the Apptainer runtime refuses besides: a path that takes
         # in the sandbox's own files.
         if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then reason=$(apptainer_mount_refusal "$src"); fi
-        # One path in both modes, which a launch refuses to settle. Under
-        # the Apptainer runtime, where what a launch refuses fails the
-        # report; Docker's report is v1.8.1's.
-        if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then
-            case "$DOCTOR_SEEN" in
-                *"$nl$other:$src$nl"*) reason="is also given to --sandbox-$other; pick one" ;;
-            esac
-            DOCTOR_SEEN="$DOCTOR_SEEN$nl$mode:$src$nl"
-        fi
         if [ -n "$reason" ]; then
             printf '  %s    %s REFUSED — %s\n' "$label" "$given" "$reason"
             DOCTOR_REFUSED=1
@@ -1787,7 +1809,7 @@ doctor() {
     printf '  launcher version    %s (%s)\n' "$SANDBOX_VERSION" "$(launcher_self)"
     printf '  user / uid          %s / %s\n' "$(sandbox_user)" "$(id -u)"
     printf '  login profile       %s\n' "${SANDBOX_PROFILE:-default}"
-    DOCTOR_REFUSED=''; DOCTOR_SEEN=''
+    DOCTOR_REFUSED=''; HOST_MOUNT_SEEN=''
     reason=$(workdir_refusal)
     if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then
         reason=$(apptainer_mount_refusal "$(host_workdir)")

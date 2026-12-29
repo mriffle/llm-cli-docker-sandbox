@@ -250,7 +250,7 @@ into both (`# @include`). Those two files hold definitions only, because
 they arrive above a launcher's last line and inside an installer. In bash:
 `APPTAINER_MIN`, `APPTAINER_FLAGS`, `apptainer_version`,
 `singularity_version`, `sidecar_get`, `probe_field`, `sif_path`,
-`mode_private`, `path_mode`, `host_arch`, `apptainer_probe_script`,
+`mode_private`, `path_mode`, `own_dir`, `host_arch`, `apptainer_probe_script`,
 `profile_valid`, `path_within`. In PowerShell: `Get-SandboxUser`, `Get-NameHash`,
 `Get-VolumeUser`, `Get-ImageUser`, `Compare-SandboxVersion`,
 `Get-PowerShellVersion`, `Get-PwshVersion`, `MinPowerShell`,
@@ -1145,9 +1145,29 @@ beside the one in the bash file:
   ends as v1.8.1's did. The round after found three more of what the launch
   itself asks for: `--sandbox-apptainer` with no Apptainer in the image or
   on a machine that will not nest, `--sandbox-gpu` with no GPU, and one path
-  given to both mount flags. Until doctor and a launch decide from one
-  function each (the plan's section 12), a refusal added to a launch is
-  added to doctor in the same commit.
+  given to both mount flags. Each time the cause was the same: doctor worked
+  out again, in its own words, what the launch had decided. After v1.9.0
+  each thing a launch is refused for before a session starts is one
+  function, named `*_refusal`, that prints what the launch says or nothing
+  (`apptainer_refusal`, `image_refusal`, `terminal_refusal`,
+  `session_dir_refusal`, `nest_refusal`, `container_refusal`, `gpu_refusal`;
+  `apptainer_gpu_look` and `host_mount_look` for the two that decide more
+  than yes or no). The launch stops at the first that says something, and
+  doctor's status is theirs: its rows show the detail with the same small
+  tests (`sif_missing`, `sif_too_old`, `terminal_lacks`) and set no status of
+  their own for these. **A new refusal is a new such function, called by
+  both, with a line in the test that sweeps them** ("wherever a launch is
+  refused…" in `apptainer-launcher.bats`). Two things met on the way: a
+  function that asks whether there is a terminal cannot ask inside `$( )`,
+  where its output is a pipe, so the caller asks and hands the answer over;
+  and a helper must not take a name the Docker path has (`image_has_apptainer`
+  did, and a Docker launch then said Apptainer's words: the parity file
+  caught it within the minute). And a third: a function whose answer is
+  read from its output must not have its error stream read with it. The
+  first version ended each `*_refusal` in `2>&1`, to catch `lwarn`, and so
+  caught whatever a program it ran said there: with a missing library in
+  the caller's `LD_PRELOAD`, the loader's complaint was a reason, and every
+  launch was refused. They write with `rline`, to their output alone.
 - **In node, `socket.connect`'s error comes to its callback.** The proxy
   read the source address in that callback without looking at the argument,
   so a question that had failed was answered "from elsewhere", which lets
@@ -1280,6 +1300,18 @@ beside the one in the bash file:
   `//usr` was mirrored where `/usr` falls back to `/workspace`, and
   `//usr/share` was a second identity for one project. In v1.8.1 too. Every
   physical path goes through `one_root`.
+- **Whether a directory is yours is one question, not three.** A session's
+  files are kept in `/tmp/agent-sandbox-<uid>`, a name anybody on the machine
+  can make first, and one that was there already was checked with `-L`, then
+  `-d`, then `-O`. The last two follow a link: another user's directory at
+  the first test could be a link to one of ours by the third, and where the
+  kernel follows such a link (`fs.protected_symlinks=0`) the session's own
+  files, the script its terminal runs among them, were then wherever that
+  user pointed the link next. `own_dir` asks once, of the name itself (one
+  `stat`, in the C locale, since GNU stat names the kind of file in the
+  user's language), for the session directory and for the installer's build
+  directory. No test can stage the moment between two questions: what is
+  held is that the function asks once and that nothing asks the old way.
 - **The installer asks its question of `/dev/tty`, never of its input.**
   Under `curl | bash` the input is the script. So a test that pipes `y` or
   `n` into it answers nothing: three purge tests did, one of them held

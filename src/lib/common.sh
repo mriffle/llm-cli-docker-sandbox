@@ -1319,10 +1319,10 @@ build_begin() {
     esac
     if ! mkdir -m 700 "$dir" 2>/dev/null; then
         # Somebody else's file at a name anybody could have guessed is not
-        # something to build in.
-        if [ -L "$dir" ] || [ ! -d "$dir" ] || [ ! -O "$dir" ]; then
-            die "$dir exists and is not a directory of yours; remove it, or point SANDBOX_APPTAINER_TMPDIR at another local directory"
-        fi
+        # something to build in. Asked in one question (own_dir): between
+        # two, the answer can be changed.
+        own_dir "$dir" \
+            || die "$dir exists and is not a directory of yours; remove it, or point SANDBOX_APPTAINER_TMPDIR at another local directory"
         pid=$(cat "$dir/pid" 2>/dev/null || printf '')
         case "$pid" in ''|*[!0-9]*) pid='' ;; esac
         if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
