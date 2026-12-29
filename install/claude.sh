@@ -6807,10 +6807,8 @@ host_mount_note() {
     fi
 }
 
-# Appends MODE's mounts for the paths that follow. HOST_MOUNT_SEEN carries
-# "mode:path" lines across both calls, so a path given twice in one mode is
-# mounted once, and one given in both modes is refused rather than settled by
-# whichever docker happens to apply last.
+# "mode:path" lines: every path host_mount_look has taken so far, in both
+# modes, which is how it knows one that is given twice.
 HOST_MOUNT_SEEN=''
 
 # host_mount_look MODE GIVEN: one path given to --sandbox-ro or --sandbox-rw,
@@ -6824,8 +6822,6 @@ HOST_MOUNT_SEEN=''
 #   both     it is given to the other flag as well: refused, and not settled
 #            by whichever comes last
 #   again    it was given to this flag already, and is mounted once
-#
-# HOST_MOUNT_SEEN carries "mode:path" from one call to the next.
 HM_SRC=''; HM_IS=ok; HM_WHY=''
 host_mount_look() {
     local mode=$1 given=$2 other=ro nl='
@@ -6842,6 +6838,7 @@ host_mount_look() {
     HOST_MOUNT_SEEN="$HOST_MOUNT_SEEN$nl$mode:$HM_SRC$nl"
 }
 
+# Appends MODE's mounts for the paths that follow.
 add_host_mounts() {
     local mode=$1 given src note other label
     shift
@@ -7056,8 +7053,14 @@ docker_hint() {
 # says, in the launcher's voice, or nothing. A launch stops at the first that
 # says something. Doctor asks the same functions for its status, and what it
 # shows in a row of its own it works out with the same small tests
-# (apptainer_too_old, sif_missing and the like): nothing a launch is refused
-# for is decided a second time there.
+# (apptainer_too_old, sif_missing and the like).
+#
+# Three are not asked that way. Doctor fails for a machine without `script`
+# or `setsid` wherever it is run (terminal_lacks), where a launch is refused
+# only at a terminal (terminal_refusal). Whether nesting works is one probe,
+# and doctor and the launch each read what it left (NEST_FILTER, NEST_ERR). And
+# that a filesystem gives no locks is found by taking one: both begin a
+# session (apptainer_session_begin), and end there with the same words.
 
 # A line of a reason, in the launcher's voice, on the output a *_refusal is
 # read from. Never its error stream: whatever a program it runs says there
@@ -7193,8 +7196,10 @@ private_dir() {
 }
 
 # Overridden by each launcher: STATE_DIRS and CONFIG_DIR for the login this
-# launch uses; what else it keeps beside the logins; the binds a session
-# gets; and what has to be done before one.
+# launch uses, and in KEPT_DIRS what else it keeps beside the logins; the
+# binds a session gets; and what has to be done before one.
+STATE_DIRS=()
+KEPT_DIRS=()
 # shellcheck disable=SC2317
 set_state_dirs() { :; }
 # shellcheck disable=SC2317
@@ -7210,10 +7215,39 @@ apptainer_login_status() { :; }
 # shellcheck disable=SC2317
 agent_apptainer_doctor() { :; }
 
+# Why the directory $1 can be neither used nor made: a link that leads to no
+# directory from here (scratch space that is not mounted, a far end that is
+# closed), or something that is no directory. Nothing where it is there, or
+# only not there yet.
+login_dir_refusal() {
+    local dir=$1 far
+    if [ -d "$dir" ]; then return 0; fi
+    if [ -L "$dir" ]; then
+        far=$(link_trail "$(resolve_host_path "${dir%/*}")" "${dir##*/}" | tail -n 1)
+        rline "$dir is a link to $far,"
+        rline "  and no directory can be reached there from this machine. If it is on storage that"
+        rline "  is not mounted, mount it and launch again. Removing the link starts an empty one"
+        rline "  in its place, and leaves whatever it leads to where it is"
+    elif [ -e "$dir" ]; then
+        rline "$dir is not a directory, and has to be one. Move it away and launch again"
+    fi
+}
+
+# The first of this launch's directories that is so.
+login_dirs_refusal() {
+    local dir why
+    for dir in "${STATE_DIRS[@]}" "${KEPT_DIRS[@]}"; do
+        why=$(login_dir_refusal "$dir")
+        [ -z "$why" ] || { printf '%s\n' "$why"; return 0; }
+    done
+}
+
 # Says which login this session uses, every time, and makes a profile that
 # is new, out loud: the same words as under Docker, for the same reason.
 ensure_login_dirs() {
-    local dir new=''
+    local dir new='' reason
+    reason=$(login_dirs_refusal)
+    [ -z "$reason" ] || refuse "$reason"
     private_dir "$(apptainer_state_dir)"
     for dir in "${STATE_DIRS[@]}"; do
         if [ ! -d "$dir" ] && [ -n "${SANDBOX_PROFILE:-}" ] && [ "$dir" = "$CONFIG_DIR" ]; then
@@ -9096,7 +9130,9 @@ apptainer_doctor() {
 
     for dir in "${STATE_DIRS[@]}"; do
         if [ ! -d "$dir" ]; then
-            if [ -n "${SANDBOX_PROFILE:-}" ] && [ "$dir" = "$CONFIG_DIR" ]; then
+            if [ -n "$(login_dir_refusal "$dir")" ]; then
+                printf '  login directory     %s CANNOT BE USED\n' "$dir"
+            elif [ -n "${SANDBOX_PROFILE:-}" ] && [ "$dir" = "$CONFIG_DIR" ]; then
                 printf '  login directory     %s not created yet — the first launch under this profile does it\n' "$dir"
             else
                 printf '  login directory     %s MISSING\n' "$dir"
@@ -9115,11 +9151,12 @@ apptainer_doctor() {
         printf '  shared by logins    %s\n' "$SHARED_DIRS"
         printf '                      kept in %s, whichever login is used\n' "${STORE_DIR:-$state/$AGENT-shared}"
     fi
-    # What a launch looks at before it binds them, asked of the same function.
-    why=$(agent_apptainer_logins_refusal)
+    # What a launch looks at before it binds them, asked of the same functions.
+    why=$(login_dirs_refusal)
+    [ -n "$why" ] || why=$(agent_apptainer_logins_refusal)
     if [ -n "$why" ]; then
         printf '                      REFUSED, and so is every launch under this login:\n'
-        printf '%s\n' "$why" | sed 's/^/                      /'
+        printf '%s\n' "$why" | sed -e 's/^sandbox: //' -e 's/^/                      /'
         rc=1
     fi
     names=$(apptainer_profile_names | grep -vx -- "${SANDBOX_PROFILE:-default}" | tr '\n' ' ')
@@ -10267,6 +10304,7 @@ set_state_dirs() {
     STORE_DIR="$state/claude-shared"
     LOCAL_DIR="$state/claude-local"
     STATE_DIRS=("$CONFIG_DIR" "$LOCAL_DIR")
+    KEPT_DIRS=("$STORE_DIR")
 }
 
 # shared_dir PATH: PATH is a directory, made if it is not there, and not a

@@ -5567,7 +5567,7 @@ is its own piece of work, with its own review.
 
 **Done since the release** (2026-12-29, on the owner's word, "Fix: race in
 the /tmp session-directory check" and "Fix: Doctor and a launch still decide
-separately"; not yet reviewed by anybody independent):
+separately"; reviewed the same day, below):
 
 - **The check of a session directory, or a build directory, that is already
   there is one question** (`own_dir` in `src/lib/shared.sh`: one `stat` of
@@ -5580,8 +5580,8 @@ separately"; not yet reviewed by anybody independent):
   `session_dir_refusal`, `nest_refusal`, `container_refusal`, `gpu_refusal`,
   with `apptainer_gpu_look` and `host_mount_look` where more than yes or no
   is decided. The launch stops at the first that says something; doctor's
-  status for these is theirs, and its rows show the detail with the same
-  small tests. Every message of a launch is byte for byte what it was, and
+  status for these is theirs, but for the three named below, and its rows
+  show the detail with the same small tests. Every message of a launch is byte for byte what it was, and
   so is every row of doctor's but two that are new: a session directory no
   launch can use is `session files REFUSED` (doctor used to end there with
   the launch's own message), and a container that could not say which
@@ -5597,6 +5597,28 @@ separately"; not yet reviewed by anybody independent):
   launch that is not at a terminal goes ahead there; and under Docker
   nothing was changed, so Docker's doctor still ends 0 for a path that is
   not there, as v1.8.1's does (D16).
+- **Those two were read by an independent reviewer** (2026-12-29, at
+  `3bc432a`), who would release them as they stand: no protection lost, and
+  no launch that worked in v1.9.0 and now fails on a realistic machine, from
+  some 110 situations run through both launchers. What was found is minor,
+  and was put right on the owner's word:
+  - One disagreement was left after all, in v1.9.0 too. A login kept
+    elsewhere through a link, with the storage it is on not mounted: every
+    launch was refused, with `mkdir`'s error, and doctor said `MISSING` and
+    ended 0. The same for `claude-shared` and `codex-bin`.
+    `login_dirs_refusal` is asked by both now, and says where the link leads.
+    It refuses nothing that was not refused.
+  - "Nothing is decided a second time in doctor" was more than the code does.
+    Three are not asked of one `*_refusal`: the terminal (doctor is stricter,
+    on purpose), nesting's probe, and a filesystem that gives no locks. The
+    comment and CLAUDE.md say so.
+  - Lines no test held have one: no GPU device in a WSL2 session that could
+    not be given the GPU, Docker not pointed at beside an image that needs
+    putting right, no container started to ask about a GPU on a host without
+    a driver, doctor's row for a session directory that is somebody else's,
+    its row for a GPU that is not passed unasked, and `own_dir`'s locale.
+  - Left: with no working `stat` on `PATH`, `own_dir` says a directory is
+    not the user's when it could not ask. Nobody knows of such a machine.
 
 **The owner asked for these to be followed up:**
 

@@ -138,6 +138,7 @@ CODEX_DIR=''
 set_state_dirs() {
     CONFIG_DIR="$(apptainer_state_dir)/$(config_dir_name)"
     STATE_DIRS=("$CONFIG_DIR")
+    KEPT_DIRS=("$(codex_bin_dir)")
 }
 
 codex_bin_dir() { printf '%s/codex-bin' "$(apptainer_state_dir)"; }

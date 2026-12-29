@@ -1306,10 +1306,8 @@ host_mount_note() {
     fi
 }
 
-# Appends MODE's mounts for the paths that follow. HOST_MOUNT_SEEN carries
-# "mode:path" lines across both calls, so a path given twice in one mode is
-# mounted once, and one given in both modes is refused rather than settled by
-# whichever docker happens to apply last.
+# "mode:path" lines: every path host_mount_look has taken so far, in both
+# modes, which is how it knows one that is given twice.
 HOST_MOUNT_SEEN=''
 
 # host_mount_look MODE GIVEN: one path given to --sandbox-ro or --sandbox-rw,
@@ -1323,8 +1321,6 @@ HOST_MOUNT_SEEN=''
 #   both     it is given to the other flag as well: refused, and not settled
 #            by whichever comes last
 #   again    it was given to this flag already, and is mounted once
-#
-# HOST_MOUNT_SEEN carries "mode:path" from one call to the next.
 HM_SRC=''; HM_IS=ok; HM_WHY=''
 host_mount_look() {
     local mode=$1 given=$2 other=ro nl='
@@ -1341,6 +1337,7 @@ host_mount_look() {
     HOST_MOUNT_SEEN="$HOST_MOUNT_SEEN$nl$mode:$HM_SRC$nl"
 }
 
+# Appends MODE's mounts for the paths that follow.
 add_host_mounts() {
     local mode=$1 given src note other label
     shift

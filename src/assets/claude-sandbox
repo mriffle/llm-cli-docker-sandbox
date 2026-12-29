@@ -124,6 +124,7 @@ set_state_dirs() {
     STORE_DIR="$state/claude-shared"
     LOCAL_DIR="$state/claude-local"
     STATE_DIRS=("$CONFIG_DIR" "$LOCAL_DIR")
+    KEPT_DIRS=("$STORE_DIR")
 }
 
 # shared_dir PATH: PATH is a directory, made if it is not there, and not a
