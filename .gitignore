@@ -1,4 +1,9 @@
 # Vendored test tooling — fetched by tools/fetch-tools.sh, never committed.
 # (Same convention this repo recommends to its own users for per-project toolchains.)
-.bin/
+# (.bin with no slash: in a worktree or a review's clone it is a link.)
+.bin
 .tmp/
+
+# What tools/astra-review.sh leaves of each review: the clone, the session's
+# record, its result and its proposals.
+.reviews/

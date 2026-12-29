@@ -1,0 +1,29 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "findings", "checked", "not_checked", "proposals"],
+  "properties": {
+    "verdict": { "type": "string", "description": "One to three sentences: the answer to the question the brief asks." },
+    "findings": {
+      "type": "array",
+      "description": "Most serious first. An empty list is a fine result.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "weight", "where", "what_happens", "evidence", "how_known", "suggestion"],
+        "properties": {
+          "title": { "type": "string" },
+          "weight": { "type": "string", "enum": ["significant", "minor"], "description": "significant: should hold a release" },
+          "where": { "type": "string", "description": "file:line, or the command a user types" },
+          "what_happens": { "type": "string", "description": "A concrete situation in which somebody meets it, and what they see." },
+          "evidence": { "type": "string", "description": "The command that shows it and what it printed, or the lines read." },
+          "how_known": { "type": "string", "enum": ["reproduced", "read"] },
+          "suggestion": { "type": "string" }
+        }
+      }
+    },
+    "checked": { "type": "array", "items": { "type": "string" }, "description": "What was looked at and found sound." },
+    "not_checked": { "type": "array", "items": { "type": "string" }, "description": "What was not looked at or could not be run here, and what somebody outside the sandbox should run." },
+    "proposals": { "type": "array", "items": { "type": "string" }, "description": "The names of the directories left in proposals/." }
+  }
+}

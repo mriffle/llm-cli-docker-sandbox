@@ -9,17 +9,19 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 rc=0
 
-# Each entry: <name>|<ERE>|<why it breaks>
+# Each entry: <name> @ <ERE> @ <why it breaks>. Not separated by a `|`, which
+# an expression has in it: cut there, two of these were no expression at all,
+# grep's complaint was thrown away, and they said "ok" whatever was there.
 CHECKS='
-associative arrays|declare[[:space:]]+-A|bash 4.0+ only
-lowercase expansion|\$\{[A-Za-z_][A-Za-z0-9_]*(,,|\^\^)|bash 4.0+ only
-mapfile/readarray|\b(mapfile|readarray)\b|bash 4.0+ only
-nameref locals|local[[:space:]]+-n\b|bash 4.3+ only
-append-both redirect|&>>|bash 4.0+ only
-sed in place|sed[[:space:]]+-i[[:space:]]|GNU and BSD sed disagree on -i
-readlink -f|readlink[[:space:]]+-f|not available on macOS
-GNU stat|stat[[:space:]]+-c|BSD stat uses -f
-sha256sum without fallback|sha256sum|must be feature-detected against shasum
+associative arrays@(declare|local|typeset)[[:space:]]+-[A-Za-z]*A@bash 4.0+ only
+lowercase expansion@\$\{[A-Za-z_][A-Za-z0-9_]*(,,|\^\^)@bash 4.0+ only
+mapfile/readarray@(^|[^A-Za-z0-9_-])(mapfile|readarray)([^A-Za-z0-9_-]|$)@bash 4.0+ only
+nameref locals@local[[:space:]]+-n([^A-Za-z0-9_]|$)@bash 4.3+ only
+append-both redirect@&>>@bash 4.0+ only
+sed in place@sed[[:space:]]+-i[[:space:]]@GNU and BSD sed disagree on -i
+readlink -f@readlink[[:space:]]+-f@not available on macOS
+GNU stat@stat[[:space:]]+-c@BSD stat uses -f
+sha256sum without fallback@sha256sum@must be feature-detected against shasum
 '
 
 targets() {
@@ -34,7 +36,7 @@ targets() {
 }
 
 printf 'portability: checking for bash 4 / GNU-only constructs\n'
-while IFS='|' read -r name pattern why; do
+while IFS='@' read -r name pattern why; do
     [ -n "${name:-}" ] || continue
     hits=''
     while IFS= read -r f; do
@@ -44,7 +46,16 @@ while IFS='|' read -r name pattern why; do
         # with the BSD one, or guards on `command -v` / `have`), when the call
         # runs *inside a container* (always Linux, whatever the host is), or
         # when it merely names both tools — e.g. a list of binaries to link.
-        found=$(grep -nE "$pattern" "$f" 2>/dev/null \
+        #
+        # grep ends 1 for "nothing found" and more for "could not look": an
+        # expression it cannot read, a file that is not there.
+        found=$(grep -nE "$pattern" "$f" 2>&1)
+        if [ "$?" -gt 1 ]; then
+            hits="$hits
+  ${f#"$ROOT"/}: could not be looked through: $found"
+            continue
+        fi
+        found=$(printf '%s\n' "$found" | grep -v '^$' \
                 | grep -vE '^\s*[0-9]+:\s*#' \
                 | grep -vE 'have (sha256sum|shasum)|command -v (sha256sum|shasum)' \
                 | grep -vE 'stat -c[^|]*\|\|[^|]*stat -f' \
