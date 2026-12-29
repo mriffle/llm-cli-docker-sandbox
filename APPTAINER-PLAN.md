@@ -294,6 +294,14 @@
 > name, so a session started above where the link leads was given another
 > login's files and could redirect the next session's bind. Fixed, with what
 > else the two found. The round was not clean, so a ninth follows.
+>
+> **A ninth round (2026-12-28, §8.13)**, at `5bd0977`. For the Apptainer
+> runtime: "yes, on what I reviewed I would release this branch as it
+> stands", and twelve things for afterwards. For the rest: "not quite", for
+> one thing on Windows: the first upgrade to this release is made by
+> v1.8.1's launcher, which hands the installer its options by position, and
+> the new installer took the first for a directory to install into and
+> remembered it. Fixed, with what else the two found. A tenth follows.
 
 ---
 
@@ -1151,11 +1159,41 @@ implementer's:
     (the account in a remote's URL, a repository that cleared the helpers)
     and is not made to do them: it is a recipe to read, and each addition
     is a line somebody runs by hand.
+  - (Round 9 took `--force` out of the damaged image's message again: the
+    way out it names is to remove the file and run the same command.)
   - **Two lines of the launcher that nothing can hold here**: `--no-privs`
     and `bind-paths` in `APPTAINER_FLAGS` are held by the list's own text
     alone, since the real tier passes without either on an unprivileged
     Apptainer; and closing the lifeline before the proxy is waited for
     changes only how long a launch takes to end (0.4 s against 2.4 s).
+- **In the ninth round (§8.13).** On the same footing, and the first is a
+  refusal the owner has not been asked about beforehand:
+  - **The PowerShell installer refuses `-Prefix` or `-SrcDir` with one of
+    its own options for a value**: a dash and any beginning of an option's
+    name, or a word with two dashes. Exit 64, nothing installed, with the
+    two commands that do what was meant. `-Prefix -bin` is a directory as
+    it was. Chosen over taking the word for the option it names, which
+    would be a guess at what an older launcher meant.
+  - **Every link on the way to a login is judged, and by the directory it
+    is in** (`link_trail`): a second link, or a directory on the way that
+    is itself a link, is as good as the far end to a session that is given
+    the directory holding it.
+  - **A session's own files are not kept inside a login**, by
+    `SANDBOX_SESSION_DIR` or through a link: refused, on the footing of the
+    refusal for a project there.
+  - **Under Apptainer, doctor's status is non-zero for three more things
+    the launch itself asks for** (§8.13), and under that runtime alone one
+    path given to both mount flags is shown as refused. Docker's report is
+    v1.8.1's, line for line.
+  - **`EINVAL` from the proxy's first question is "elsewhere"**, the
+    answer for a destination under a `blackhole` route; the other two
+    questions are still asked of it.
+  - **`--uninstall` takes a launcher from the default directory only by
+    its header**, where the manifest names a directory that is gone or
+    shut, as it already did for the Dockerfile.
+  - **A failed removal at `--uninstall` is said in the installer's words**
+    ("could not remove"), for the launcher, the Dockerfile, the definition
+    file and the image, where `rm`'s own were printed.
 
 ## 3. What was measured (evidence)
 
@@ -1605,8 +1643,10 @@ Docker stays exactly as it is today, apart from the image-layout prep in M0.
   machine unless all of these hold:
   - the system-call filter is active (`Seccomp: 2` in `/proc/self/status`)
   - no privileges (`CapEff` is zero and `NoNewPrivs` is 1)
-  - no route to the network (no interface but loopback, and a connection
-    out fails)
+  - no route to the network (a connection out fails, and there is no route
+    but loopback's; first written as "no interface but loopback", which
+    refused a machine with an idle tunnel device, §8.9)
+  - a process namespace and an IPC namespace of its own (D45, §8.9)
 
   A failed check names the protection that is missing and exits 11
   (installed, not usable); nothing is set up. `--sandbox-doctor` runs the
@@ -1838,11 +1878,14 @@ image, and where logins are kept"; the tests are
      image is current and `--force` was not given: there is then nothing to
      build, and step 3 uses the installed image.
   3. *Are the protections on?* (`protections_check`): a container from that
-     image under `--containall --no-eval --no-privs --no-mount bind-paths
-     --net --network=none --security seccomp:<profile>`, which prints
-     `Seccomp`, `NoNewPrivs` and `CapEff` from `/proc/self/status`, its
-     interfaces, and whether a connection to 1.1.1.1:443 opens. Exit 11
-     unless they are 2, 1, all zeros, `lo` alone, and no. **This runs on
+     image under `--containall --no-eval --no-privs --no-mount
+     bind-paths,hostfs --net --network=none --security seccomp:<profile>`,
+     which prints `Seccomp`, `NoNewPrivs` and `CapEff` from
+     `/proc/self/status`, its two namespaces, its routes, and whether a
+     connection to 1.1.1.1:443 opens. Exit 11 unless they are 2, 1, all
+     zeros, namespaces of its own, no route, and no. (As first built it
+     went by the interfaces listed, and had neither `hostfs` nor the
+     namespaces: §8.9.) **This runs on
      every `--runtime apptainer` run**, not only the first: a site that
      changes its Apptainer is found at the next upgrade.
   4. The definition file, the launcher, the state directories (0700), the
@@ -2145,7 +2188,7 @@ The launcher cannot `exec`, because it must own the proxy's lifetime.
 7. **Run in the foreground**, again with every descriptor above 2 closed
    (otherwise the agent holds the lifeline, and whatever else the launcher
    had open):
-   `apptainer run --containall --no-eval --no-privs --no-mount bind-paths --net --network=none --security seccomp:STATE/seccomp-ARCH.json --workdir work --home home:/home/agent <binds> --pwd dst SIF <agent> "$@"`
+   `apptainer run --containall --no-eval --no-privs --no-mount bind-paths,hostfs --net --network=none --security seccomp:STATE/seccomp-ARCH.json --workdir work --home home:/home/agent <binds> --pwd dst SIF <agent> "$@"`
    - `--security seccomp:` applies Docker's default profile, reshaped for
      Apptainer (Appendix B). **The path is a host path**: Apptainer opens it
      before the container exists, so it lives in the state dir, not in the
@@ -2792,6 +2835,20 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
     itself, after an error from `dirname`.
   - The README's commands for logins left after a plain `--uninstall` list
     this user's volumes alone. Nothing in the code changed.
+- **From the ninth round (§8.13):**
+  - **On Windows, coming from v1.8.1, `claude-sandbox --sandbox-upgrade`
+    with an option after it (`-Force`, `-WithApptainer`,
+    `--with-apptainer`) is refused by this release's installer**, with the
+    reason and the two commands that work; nothing is installed. Under
+    v1.8.1 the same words installed into a directory named after the
+    option, in whatever directory the command was typed in. The plain
+    `--sandbox-upgrade` works as it did, and after it options are passed
+    by name. `-Prefix` or `-SrcDir` typed with an option's name for a
+    value is refused the same way.
+  - `--uninstall` says "could not remove" for a launcher or a Dockerfile it
+    cannot remove, where v1.8.1 printed `rm`'s error; and after a home
+    directory has moved it removes a launcher from the default directory
+    only when the file has the installer's header.
 - **From M2, and each held by a test that names it**
   (`tests/integration/docker-differences.bats`):
   - `--sandbox-help` has every line it had, in order, and more: two
@@ -4937,6 +4994,84 @@ began with "the report ends 0", which it never does on a machine with no
 `setsid`, and macOS has none. They ask that only where it can be so. The
 second run (52403353593, on `61057a0`) is green in all six jobs.
 
+### 8.13 The ninth round (2026-12-28)
+
+Two new reviewers of the whole branch at `5bd0977`, briefed as before and
+pointed first at the eighth round's fixes. Both were stopped once by a
+usage limit forty minutes in and went on from their notes; no test run was
+cut short.
+
+**The verdicts.** For the Apptainer runtime: "yes, on what I reviewed I
+would release this branch as it stands. Nothing I found gives a session
+something of the host's that it should not have, and nothing loses or
+mixes up a login in ordinary use", after a real install, real sessions
+under six site configurations, and 37 lines of the launcher undone. For
+Docker, the installers, PowerShell and the docs: "not quite. I would not
+tag this branch until one small guard is in the PowerShell installer;
+everything else I reviewed I would release as it stands", after 76 launcher
+scenarios and 52 installer scenarios a side against v1.8.1 and 88 in
+PowerShell.
+
+*Docker, the installers, PowerShell and the docs:*
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| **The first upgrade from v1.8.1 on Windows, with any option after `--sandbox-upgrade`, installed into the project and was remembered.** v1.8.1's launcher hands its words to the installer by position, and the first position is `-Prefix`: `claude-sandbox --sandbox-upgrade -Force` made this release's installer write the launcher to `<project>\-Force`, add that to `PATH`, and record it, while the name typed went on running v1.8.1 and every later upgrade went to the same place. §5.10 listed the hand-over as fixed, and the fix is in the new launcher, which that hop has not got yet. The README's own line for adding Apptainer led there. Wholly under v1.8.1 the mistake healed at the next plain install; remembering directories (D47) is what made it stay. | Run twice, v1.8.1's launcher from the fixtures against this tree's installer. | The installer refuses a directory that is one of its own options (`Assert-DirGiven`). A test drives v1.8.1's launcher against this tree's installer; WINDOWS.md says to upgrade once with nothing after the flag. |
+| The README's line for adding Apptainer is refused by this release's PowerShell launcher, which wants `-WithApptainer`; no document gave the Windows spelling. The manual's credential recipe named two things it leaves to the reader, and there are three. | Run. | Said. |
+| The lines that clear the note about a remembered directory when `--prefix` or `--src-dir` is given had no test. | Undone. | A test, from the same manifest for each spelling. |
+
+*The Apptainer runtime:*
+
+| Finding | How it was established | The fix |
+|---|---|---|
+| The eighth round's message for a damaged image recommended `--force`, which puts every installed file back as it shipped: a Codex user's `config.toml`, in both places, with no copy kept. §8.11 had taken `--force` out of the launcher's messages for that reason. With `--quiet` the way out was not printed at all. | Run, on the stand-in and on a real Apptainer. | Remove the file and run the same command; printed under `--quiet` too. The test edits Codex's settings and finds them afterwards. |
+| A login behind two links whose far end cannot be entered was judged by the first hop, and a launch from above the far end was not refused. Found by both reviewers. | Run. | The path is taken a step at a time (`link_trail`). Every link met on the way is judged as well, by the directory it is in: that case the reviewers did not raise, and it is the same hole (§2.3). |
+| A destination under a `blackhole` route answered the proxy's first question with `EINVAL`, which was "no answer": a name with one such address among its own was refused whole, with a message about something else. | Run, in a network namespace. | `EINVAL` is "elsewhere". |
+| On a site that mounts no `/proc` in a container, the launch said the filter's file may be damaged and recommended an upgrade, where it means to say that a container could not be asked. | Run, on a real Apptainer with such a configuration. | The filter is judged only where the namespaces could be read. The stand-in no longer answers for a filter from a container with no `/proc`. |
+| Doctor ended 0 for three things the launch itself asks for and is refused: `--sandbox-apptainer` with no Apptainer in the image, `--sandbox-gpu` with no GPU, and one path given to both mount flags. | Run, on the stand-in. | Each fails the report under Apptainer, and so does a machine that will not nest when nesting is asked for. |
+| After a home directory had moved, `--check` called the definition file missing and `--uninstall` left it. `--uninstall`, where the manifest names a directory that is gone or shut, removed whatever had the launcher's name in the default one. An uninstall that could not remove something printed `rm`'s error and nothing else. | Run, on the stand-in. | The definition file is looked for where the Dockerfile is; a launcher goes only by its header; "could not remove" is said. |
+| `SANDBOX_SESSION_DIR` inside a login's directory was taken. | Run, on the stand-in. | Refused, there and inside what a login's link leads to. |
+| Lines no test held: an IPv6 route list that cannot be read; no answer about an IPv4 address carried in an IPv6 one; the installer's look after deleting a plain directory; the machine's name in a session's hosts file. | Undone. | A test each. (`TMPDIR` with a comma is held by a unit test the reviewer's run did not include.) |
+| The plan's §5.3 still described the network check and the flags as first built. One message said "what is in it is still there" of a directory whose contents were gone. | Read; run. | Corrected. |
+
+**Put to the owner.** The refusal in the PowerShell installer is new, and
+his brief asks to be asked before one. It was built without waiting: what
+it refuses was never a directory anybody meant, and without it the hop
+every Windows user makes leaves a launcher where a session can write it.
+He is told, and may have it otherwise.
+
+**Set aside, with the reason** (§12). The refusals of the installer's
+self-check lose their explanation under `--quiet`, the error line
+excepted (`say`, as since M1). PowerShell's `-Uninstall` after a moved
+home removes a launcher by name without looking at its header, as it
+removes a Dockerfile (§8.10). `--sandbox-ro -`, for a directory called
+`-`, goes to the previous directory. Doctor says "nested containers ok"
+under "apptainer in image no" when nesting was not asked for. Three
+README sentences that are inexact and mislead nobody. Two leads nobody
+ran: `--with-apptainer` for an account with no subordinate ID range, and
+`apptainer build --bind` on 1.2.x.
+
+**What was run after this round's work** (the same machine):
+
+- `tools/test.sh build lint unit intg`, in a copy: the build check and lint
+  pass; 203 unit and 858 integration tests, 188 of them the PowerShell
+  file. None failed.
+- The Darwin sweep of the unit and integration tiers: 1,061 of 1,061.
+- `tools/test.sh e2e-apptainer`: 58 of 58 on Apptainer 1.4.5.
+  `tools/test.sh e2e`: 76 of 76 against real Docker.
+- The PowerShell file whole under pwsh 7.3.12, 7.4.6 and 7.6.11, and
+  `tests/windows/launcher.ps1` on real Windows under Windows PowerShell 5.1,
+  pwsh 7.3.12 and pwsh 7.6.11.
+- **Each new test against the code without its line**: 36 lines or parts
+  of a fix. All failed. Two tests were wrong at first and were corrected
+  before that: the one for a link on the way named the link where the far
+  end was what the project contained (the link is judged by the directory
+  it is in now), and the one for a named directory began its second
+  spelling from a manifest the first had already put right.
+- **Not run:** what §12 lists as never measured, and the upgrade from
+  v1.8.1's PowerShell launcher on real Windows: it is run under pwsh on
+  Linux, which is the same PowerShell reading the same words.
+
 ## 9. Testing
 
 - **Fake `apptainer`** (`tests/fixtures/fakebin/apptainer`), modelled on the fake
@@ -5374,6 +5509,12 @@ launcher's own directory on Windows; a policy table's local route in the
 proxy; the lines of the proxy and the installer that only reading holds;
 `tests/unit/copies.bats` reading a developer's `.bashrc` when its input is
 a socket.
+
+From the ninth round (§8.13): the self-check's explanations under
+`--quiet`; PowerShell's `-Uninstall` and a launcher that is not the
+installer's; "nested containers ok" beside an image with no Apptainer;
+`--with-apptainer` without a subordinate ID range, and `apptainer build
+--bind` on Apptainer 1.2, each worth one real run.
 
 **Never measured:** a setuid Apptainer and arm64 beyond the design's own
 checks (§8.1), a native-Linux or AMD GPU, Enterprise Linux kernels, real
