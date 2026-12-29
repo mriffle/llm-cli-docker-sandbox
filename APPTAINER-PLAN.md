@@ -5072,6 +5072,9 @@ ran: `--with-apptainer` for an account with no subordinate ID range, and
   v1.8.1's PowerShell launcher on real Windows: it is run under pwsh on
   Linux, which is the same PowerShell reading the same words.
 
+CI for this round's work: run 52428843147, on `aaeb7ee`, green in all six
+jobs at the first attempt.
+
 ## 9. Testing
 
 - **Fake `apptainer`** (`tests/fixtures/fakebin/apptainer`), modelled on the fake
