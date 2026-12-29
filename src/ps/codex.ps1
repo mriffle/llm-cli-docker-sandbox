@@ -19,10 +19,13 @@ param(
     [switch]$Version,
     [switch]$Help,
     [string]$Prefix,
-    [string]$SrcDir
+    [string]$SrcDir,
+    [string]$Runtime
 )
-$ErrorActionPreference = 'Stop'
 
+# Whether -Runtime was given at all, for one that was given as nothing. Read
+# here, where the parameters above were bound.
+$script:RuntimeGiven     = [bool]($PSBoundParameters -and $PSBoundParameters.ContainsKey('Runtime'))
 $script:InstallerVersion = '@@VERSION@@'
 $script:RawBase          = '@@RAW_BASE@@'
 $script:RepoUrl          = '@@REPO_URL@@'
@@ -76,7 +79,7 @@ function Get-AgentBuildArgs {
 # ownership for Windows bind mounts, but named volumes are real Linux
 # filesystems, so this still matters on this route.
 function Invoke-AgentPostBuild {
-    $vol = "codex-config-$(Get-SandboxUser)"
+    $vol = "codex-config-$(Get-VolumeUser)"
     if ($script:NoBuild -and -not (Test-DockerImage $script:Image)) {
         Warn 'skipping config.toml seeding (no image available)'
         return
@@ -138,8 +141,9 @@ function Show-NextSteps {
 }
 
 function Invoke-Main {
-    if ($Help)    { Show-Usage; exit 0 }
-    if ($Version) { Write-Host $script:InstallerVersion; exit 0 }
+    if ($Help)    { Show-Usage; Stop-Installer 0 }
+    if ($Version) { Write-Host $script:InstallerVersion; Stop-Installer 0 }
+    Assert-Runtime $Runtime $script:RuntimeGiven
 
     $script:Force      = [bool]$Force
     $script:Yes        = [bool]$Yes
@@ -155,14 +159,14 @@ function Invoke-Main {
     $script:ForceBuildReason = ''
 
     $home_ = Get-SandboxHome
-    $script:BinDirPath = if ($Prefix) { $Prefix } else { Join-Path $home_ 'bin' }
-    $script:SrcDirPath = if ($SrcDir) { $SrcDir } else { Join-Path $home_ 'codex-sandbox' }
-    $script:Image      = "$script:ImageBasename-$(Get-SandboxUser)"
+    $script:BinDirPath = Get-InstallDir $Prefix 'bin_dir' (Join-Path $home_ 'bin')
+    $script:SrcDirPath = Get-InstallDir $SrcDir 'src_dir' (Join-Path $home_ 'codex-sandbox')
+    $script:Image      = "$script:ImageBasename-$(Get-ImageUser)"
     $script:WithApptainer = Resolve-Apptainer ([bool]$WithApptainer) ([bool]$WithoutApptainer)
 
-    if ($Check)     { exit (Invoke-Check) }
-    if ($Uninstall) { Invoke-Uninstall; exit 0 }
-    Invoke-Install
+    if ($Check)     { Stop-Installer (Invoke-Check) }
+    if ($Uninstall) { Invoke-Uninstall; Stop-Installer 0 }
+    Install-Sandbox
 }
 
-Invoke-Main
+Invoke-Installer

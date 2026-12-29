@@ -184,36 +184,54 @@ RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
         rm -rf /tmp/apptainer.deb /var/lib/apt/lists/*; \
         : > /etc/subuid; : > /etc/subgid; \
     fi
-USER agent
-# Only the default, for a container run by hand. The launchers override it with
-# `docker run -w`, mounting the project at the same path it has on the host so
-# that each project keeps its own agent memory and session history.
-WORKDIR /workspace
 
 # Cargo runtime writes (registry cache, `cargo install`) go to writable
 # (ephemeral) home; the toolchain itself stays read-only in the image.
 ENV CARGO_HOME=/home/agent/.cargo
 
-# Writable (ephemeral) prefix, so the agent can `npm install -g` a tool.
-RUN npm config set prefix /home/agent/.npm-global
+# Writable (ephemeral) prefix, so the agent can `npm install -g` a tool. Set
+# in the environment, not with `npm config set`, which writes ~/.npmrc.
+ENV NPM_CONFIG_PREFIX=/home/agent/.npm-global
 
 # Claude Code, installed natively into ~/.local — not with npm. An npm install
 # records itself as "global", and its updater then rewrites the npm copy in
 # place, in the image layer, so every update was lost when the session ended.
-# The native install lives in ~/.local, which is the claude-local volume.
+# The native install lives in ~/.local, which is the claude-local volume, and
+# Docker fills a new volume from what the image has there. So this runs as the
+# agent, with the agent's home: the volume must be the agent's to write, and
+# the links the installer makes must point to where the volume is mounted.
 # Downloaded to a file for the same reason as rustup above.
 #
-# The binary is also hard-linked into ~/.claude-seed, outside both volumes
-# (same RUN, so the link costs no space): Docker fills a volume from the image
-# only while it is empty, so a claude-local volume from an npm-era image never
-# gets this ~/.local, and the entrypoint below installs from the seed instead.
-# The config the installer wrote goes, so a new claude-config volume starts empty.
+# The binary is also hard-linked to /opt/agent-sandbox/claude-seed, outside
+# both volumes (same RUN, so the link costs no space; it is 300 MB): Docker
+# fills a volume only while it is empty, so a claude-local volume from an
+# npm-era image never gets this ~/.local, and the entrypoint below installs
+# from the seed instead. The config the installer wrote goes, so a new
+# claude-config volume starts empty.
+#
+# Last, the directories that back named volumes, made by the agent so that
+# each volume is agent-owned at its first mount.
+RUN mkdir -p /opt/agent-sandbox/claude-seed && chown agent:agent /opt/agent-sandbox/claude-seed
+USER agent
 RUN curl -fsSL --retry 3 --retry-connrefused https://claude.ai/install.sh -o /tmp/claude-install.sh \
-    && bash /tmp/claude-install.sh latest \
+    && HOME=/home/agent bash /tmp/claude-install.sh latest \
     && rm -f /tmp/claude-install.sh \
-    && mkdir -p /home/agent/.claude-seed \
-    && ln /home/agent/.local/share/claude/versions/* /home/agent/.claude-seed/claude \
-    && rm -rf /home/agent/.claude /home/agent/.claude.json /home/agent/.cache/claude
+    && ln /home/agent/.local/share/claude/versions/* /opt/agent-sandbox/claude-seed/claude \
+    && rm -rf /home/agent/.claude /home/agent/.claude.json /home/agent/.cache/claude \
+    && mkdir -p /home/agent/.claude /home/agent/.local/bin /home/agent/.local/share \
+        /home/agent/.cargo
+USER root
+
+# The seed, for an image the step above did not already give one. In this
+# image it finds the seed there and does nothing.
+RUN if [ ! -x /opt/agent-sandbox/claude-seed/claude ]; then \
+        mkdir -p /opt/agent-sandbox/claude-seed /opt/agent-sandbox/claude-home \
+        && curl -fsSL --retry 3 --retry-connrefused https://claude.ai/install.sh -o /tmp/claude-install.sh \
+        && HOME=/opt/agent-sandbox/claude-home bash /tmp/claude-install.sh latest \
+        && rm -f /tmp/claude-install.sh \
+        && ln /opt/agent-sandbox/claude-home/.local/share/claude/versions/* /opt/agent-sandbox/claude-seed/claude \
+        && rm -rf /opt/agent-sandbox/claude-home; \
+    fi
 
 # Runs before every command, and only ever acts on `claude`. On a claude-local
 # volume with no native install yet it runs `claude install` once (a download
@@ -223,7 +241,7 @@ RUN printf '%s\n' \
     '#!/bin/sh' \
     'if [ "${1:-}" = claude ] && [ ! -x "$HOME/.local/bin/claude" ]; then' \
     '    echo "sandbox: moving Claude Code into the claude-local volume (once)..." >&2' \
-    '    if out=$("$HOME/.claude-seed/claude" install 2>&1); then' \
+    '    if out=$(/opt/agent-sandbox/claude-seed/claude install 2>&1); then' \
     '        echo "sandbox: done; Claude Code now updates itself there" >&2' \
     '    else' \
     '        printf "%s\n" "$out" >&2' \
@@ -231,17 +249,19 @@ RUN printf '%s\n' \
     '    fi' \
     'fi' \
     'exec "$@"' \
-    > /home/agent/.claude-seed/entrypoint \
-    && chmod 755 /home/agent/.claude-seed/entrypoint
+    > /opt/agent-sandbox/entrypoint \
+    && chmod 755 /opt/agent-sandbox/entrypoint
 
-# Pre-create dirs that back named volumes so they're agent-owned on first mount
-RUN mkdir -p /home/agent/.claude /home/agent/.local/bin /home/agent/.local/share \
-    /home/agent/.cargo
+USER agent
+# Only the default, for a container run by hand. The launchers override it with
+# `docker run -w`, mounting the project at the same path it has on the host so
+# that each project keeps its own agent memory and session history.
+WORKDIR /workspace
 
 # Order matters: the volume's self-updating claude (~/.local/bin) shadows the seed
-ENV PATH=/home/agent/.local/bin:/home/agent/.claude-seed:/home/agent/.npm-global/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH
+ENV PATH=/home/agent/.local/bin:/opt/agent-sandbox/claude-seed:/home/agent/.npm-global/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH
 ENV CLAUDE_CONFIG_DIR=/home/agent/.claude
-ENTRYPOINT ["/home/agent/.claude-seed/entrypoint"]
+ENTRYPOINT ["/opt/agent-sandbox/entrypoint"]
 CMD ["claude"]
 ```
 
@@ -290,9 +310,13 @@ Notes:
 
   ```bash
   host=github.com
-  eval "$(printf 'protocol=https\nhost=%s\n\n' "$host" \
-      | GIT_TERMINAL_PROMPT=0 git credential fill \
-      | sed -n 's/^username=/u=/p; s/^password=/p=/p')"
+  who=$(git config --get-urlmatch credential.username "https://$host" | head -1)   # the account this project names, if it does
+  # A remote written https://work@github.com/... names the account itself: write who=work here for one.
+  u= p=
+  while IFS= read -r line; do
+      case "$line" in username=*) u=${line#*=} ;; password=*) p=${line#*=} ;; esac
+  done < <( { echo protocol=https; echo "host=$host"; [ -z "$who" ] || echo "username=$who"; echo; } \
+      | GIT_TERMINAL_PROMPT=0 git -C / credential fill )
   export SANDBOX_GIT_USER="$u" SANDBOX_GIT_TOKEN="$p"
   # ...then add to the docker run above (bumping GIT_CONFIG_COUNT to 3):
   #   -e SANDBOX_GIT_USER -e SANDBOX_GIT_TOKEN \
@@ -300,7 +324,7 @@ Notes:
   #   -e 'GIT_CONFIG_VALUE_2=!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER" "$SANDBOX_GIT_TOKEN"; }; f'
   ```
 
-  `GIT_TERMINAL_PROMPT=0` matters — without it a missing credential makes git prompt on the terminal instead of declining. Pass the two variables by name, as shown, never as `-e "SANDBOX_GIT_TOKEN=$p"`: docker copies a bare `-e NAME` from its own environment, whereas a value on the command line sits in the attached docker process's argv for the whole session, where any user on the machine can read it with `ps`. The helper key is scoped to one host, so the credential is never offered to another; within that host, the token's own permissions apply. For a second host, repeat the block with its own pair of variables and its own key: `SANDBOX_GIT_USER_2` / `SANDBOX_GIT_TOKEN_2`, named in that host's helper in place of the plain pair, so that neither helper can hand out the other's token. The installed launcher does all of this behind `--sandbox-git`, including the second host: started in a directory that is not a repository, it takes the hosts from the repositories directly below.
+  `-C /` matters: git runs whatever the repository it is started in names as a credential helper, and the project's `.git/config` is a file the agent can write. Asked from the project, git would run a command an earlier session had left there, on your machine and as you. The answer is read a line at a time and never handed to `eval`, for the same reason: the account's name does come from the project's configuration, a helper may hand back the name it was given, and a name is whatever the agent wrote there. `GIT_TERMINAL_PROMPT=0` matters too — without it a missing credential makes git prompt on the terminal instead of declining. Pass the two variables by name, as shown, never as `-e "SANDBOX_GIT_TOKEN=$p"`: docker copies a bare `-e NAME` from its own environment, whereas a value on the command line sits in the attached docker process's argv for the whole session, where any user on the machine can read it with `ps`. The helper key is scoped to one host, so the credential is never offered to another; within that host, the token's own permissions apply. For a second host, repeat the block with its own pair of variables and its own key: `SANDBOX_GIT_USER_2` / `SANDBOX_GIT_TOKEN_2`, named in that host's helper in place of the plain pair, so that neither helper can hand out the other's token. The installed launcher does all of this behind `--sandbox-git`, including the second host: started in a directory that is not a repository, it takes the hosts from the repositories directly below. It also does three things this recipe leaves to you. It reads the account out of a remote's URL that names one (`https://work@github.com/...`), which git puts before `credential.username`. It forwards nothing for a repository that has cleared the list of helpers (`helper =` with nothing after it in its `.git/config`): asked from `/`, git no longer sees that the repository said so, and this recipe hands over what your own helper answers. And it hands git the settings of your own that depend on where the project is: a helper or an account that your configuration chooses for this project with `includeIf "gitdir:..."` is not in force when git is asked from `/`, so this recipe gets the answer of your unconditional settings, which may be another account's.
 - **To let the agent use Docker**, mount the host's socket and join its group. Two arguments, and they are the ones to think hardest about before adding:
 
   ```bash
@@ -429,8 +453,6 @@ Create the directory and Dockerfile — `mkdir -p ~/codex-sandbox`, then save th
 
 FROM node:24-slim
 
-ARG CODEX_VERSION=latest
-
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git curl ca-certificates \
     build-essential pkg-config \
@@ -496,20 +518,34 @@ RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
 RUN mkdir -p /etc/codex \
     && printf '%s\n' 'approval_policy = "never"' 'sandbox_mode = "danger-full-access"' \
         > /etc/codex/config.toml
-USER agent
-# Only the default, for a container run by hand. The launchers override it with
-# `docker run -w`, mounting the project at the same path it has on the host so
-# that each project keeps its own agent memory and session history.
-WORKDIR /workspace
 
 ENV CARGO_HOME=/home/agent/.cargo
 
-RUN npm config set prefix /home/agent/.npm-global \
-    && npm install -g @openai/codex@${CODEX_VERSION}
+# Writable (ephemeral) prefix, so the agent can `npm install -g` a tool; see
+# the Claude Dockerfile note. Codex itself is not installed there.
+ENV NPM_CONFIG_PREFIX=/home/agent/.npm-global
 
+# The directories that back named volumes, made by the agent so that each
+# volume is agent-owned at its first mount, and the default working directory.
+# That one is only for a container run by hand: the launchers override it with
+# `docker run -w`, mounting the project at the same path it has on the host so
+# that each project keeps its own agent memory and session history.
+USER agent
 RUN mkdir -p /home/agent/.codex /home/agent/.cargo
+WORKDIR /workspace
+USER root
 
-ENV PATH=/home/agent/.npm-global/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH
+# Codex, under /opt/agent-sandbox and not in the agent's npm prefix. Keep this
+# the last step that does any work, and CODEX_VERSION declared here and no
+# earlier: the launcher rebuilds the image for every Codex release, and a
+# build argument makes every RUN after its ARG line run again.
+ARG CODEX_VERSION=latest
+RUN HOME=/root npm install -g --prefix /opt/agent-sandbox/codex @openai/codex@${CODEX_VERSION} \
+    && rm -rf /root/.npm
+
+USER agent
+# The agent's own prefix first: a `npm install -g` in a session wins.
+ENV PATH=/home/agent/.npm-global/bin:/opt/agent-sandbox/codex/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH
 ```
 
 ### Autonomy config
@@ -700,6 +736,137 @@ equivalent; its memory is tied to its session database.
 
 ---
 
+## Under Apptainer, by hand
+
+Where Docker is not allowed, the same sandbox runs under [Apptainer](https://apptainer.org/), unprivileged. The installers do all of this with `--runtime apptainer` (see [the README](README.md#running-under-apptainer-instead-of-docker)); this is what they do, for anyone who wants to read it first or build it themselves. It needs Linux and Apptainer 1.2 or later.
+
+### Image
+
+An Apptainer image is built from a definition file. The sandbox's are not written by hand: each is the Dockerfile above, translated step for step, with the steps that exist for Docker alone left out (the UID rename, the Docker CLI, the volume mount points) and what only Apptainer needs added (the proxy and relay described below, and a `%runscript`). In the Dockerfiles the installer writes, the Docker-only steps are the ones under a `# @docker-only` comment. The generated files are published beside the installers:
+
+```bash
+mkdir -p ~/.local/share/agent-sandbox/apptainer && cd ~/.local/share/agent-sandbox/apptainer
+chmod 700 .
+curl -fsSLO https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.def
+curl -fsSLO https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.def
+
+# The steps download into /tmp and run what they downloaded. Give them one
+# of the build's own: `apptainer build` would hand them the machine's.
+T=$(mktemp -d) && mkdir "$T/tmp" "$T/var-tmp"
+apptainer build --fakeroot --ignore-fakeroot-command --bind "$T/tmp:/tmp" --bind "$T/var-tmp:/var/tmp" claude.sif claude.def
+apptainer build --fakeroot --ignore-fakeroot-command --bind "$T/tmp:/tmp" --bind "$T/var-tmp:/var/tmp" codex.sif codex.def
+rm -r "$T"
+```
+
+The two binds matter on a machine that others use: under Docker a build step's `/tmp` is the build's own, and the steps were written for that. Both flags matter too. `--fakeroot` builds as you, in a user namespace, and works for an account with no subordinate ID range as well as for one with. `--ignore-fakeroot-command` keeps Apptainer from binding the *host's* `fakeroot` program into the build, which fails whenever the host's C library is newer than the image's. Build on a local disk: point `APPTAINER_TMPDIR` at a directory under `/tmp` if your home is a network filesystem. Check the result before trusting it (`apptainer exec --containall claude.sif claude --version`): a build has been seen to succeed with nothing in the image, which is why every step in the definition file tests its own exit status.
+
+Codex is not in `codex.sif`. An Apptainer image cannot be rebuilt one layer at a time, and Codex ships several times a week, so it is installed into a directory of the host and bound in read-only at `/opt/agent-sandbox/codex`, where the image's `PATH` expects it.
+
+### The system-call filter
+
+Apptainer applies no system-call filter unless it is given one, and without one a session can create user namespaces and mount inside them. The sandbox uses Docker's own default profile, reshaped into the form Apptainer reads, one file per architecture:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/src/assets/seccomp-apptainer-amd64.json -o seccomp-amd64.json   # or -arm64
+```
+
+Apptainer reads the file on the host, before the container exists, so it cannot be inside the image.
+
+It differs from Docker's in what it lets `ioctl` do. Docker allows every request, because a container has a terminal of its own. `apptainer run` gives a session none, and leaves it on yours; input put there with `TIOCSTI` (or, on a virtual console, `TIOCLINUX`) would be read and run by your shell after it ended. The profile allows `ioctl` for every request but those two. That is the second line of defence: the first is that a session is not left on your terminal at all, as below.
+
+It differs in three more rules, all for one purpose. Docker answers `clone3` with "not implemented", so that the C library falls back to `clone`, whose arguments a filter can read. Apptainer cannot be given that answer, so the profile has `clone3` under an action that gives the same one when nothing is attached to the process, and then keeps anything from being attached: `ptrace` may not ask for filter events (by `PTRACE_SETOPTIONS`, `PTRACE_SEIZE`, or x86's old request 21), and `seccomp` may not be asked for a listener on a filter of the session's own. Either would let a session wave its own `clone3` through, user namespace and all.
+
+### A session
+
+Apptainer's defaults are the opposite of a sandbox: left alone it gives a container your home directory, your environment and the host's network. Everything below is there to take one of those away.
+
+```bash
+#!/bin/bash
+# One session of Claude Code under Apptainer, by hand.
+STATE=~/.local/share/agent-sandbox/apptainer
+mkdir -p "$STATE/claude-config" "$STATE/claude-local" && chmod 700 "$STATE/claude-config" "$STATE/claude-local"
+S=$(mktemp -d /tmp/sandbox-session.XXXXXX)          # local disk, and private
+mkdir "$S/sock" "$S/work" "$S/home"
+mkfifo "$S/life.fifo"
+exec 9<>"$S/life.fifo"                              # held open for as long as this script lives
+
+# Nothing of the host's home, environment, processes or site binds; no shell
+# evaluation of a variable's value; no capability a site grants.
+BASE=(--containall --no-eval --no-privs --no-mount 'bind-paths,hostfs')
+
+# The proxy: the session's only way out. It runs on the host's network, from
+# the same image, and ends when descriptor 9 closes, which is when this script
+# does. It must not inherit that descriptor (9>&-), or it holds its own
+# lifeline open for ever. setsid keeps Ctrl-C in the terminal away from it.
+setsid apptainer exec "${BASE[@]}" \
+    --bind /etc/resolv.conf:/etc/resolv.conf:ro --bind /etc/hosts:/etc/hosts:ro \
+    --bind "$S/sock:/egress" --bind "$S/life.fifo:/egress-life" \
+    "$STATE/claude.sif" \
+    node /opt/agent-sandbox/egress-proxy.js --socket /egress/e.sock --lifeline /egress-life \
+    > "$S/proxy.log" 2>&1 9>&- < /dev/null &
+for _ in {1..300}; do [ -e "$S/sock/ready" ] && break; sleep 0.1; done
+[ -e "$S/sock/ready" ] || { cat "$S/proxy.log"; rm -rf "$S"; exit 1; }
+
+# The host's /sys, read-only, and each filesystem mounted under it: left as
+# Apptainer binds it, your own control groups are there to be written.
+SYS=(--mount type=bind,source=/sys,destination=/sys,ro)
+while read -r m; do
+    [ ! -e "$m" ] || SYS+=(--mount "type=bind,source=$m,destination=$m,ro")
+done < <(awk '$5 ~ /^\/sys\// { print $5 }' /proc/self/mountinfo | sort -u)
+
+# The session: no network of its own, the filter, a home and a /tmp of its
+# own on disk, the project at its own path, and the proxy's socket read-only.
+# The image's runscript starts a relay on 127.0.0.1:3128 to that socket.
+P=http://127.0.0.1:3128
+export APPTAINERENV_HTTPS_PROXY=$P APPTAINERENV_HTTP_PROXY=$P \
+    APPTAINERENV_https_proxy=$P APPTAINERENV_http_proxy=$P \
+    APPTAINERENV_NO_PROXY=localhost,127.0.0.1,::1 APPTAINERENV_NODE_USE_ENV_PROXY=1
+RUN=(apptainer run "${BASE[@]}" --net --network=none "${SYS[@]}" \
+    --security "seccomp:$STATE/seccomp-amd64.json" \
+    --workdir "$S/work" --home "$S/home:/home/agent" \
+    --bind "$STATE/claude-config:/home/agent/.claude" \
+    --bind "$STATE/claude-local:/home/agent/.local" \
+    --bind "$S/sock:/egress:ro" \
+    --bind "$PWD:$PWD" --pwd "$PWD" \
+    "$STATE/claude.sif" claude "$@")
+
+# On a terminal of its own, which script(1) makes, and never on yours. On
+# yours it could stop this script with a signal to its process group, and go
+# on reading what you then typed at your shell. With input or output
+# redirected it gets no terminal at all.
+if [ -t 0 ] && [ -t 1 ]; then
+    SHELL=/bin/bash script -qec "$(printf '%q ' "${RUN[@]}")" /dev/null 9>&-
+    rc=$?
+else
+    setsid --wait "${RUN[@]}" < /dev/null 2>&1 9>&- | cat 9>&-
+    rc=${PIPESTATUS[0]}
+fi
+
+exec 9>&-                                           # the proxy sees its lifeline close, and exits
+chmod -R u+w "$S"; rm -rf "$S"
+exit $rc
+```
+
+What the installed launcher does beyond this, and why it is worth having:
+
+- It starts `apptainer` with **nothing of your shell's environment** but `PATH`, `HOME`, `TERM`, `USER`, `LANG` and `XDG_RUNTIME_DIR`. A module system on a cluster exports `APPTAINER_BIND`, `APPTAINERENV_*` and more, and `--containall` does not keep those out. The script above inherits whatever your shell has.
+- It passes binds as `--mount type=bind,"source=...","destination=..."`, because `--bind` splits a path at its commas and colons, and every variable as `APPTAINERENV_NAME`, never `--env`, which splits a value at its commas.
+- It closes **every** descriptor above 2 for the proxy and for the session, not only the one it opened itself: Apptainer hands whatever it inherits to the container.
+- It forwards the git identity and, with `--sandbox-git`, a credential, exported only in the process that becomes the session and never on a command line.
+- It refuses a project, or an extra mount, that contains the directory the image and the logins are in, or is inside it, by whatever name it is reached. The script above mounts whatever directory it is started in: started in your home directory, it hands over your home directory.
+- It refuses to start a session at all if the proxy does not come up, as the script does, and it never retries without `--net --network=none` or without the filter.
+- It ends the session when it ends itself, whatever ended it: a session that ignores being asked is killed, and a process beside it does the same when the launcher is killed outright or its terminal closes. What is left in `/tmp` even so is removed by a later launch, by a lock and not by a process ID.
+- It passes redirected input through to the session, and an interrupt; the script above does neither. Files and pipes of yours go through a pipe of its own each way, as output does above: a session that has a file of yours open can open it again through `/proc/self/fd`, to write to what it was given to read, and the reading end of a pipe opened again that way is its writing end.
+- It makes every filesystem mounted below a read-only bind read-only too, as it does those under `/sys`: read-only does not reach a mount under a mount.
+- It starts the proxy under the session's filter as well (`--security seccomp:`); the script above starts it without, and nothing the proxy does needs more.
+- It asks a container, before every session, whether it is under the filter (a file that says nothing, `{}`, is taken by Apptainer for no filter at all), and whether it was given a process namespace and an IPC namespace of its own, and starts nothing where it was not. With `--sandbox-apptainer` the container that tries a namespace is asked the same about the nested filter, which is the one that session gets. `--containall` asks for both and a site's `apptainer.conf` can refuse either (`allow pid ns = no`); Apptainer then only warns. The `hostfs` in `--no-mount` above is for a third such setting, `mount hostfs = yes`, which that option does switch off.
+- It gives the session an `/etc/hosts` that names its own loopback (`127.0.0.1 localhost`); the image's is empty, and the script above leaves it so.
+- It probes for a GPU (`--nv`) and, for `--sandbox-apptainer`, swaps in the second filter and binds `/dev/fuse`.
+- It installs Codex, and each new release of it, into `codex-bin/` beside the image.
+- It keeps what Claude Code records per project (`projects`, `file-history`, `plans`, `paste-cache`) in a directory of its own, `claude-shared/`, and binds each of the four into every session over the login's own, so that every login shares them. They are not inside a login's directory because Apptainer follows a link at the source of a bind, and a session can write its login's directory: one session could leave a link there for the next one's bind to follow out of the sandbox. The script above keeps them in the login, where the launcher will not look for them.
+
+The proxy carries `CONNECT` and nothing else: https works, plain `http://` is refused, and so are the host's loopback and, unless it is started with `--host-services`, every address the host itself has. It is in the image (`/opt/agent-sandbox/egress-proxy.js`) and readable there.
+
 ## Per-project toolchains
 
 The images deliberately omit occasional-use toolchains (Java, Go, etc.). Projects self-provision into their own directories — no root needed, persists with the repo via the bind mount. Document the conventions in `CLAUDE.md` (Claude) / `AGENTS.md` (Codex) so autonomous sessions follow them instead of attempting `apt-get`:
@@ -734,8 +901,9 @@ The images deliberately omit occasional-use toolchains (Java, Go, etc.). Project
 - **Never mount host secrets** (`~/.ssh`, cloud credential files, `~/.gitconfig` with tokens) into the container. Pass git identity and, when the agent genuinely needs to push, a git credential as *environment* instead — resolved on the host, for one session. The Launcher sections above show both.
 - **A forwarded git credential is a real grant.** Scope it to the remote's host (the `credential.https://<host>.helper` form above), and remember that within that host the token's own permissions apply. An autonomous session that is prompt-injected can use it or exfiltrate it, since egress is open. Prefer a fine-grained, revocable token, and pass none at all when the agent only needs to commit locally.
 - **Egress is unrestricted by default** in these launchers. For defense against exfiltration, adapt the default-deny firewall from Anthropic's [reference devcontainer](https://github.com/anthropics/claude-code/tree/main/.devcontainer) (`init-firewall.sh` + `NET_ADMIN`/`NET_RAW` caps) — and be prepared to maintain a domain allowlist for package registries your projects use.
-- **No Docker socket, no privileged flags.** The images contain no Docker client; if you ever add one, mounting the host Docker socket into an autonomous agent's container is a sandbox escape (root-equivalent on rootful daemons). Keep it out, or make it a conscious opt-in.
+- **No Docker socket, no privileged flags.** The images contain a Docker client and nothing for it to reach: no socket is mounted. Mounting the host Docker socket into an autonomous agent's container is a sandbox escape (root-equivalent on rootful daemons). Keep it out, or make it a conscious opt-in.
 - **Non-root inside the container** (`agent` user) is required by Claude Code's bypass flag and is good hygiene for both agents regardless.
+- **Under Apptainer, nothing is on by default.** Every option in [the session above](#a-session) removes something a plain `apptainer run` would have handed over. Leave one out and the result still runs, and is no longer a sandbox: without `--containall` the agent has your home directory, without `--net --network=none` it has the host's loopback, without `--security seccomp:` it can make itself root in a namespace. Use the installed launcher unless you have a reason not to.
 
 ## References
 

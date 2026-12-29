@@ -26,8 +26,13 @@ MANIFEST() { printf '%s/.local/share/agent-sandbox/codex.manifest' "$HOME"; }
 @test "only the single codex-config volume is created" {
     run_install codex
     assert_docker_ran 'volume create codex-config-testuser'
-    refute_docker_ran 'codex-local'
-    refute_docker_ran 'claude-'
+    refute_docker_ran 'codex-local-testuser'
+    # Nothing of Claude's: its image, its volumes or its Dockerfile. By their
+    # names, not by "claude-", which a temporary directory may have in its path.
+    refute_docker_ran 'claude-sandbox-testuser'
+    refute_docker_ran 'claude-config-testuser'
+    refute_docker_ran 'claude-local-testuser'
+    refute_docker_ran "$HOME/claude-sandbox"
 }
 
 @test "the current Codex release is pinned into the image at build time" {

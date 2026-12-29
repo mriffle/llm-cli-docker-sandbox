@@ -8,6 +8,9 @@
 # Driven by:
 #   FAKE_DOCKER_LOG          file that every invocation is appended to
 #   FAKE_DOCKER_STATE        directory holding fake images/volumes
+#   FAKE_DOCKER_OWN_ENV      file: one line an invocation, its arguments and
+#                            then the names of the SANDBOX_GIT_* variables
+#                            that this process itself was started with
 #   FAKE_DOCKER_INFO_RC      exit code for `docker info`        (default 0)
 #   FAKE_DOCKER_INFO_OUT     stderr text when info fails
 #   FAKE_DOCKER_BUILD_RC     exit code for `docker build`       (default 0)
@@ -45,6 +48,12 @@ mkdir -p "$S/images" "$S/volumes"
 
 if [ -n "${FAKE_DOCKER_LOG:-}" ]; then
     printf 'docker %s\n' "$*" >> "$FAKE_DOCKER_LOG"
+fi
+# What docker itself was handed, which is not what a container is: a probe
+# that is started with the credential in its environment has it, whether or
+# not it passes it on.
+if [ -n "${FAKE_DOCKER_OWN_ENV:-}" ]; then
+    printf 'docker %s :%s\n' "$*" "$(env | sed -n 's/^\(SANDBOX_GIT_[A-Z0-9_]*\)=.*/ \1/p' | sort | tr -d '\n')" >> "$FAKE_DOCKER_OWN_ENV"
 fi
 # One argument per line, so tests can assert on arguments containing spaces.
 if [ -n "${FAKE_DOCKER_ARGV:-}" ]; then
@@ -339,7 +348,7 @@ SECOPTS
             # FAKE_DOCKER_SOCK_GID= makes the probe come back empty.
             printf '%s\n' "${FAKE_DOCKER_SOCK_GID-999}"; exit 0 ;;
         *entrypoint*)
-            printf '%s\n' "${FAKE_DOCKER_IMAGE_UID:-1001}"; exit 0 ;;
+            printf '1001\n'; exit 0 ;;
         *"claude auth status"*|*"codex login status"*)
             # Listing the logins: the agent says who the config volume, the
             # first one mounted, is logged in as. Logged out is a failure

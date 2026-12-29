@@ -7,6 +7,8 @@ have() { command -v "$1" >/dev/null 2>&1; }
 ldie() { printf 'sandbox: %s\n' "$*" >&2; exit 1; }
 lwarn() { printf 'sandbox: %s\n' "$*" >&2; }
 
+# @include lib/shared.sh
+
 sandbox_user() {
     if [ -n "${SANDBOX_FAKE_USER:-}" ]; then printf '%s' "$SANDBOX_FAKE_USER"
     elif [ -n "${USER:-}" ]; then printf '%s' "$USER"
@@ -19,17 +21,9 @@ sandbox_user() {
 # and nothing else. Both agents keep a login, and everything recorded under
 # it, in one directory (CLAUDE_CONFIG_DIR, CODEX_HOME), and that directory is
 # the config volume, so a different volume is a different account. Nothing
-# is shared or copied between profiles.
-#
-# The characters are spelled out, not written as a-z: in some locales a range
-# in a case pattern also matches capitals. No dash is allowed, because the
-# volume name below is parsed back apart at its dashes.
-profile_valid() {
-    case "$1" in
-        ''|_*|*[!abcdefghijklmnopqrstuvwxyz0123456789_]*) return 1 ;;
-    esac
-    [ "${#1}" -le 32 ]
-}
+# is shared or copied between profiles. What a profile may be called is
+# profile_valid, in src/lib/shared.sh: the installer goes by the same rule
+# when it lists the profiles there are.
 
 # The default login keeps the name it has always had. A profile gets a prefix
 # of its own rather than a suffix on that name: user names go into these
@@ -144,7 +138,7 @@ update_check() {
     [ -n "$latest" ] || return 0
     if version_gt "$latest" "$SANDBOX_VERSION"; then
         lwarn "v$latest of the sandbox is available (you have v$SANDBOX_VERSION)"
-        lwarn "upgrade with: $LAUNCHER_NAME --sandbox-upgrade   (or SANDBOX_NO_UPDATE_CHECK=1 to silence)"
+        lwarn "upgrade with: $(launcher_cmd) --sandbox-upgrade   (or SANDBOX_NO_UPDATE_CHECK=1 to silence)"
     fi
 }
 
@@ -155,14 +149,24 @@ ensure_docker_and_image() {
     ensure_profile_volume
 }
 
+# Each way Docker can be missing ends the launch. What is said after the
+# error changes nothing about it: that Apptainer is on this machine, where it
+# is. The launch never turns to it.
 require_image() {
-    have docker || ldie "docker is not installed or not on PATH — see $REPO_URL"
+    if ! have docker; then
+        lwarn "docker is not installed or not on PATH — see $REPO_URL"
+        apptainer_hint
+        exit 1
+    fi
     if docker image inspect "$IMAGE" >/dev/null 2>&1; then return 0; fi
     if ! docker info >/dev/null 2>&1; then
-        ldie "cannot reach the docker daemon (is it running, and are you in the docker group?)"
+        lwarn "cannot reach the docker daemon (is it running, and are you in the docker group?)"
+        apptainer_hint
+        exit 1
     fi
     printf 'sandbox: image %s does not exist.\n' "$IMAGE" >&2
     printf 'sandbox: install it with:\n  curl -fsSL %s/install/%s.sh | bash\n' "$RAW_BASE" "$AGENT" >&2
+    apptainer_hint_if_set_up
     exit 1
 }
 
@@ -201,30 +205,93 @@ short_hash() {
 # Physical, not bash's logical $PWD. Reaching one project through a symlink
 # must not look like a second project, or it acquires a second memory store.
 host_workdir() {
+    local p
     if [ -n "${SANDBOX_FAKE_PWD:-}" ]; then printf '%s' "$SANDBOX_FAKE_PWD"; return; fi
-    pwd -P 2>/dev/null || printf '%s' "$PWD"
+    p=$(pwd -P 2>/dev/null) || p=$PWD
+    one_root "$p"
+}
+
+# A physical path with one slash at its head. POSIX leaves a path that begins
+# with exactly two to the implementation, and bash keeps them: after
+# `cd //usr`, `pwd -P` says //usr. No refusal's pattern matches that
+# spelling: "/$HOME" would be mounted writable where $HOME is refused, and
+# //usr/share would be a second identity for the project at /usr/share.
+# Every path that is judged or mounted comes through here.
+one_root() {
+    local p=$1
+    while :; do
+        case "$p" in //*) p=${p#/} ;; *) break ;; esac
+    done
+    printf '%s' "$p"
 }
 
 # The host path, unless mirroring it would land the mount *on* the container's
 # own filesystem instead of in a fresh directory. Mounting under a system
 # directory (/opt/proj, /tmp/proj, macOS's /var/folders/x/proj) is fine —
 # docker just creates it — so only these exact paths fall back:
-#   /, /home and the bare top-level directories, which the image needs, and
+#   /, /home and the bare top-level directories, which the image needs,
 #   /home/agent, which is the agent's own home: a host user actually named
 #   `agent` would otherwise expose their entire home directory to a session
-#   that is supposed to see nothing but the project.
+#   that is supposed to see nothing but the project, and
+#   /opt/agent-sandbox and everything in it, where the image keeps what the
+#   sandbox itself runs: the entrypoint, and the agent where it is baked in.
 # The fallback warns. A silent one would rebuild the collision invisibly.
 # True for a path that must not be mounted over inside the container: not
-# absolute, one of the reserved directories above, or the agent's own home.
-# Shared by the project mount and by --sandbox-ro.
+# absolute, one of the reserved directories above, the agent's own home, or
+# the sandbox's own directory. Shared by the project mount and by --sandbox-ro.
 reserved_container_path() {
     case "$1" in
         /home/agent|/home/agent/*) return 0 ;;
+        /opt/agent-sandbox|/opt/agent-sandbox/*) return 0 ;;
         /|/bin|/boot|/dev|/etc|/home|/lib|/lib32|/lib64|/media|/mnt|/opt) return 0 ;;
         /proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var) return 0 ;;
-        /*) return 1 ;;
+        /*) ;;
         *) return 0 ;;
     esac
+    apptainer_own_path "$1"
+}
+
+# The paths Apptainer itself, and the sandbox under it, use inside a session:
+# where the proxy's socket is bound, and what Apptainer puts in every image.
+# Reserved under the Apptainer runtime only. In a Docker container they mean
+# nothing, and a project that happens to live at one of them on the host has
+# always been mirrored there.
+apptainer_own_path() {
+    [ "${RUNTIME:-docker}" = apptainer ] || return 1
+    case "$1" in
+        /egress|/egress/*|/.singularity.d|/.singularity.d/*) return 0 ;;
+        /singularity|/singularity/*|/environment|/environment/*) return 0 ;;
+    esac
+    return 1
+}
+
+# Why SANDBOX_WORKDIR cannot be used, or nothing when it can. It is not held
+# to the list above: any value is used as given, and /home/agent/proj, /srv
+# and /mnt all work. The exception is a value that would mount the project
+# over the sandbox's own directory, because that session could not start: the
+# image's entrypoint would be under the mount. /opt is its parent, and hides
+# it just the same.
+#
+# It is judged as the path it names: /opt/ and /opt//agent-sandbox are /opt
+# and /opt/agent-sandbox to docker and to Apptainer, and passed as they were
+# written.
+workdir_refusal() {
+    local w=${SANDBOX_WORKDIR:-}
+    while :; do
+        case "$w" in
+            *//*) w="${w%%//*}/${w#*//}" ;;
+            ?*/)  w=${w%/} ;;
+            *)    break ;;
+        esac
+    done
+    case "$w" in
+        /opt|/opt/agent-sandbox|/opt/agent-sandbox/*)
+            printf 'SANDBOX_WORKDIR=%s would mount the project over /opt/agent-sandbox, where the image keeps what the sandbox itself runs' "$SANDBOX_WORKDIR"
+            return ;;
+    esac
+    if [ -n "$w" ] && apptainer_own_path "$w"; then
+        printf 'SANDBOX_WORKDIR=%s would mount the project over a path that Apptainer and the sandbox use inside a session' "$SANDBOX_WORKDIR"
+    fi
 }
 
 container_workdir() {
@@ -240,6 +307,51 @@ container_workdir() {
     printf '%s' "$p"
 }
 
+# --- what a session is given -------------------------------------------------
+# The environment a session gets and the extra host paths it sees are worked
+# out once, here, in a form that belongs to no container runtime. Whatever
+# starts the container turns them into its own arguments (docker_env_args and
+# docker_bind_args, for Docker), and nothing above that point knows which
+# arguments those are.
+#
+# The environment is one list, in the order the session is to receive it.
+# Three arrays, index for index, because bash 3.2 has nothing better: the
+# name, the value, and whether the value is a secret. A secret must never
+# reach a command line, and how to keep it off one is the runtime's business.
+SESSION_ENV_NAMES=()
+SESSION_ENV_VALUES=()
+SESSION_ENV_SECRET=()
+
+session_env_reset() { SESSION_ENV_NAMES=(); SESSION_ENV_VALUES=(); SESSION_ENV_SECRET=(); }
+session_env_add() {
+    SESSION_ENV_NAMES+=("$1"); SESSION_ENV_VALUES+=("$2"); SESSION_ENV_SECRET+=(0)
+}
+session_secret_add() {
+    SESSION_ENV_NAMES+=("$1"); SESSION_ENV_VALUES+=("$2"); SESSION_ENV_SECRET+=(1)
+}
+
+# Docker's form of the list above, into DOCKER_ENV_ARGS.
+#
+# A secret goes by name only: docker copies a bare `-e NAME` from its own
+# environment, so the value is exported here and the argument carries the
+# name. `-e NAME=value` would put a token in the docker CLI's argv, which
+# stays attached all session, and any user on the host can read argv with `ps`
+# (/proc/PID/cmdline is 0444; /proc/PID/environ is readable only by its owner).
+DOCKER_ENV_ARGS=()
+docker_env_args() {
+    local i=0
+    DOCKER_ENV_ARGS=()
+    while [ "$i" -lt "${#SESSION_ENV_NAMES[@]}" ]; do
+        if [ "${SESSION_ENV_SECRET[$i]}" = 1 ]; then
+            export "${SESSION_ENV_NAMES[$i]}=${SESSION_ENV_VALUES[$i]}"
+            DOCKER_ENV_ARGS+=(-e "${SESSION_ENV_NAMES[$i]}")
+        else
+            DOCKER_ENV_ARGS+=(-e "${SESSION_ENV_NAMES[$i]}=${SESSION_ENV_VALUES[$i]}")
+        fi
+        i=$((i + 1))
+    done
+}
+
 # --- git -------------------------------------------------------------------
 # Identity always, a credential only on request. Both travel as environment;
 # no new host path is ever mounted.
@@ -250,7 +362,6 @@ container_workdir() {
 #
 # Every probe here is best-effort. No git on the host, no identity configured,
 # a directory that is not a repository — each must leave the launch untouched.
-GIT_ENV_ARGS=()
 GIT_ENV_COUNT=0
 
 # The helper git runs in the container for one host. $1 is the suffix of the
@@ -266,8 +377,8 @@ git_cred_helper() {
 }
 
 git_env_add() {
-    GIT_ENV_ARGS+=(-e "GIT_CONFIG_KEY_$GIT_ENV_COUNT=$1" \
-                   -e "GIT_CONFIG_VALUE_$GIT_ENV_COUNT=$2")
+    session_env_add "GIT_CONFIG_KEY_$GIT_ENV_COUNT" "$1"
+    session_env_add "GIT_CONFIG_VALUE_$GIT_ENV_COUNT" "$2"
     GIT_ENV_COUNT=$((GIT_ENV_COUNT + 1))
 }
 
@@ -287,7 +398,242 @@ git_url_host() {
     url=${url%%/*}
     url=${url#*@}
     [ -n "$url" ] || return 1
+    # The URL is the project's to write, and its host is printed: with a
+    # newline in it, the rest would be a line in this launcher's own voice.
+    # No host has a control character or a space in it.
+    case "$url" in *[[:cntrl:][:space:]]*) return 1 ;; esac
     printf '%s' "$url"
+}
+
+# The account a remote's URL names (https://work@host/...), or nothing. git
+# asks its helpers for that account, and so must the launcher: asked for the
+# host alone, a store answers with whichever account it has first, and a
+# session is handed another account's token. Decoded as git decodes it (an
+# address for a name is written me%40example.com), and without a password
+# that follows it. The URL is the project's to write, and the name goes into
+# the request on a line of its own: one with a control character in it is no
+# name.
+git_url_user() {
+    local url=$1 u
+    case "$url" in
+        https://*|http://*) ;;
+        *) return 0 ;;
+    esac
+    url=${url#*://}
+    url=${url%%/*}
+    case "$url" in *@*) ;; *) return 0 ;; esac
+    u=${url%%@*}
+    u=${u%%:*}
+    # A % that does not begin two hexadecimal digits is no escape, and what
+    # it would decode to is nobody's name. Nor is one with a zero byte in it,
+    # which the shell would drop in silence, leaving another name.
+    case "$u" in *%|*%?|*%[!0-9A-Fa-f]*|*%?[!0-9A-Fa-f]*|*%00*) return 0 ;; esac
+    u=${u//\\/\\\\}
+    # With a letter after it, which is taken off again: $( ) drops a line
+    # break at the end, and `work%0A` would be the name `work`.
+    u=$(printf '%bx' "${u//%/\\x}" 2>/dev/null) || return 0
+    u=${u%x}
+    case "$u" in ''|*[[:cntrl:]]*) return 0 ;; esac
+    printf '%s' "$u"
+}
+
+# A value out of the project's git config, as it is shown on a terminal:
+# without its control characters. What the session is given is the value whole.
+shown() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177'; }
+
+# `git credential fill` for HOST, from outside every repository.
+#
+# git runs what credential.helper and core.askPass name, and takes them from
+# the repository it is started in as readily as from the user's own files. The
+# project's .git/config is the session's to write: asked from the project, git
+# runs a command that a session has left there, on the host, as the user. So
+# it is asked from the root directory, where the project's settings do not
+# reach.
+#
+# The user's own can depend on the project all the same (includeIf "gitdir:"
+# picks an account by directory), so those are read here and handed over: every
+# credential setting that is not the repository's, in the order git had them,
+# after the empty value that clears the list. Through the environment, since a
+# helper may be written with a password in it. A git too old for either half
+# (2.26, 2.31) cannot be handed anything, and is asked only where there is
+# nothing to hand over: see git_asks_alike.
+#
+# One setting is taken from the repository too: credential.<url>.username. It
+# is how somebody with two accounts on one host says which of them a project
+# belongs to, and it runs nothing. Left out, the helper answers with the other
+# account's token and nobody is told. It is asked for by the host's URL, as
+# git itself looks it up, and goes into the request. The other way of saying
+# it is in the remote's own URL (git_url_user), which git reads first: so
+# does this, for the origin of the directory the launch is made in.
+#
+# And one more, which is not a helper but the lack of one: a helper setting
+# with an empty value. That is how a repository says "no credential helper
+# here", by clearing the list before it, and it runs nothing either. Left out,
+# a repository that says so is given the token of the user's own helper, where
+# v1.8.1 forwarded none. It is handed over under its own key and in its own
+# place, and git does the matching of a URL in the key.
+git_host_fill() {
+    local host=$1 scope entry n user='' url
+    url=$(git config --get remote.origin.url 2>/dev/null) || url=''
+    if [ -n "$url" ] && [ "$(git_url_host "$url")" = "$host" ]; then user=$(git_url_user "$url"); fi
+    [ -n "$user" ] || user=$(git config --get-urlmatch credential.username "https://$host" 2>/dev/null) || user=''
+    case "$user" in *'
+'*) user='' ;; esac
+    (
+        n=${GIT_CONFIG_COUNT:-0}
+        case "$n" in ''|*[!0-9]*) n=0 ;; esac
+        export "GIT_CONFIG_KEY_$n=credential.helper" "GIT_CONFIG_VALUE_$n="
+        n=$((n + 1))
+        while IFS= read -r -d '' scope && IFS= read -r -d '' entry; do
+            # A setting with no value at all has no newline either, and would
+            # be handed over with its name for a value. No test can show this
+            # line at work: git itself stops at such a setting in the
+            # credential section ("missing value"), from the user's own file
+            # and wherever it is asked, so there is no answer either way.
+            case "$entry" in *'
+'*) ;; *) continue ;; esac
+            case "$scope" in
+                system|global|command) ;;
+                local|worktree)
+                    case "${entry%%
+*}" in credential.helper|credential.*.helper) ;; *) continue ;; esac
+                    [ -z "${entry#*
+}" ] || continue ;;
+                *) continue ;;
+            esac
+            export "GIT_CONFIG_KEY_$n=${entry%%
+*}" "GIT_CONFIG_VALUE_$n=${entry#*
+}"
+            GIT_CONFIG_COUNT=$((n + 1))
+            export GIT_CONFIG_COUNT
+            n=$((n + 1))
+        done < <(git config --show-scope -z --get-regexp '^credential\.' 2>/dev/null)
+        unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+        cd / || exit 1
+        printf 'protocol=https\nhost=%s\n%s\n' "$host" "${user:+username=$user
+}" | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null
+    )
+}
+
+# Whether this git can be handed settings in its environment (from 2.31) and
+# say whose a setting is (from 2.26), which is what git_host_fill is made of.
+# One question answers both: a setting that exists only in the environment,
+# asked for with its scope. Asked from outside every repository, since it is
+# about git and not about the project. Found once a launch.
+GIT_KNOWS=''
+git_knows() {
+    if [ -z "$GIT_KNOWS" ]; then
+        GIT_KNOWS=no
+        if [ "$( unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+                 cd / 2>/dev/null || exit 1
+                 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=sandbox.probe GIT_CONFIG_VALUE_0=yes \
+                     git config --show-scope --get sandbox.probe 2>/dev/null | tr '\t' ' ' )" = 'command yes' ]; then
+            GIT_KNOWS=yes
+        fi
+    fi
+    [ "$GIT_KNOWS" = yes ]
+}
+
+# The credential settings git has where it stands, as one text. Not the
+# account's names: those are read in the project and put into the request
+# whichever git this is.
+git_cred_settings() {
+    local entry out=''
+    while IFS= read -r -d '' entry; do
+        case "${entry%%
+*}" in credential.username|credential.*.username) continue ;; esac
+        out="$out$entry
+--
+"
+    done < <(git config -z --get-regexp '^credential\.' 2>/dev/null)
+    printf '%s' "$out"
+}
+
+# For a git that cannot be handed anything: whether it has the same credential
+# settings outside the project as in it. Then asking from outside is asking
+# the same question, and nothing is lost. Where they differ, something is: a
+# setting of the user's own that depends on the directory (includeIf), or one
+# the repository makes, a helper to be passed over or the empty one that says
+# "none here". Such a git cannot be told either, and asked from outside it
+# answers with the user's unconditional helper: another account's token than
+# v1.8.1 forwarded, or a token where v1.8.1 found none, and nothing said.
+# Ubuntu 20.04 has git 2.25. So there nothing is forwarded, and that is said.
+git_asks_alike() {
+    local here there
+    here=$(git_cred_settings)
+    there=$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR; cd / 2>/dev/null || exit 0; git_cred_settings)
+    [ "$here" = "$there" ]
+}
+
+git_version() { git --version 2>/dev/null | sed -n 's/^[^0-9]*\([0-9][0-9.]*\).*/\1/p' | head -1; }
+
+# The credential settings of the repository git is started in that
+# git_host_fill passed over and that git would have used for HOST, into
+# GIT_REPO_PASSED: a helper of its own, for every host or under a URL that
+# names this one, and any other setting but the two that are honoured (the
+# account's name, and an empty helper). Each as credential.<variable>, once,
+# the helper first. Whoever set one on purpose has to be told, or all they see
+# is that no credential is stored, or another account's token than before:
+# the user's own helper may read such a setting for itself (Git Credential
+# Manager does), and asked from outside the repository it no longer finds it.
+# Reading the settings runs nothing. A git that cannot say whose a setting is
+# (before 2.26) says nothing here.
+GIT_REPO_PASSED=()
+git_repo_passed() {
+    local host=$1 scope entry key var seen helper=''
+    GIT_REPO_PASSED=()
+    while IFS= read -r -d '' scope && IFS= read -r -d '' entry; do
+        case "$scope" in local|worktree) ;; *) continue ;; esac
+        key=${entry%%
+*}
+        # Under a URL: only one that names this host.
+        case "$key" in
+            credential.*.*) case "$key" in credential.*"$host"*.*) ;; *) continue ;; esac ;;
+        esac
+        var=${key##*.}
+        case "$var" in
+            username) continue ;;
+            helper)
+                # An empty value clears the list, and is no helper.
+                case "$entry" in *'
+'?*) helper=1 ;; esac
+                continue ;;
+        esac
+        for seen in ${GIT_REPO_PASSED[@]+"${GIT_REPO_PASSED[@]}"}; do
+            [ "$seen" != "credential.$var" ] || continue 2
+        done
+        GIT_REPO_PASSED+=("credential.$var")
+    done < <(git config --show-scope -z --get-regexp '^credential\.' 2>/dev/null)
+    [ -z "$helper" ] || GIT_REPO_PASSED=(credential.helper ${GIT_REPO_PASSED[@]+"${GIT_REPO_PASSED[@]}"})
+    [ "${#GIT_REPO_PASSED[@]}" -gt 0 ]
+}
+
+# "a", "a and b", "a, b and c".
+names_joined() {
+    local out='' i=1 w
+    for w in "$@"; do
+        if [ "$i" -eq 1 ]; then out=$w
+        elif [ "$i" -eq "$#" ]; then out="$out and $w"
+        else out="$out, $w"
+        fi
+        i=$((i + 1))
+    done
+    printf '%s' "$out"
+}
+
+# Said only when git's helpers were asked (GIT_CRED_ASKED): a token from the
+# environment or from gh comes before any helper, the repository's included,
+# and always did.
+git_repo_note() {
+    [ -n "$GIT_CRED_ASKED" ] || return 0
+    git_repo_passed "$1" || return 0
+    if [ "${#GIT_REPO_PASSED[@]}" -eq 1 ]; then
+        lwarn "--sandbox-git: the ${GIT_REPO_PASSED[0]} this repository sets is not used for $1,"
+        lwarn "  because a session can change it. Set it in your global git config instead."
+    else
+        lwarn "--sandbox-git: the $(names_joined "${GIT_REPO_PASSED[@]}") this repository sets are not used for $1,"
+        lwarn "  because a session can change them. Set them in your global git config instead."
+    fi
 }
 
 # The hosts a credential could be forwarded for, into GIT_HOSTS.
@@ -295,8 +641,8 @@ git_url_host() {
 # A repository answers for itself: its origin's host, or nothing when that is
 # not https. A directory with no origin at all is taken to be an umbrella over
 # several clones, and the hosts come from the repositories directly below it.
-# Without that, --sandbox-git forwarded nothing from such a directory, and the
-# agent could push from none of the repositories it had been handed.
+# Without that, --sandbox-git forwards nothing from such a directory, and the
+# agent can push from none of the repositories it has been handed.
 #
 # One level, and only when there is no origin here: a repository's own remote
 # is never widened by whatever happens to be checked out underneath it.
@@ -333,9 +679,11 @@ git_find_hosts() {
 
 GIT_CRED_USER=''
 GIT_CRED_TOKEN=''
+GIT_CRED_ASKED=''
+GIT_CRED_TOO_OLD=''     # git was not asked: it is too old for this project
 git_resolve_cred() {
     local host=$1 line out
-    GIT_CRED_USER=''; GIT_CRED_TOKEN=''
+    GIT_CRED_USER=''; GIT_CRED_TOKEN=''; GIT_CRED_ASKED=''; GIT_CRED_TOO_OLD=''
 
     if [ "$host" = github.com ] && [ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]; then
         GIT_CRED_USER=x-access-token
@@ -356,8 +704,12 @@ git_resolve_cred() {
     # a plain file — so the container never learns which backend is in use.
     # GIT_TERMINAL_PROMPT=0 is load-bearing: without it git prompts on /dev/tty
     # and the launch hangs instead of quietly declining.
-    out=$(printf 'protocol=https\nhost=%s\n\n' "$host" \
-        | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null)
+    if ! git_knows && ! git_asks_alike; then
+        GIT_CRED_TOO_OLD=1
+        return 1
+    fi
+    GIT_CRED_ASKED=1
+    out=$(git_host_fill "$host")
     while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in
             username=*) GIT_CRED_USER=${line#*=} ;;
@@ -369,9 +721,9 @@ EOF
     [ -n "$GIT_CRED_TOKEN" ]
 }
 
-git_env_args() {
+# The git part of the session's environment, appended to the list above.
+git_session_env() {
     local name email host sfx n=0
-    GIT_ENV_ARGS=()
     GIT_ENV_COUNT=0
     [ -z "${SANDBOX_NO_GIT:-}" ] || return 0
     have git || return 0
@@ -392,7 +744,15 @@ git_env_args() {
         else
             for host in "${GIT_HOSTS[@]}"; do
                 if ! git_resolve_cred "$host"; then
+                    if [ -n "$GIT_CRED_TOO_OLD" ]; then
+                        lwarn "--sandbox-git: nothing is forwarded for $host. This git ($(git_version)) is too old to be asked"
+                        lwarn "  for a credential without running what the repository's own configuration says,"
+                        lwarn "  and the credential settings it has in this project are not the ones it has"
+                        lwarn "  outside it. git 2.31 or later is needed for --sandbox-git here."
+                        continue
+                    fi
                     lwarn "--sandbox-git: no credential stored for $host; pushing will fail"
+                    git_repo_note "$host"
                     continue
                 fi
                 # The first credential keeps the plain names; each further
@@ -401,23 +761,23 @@ git_env_args() {
                 n=$((n + 1))
                 sfx=''
                 [ "$n" -eq 1 ] || sfx="_$n"
-                # By name only: docker copies a bare `-e NAME` from its own
-                # environment. `-e NAME=value` would put the token in the docker
-                # CLI's argv, which stays attached all session, and any user on
-                # the host can read argv with `ps` (/proc/PID/cmdline is 0444;
-                # /proc/PID/environ is readable only by its owner).
-                export "SANDBOX_GIT_USER$sfx=$GIT_CRED_USER" "SANDBOX_GIT_TOKEN$sfx=$GIT_CRED_TOKEN"
-                GIT_ENV_ARGS+=(-e "SANDBOX_GIT_USER$sfx" -e "SANDBOX_GIT_TOKEN$sfx")
+                # As secrets: the value is the runtime's to deliver, and
+                # never on a command line (see docker_env_args).
+                session_secret_add "SANDBOX_GIT_USER$sfx" "$GIT_CRED_USER"
+                session_secret_add "SANDBOX_GIT_TOKEN$sfx" "$GIT_CRED_TOKEN"
                 git_env_add "credential.https://$host.helper" "$(git_cred_helper "$sfx")"
                 # Found rather than asked for, so said out loud: which hosts
                 # get a credential is no longer readable off one remote.
                 [ -z "$GIT_HOSTS_BELOW" ] \
                     || lwarn "--sandbox-git: forwarding a credential for $host, the remote of a repository below this directory"
+                # The credential is the user's own helper's answer, which may
+                # be another account's than the repository's helper gave.
+                git_repo_note "$host"
             done
         fi
     fi
 
-    [ "$GIT_ENV_COUNT" -eq 0 ] || GIT_ENV_ARGS+=(-e "GIT_CONFIG_COUNT=$GIT_ENV_COUNT")
+    [ "$GIT_ENV_COUNT" -eq 0 ] || session_env_add GIT_CONFIG_COUNT "$GIT_ENV_COUNT"
 }
 
 # --- docker-out-of-docker --------------------------------------------------
@@ -700,8 +1060,8 @@ daemon_has_apparmor() {
 # Covers every way this can fail at once — the seccomp file, a missing
 # /dev/fuse, an AppArmor profile that is not loaded or does not allow user
 # namespaces, a host with them switched off, and a /proc the kernel will not
-# mount. The last is why the probe goes as far as a PID namespace: stopping
-# at the user namespace passed on a host where --pid then failed.
+# mount. The last is why the probe goes as far as a PID namespace: one that
+# stops at the user namespace passes on a host where --pid then fails.
 nest_probe() {
     local out
     NEST_ERR=''
@@ -837,21 +1197,47 @@ nest_args() {
 RO_PATHS=()           # --sandbox-ro paths as given on the command line, in order
 RW_PATHS=()           # --sandbox-rw paths, likewise
 HOST_MOUNT_FLAGS=()   # --sandbox-ro=PATH / --sandbox-rw=PATH, resolved, re-emitted into a tmux session
-HOST_MOUNT_ARGS=()    # -v src:src[:ro] pairs; both built by host_mount_args
+HOST_BINDS=()         # the mounts themselves, three entries each: source,
+                      # destination, ro or rw. Both built by host_mount_args;
+                      # docker_bind_args turns this one into docker's -v.
 
 # The physical path, like host_workdir, so one directory reached two ways is
 # one mount. Files are allowed: a single CSV is a fair thing to share. Fails
 # for a path that is not there or cannot be entered.
+#
+# Physical to its last name: a file's own links are followed, not only its
+# directory's. Otherwise a link to a file is judged by where the link is and
+# mounted as what it points at, since docker and Apptainer both follow one:
+# `notes.txt` in the project, a link to a file under ~/.ssh, or a link to
+# ~/.bashrc that gets past the refusal ~/.bashrc itself meets. The project is
+# the session's to write, so the link may be its doing. There is no
+# `readlink -f` on BSD: one link at a time, each from its own directory, and
+# no more than a kernel would follow. A link to nothing is a path that is not
+# there (`-e` follows).
 resolve_host_path() {
-    local p=$1 dir
-    if [ -d "$p" ]; then
-        (unset CDPATH; cd -- "$p" 2>/dev/null && pwd -P)
-    elif [ -e "$p" ]; then
-        dir=$(unset CDPATH; cd -- "$(dirname "$p")" 2>/dev/null && pwd -P) || return 1
-        printf '%s/%s' "$dir" "$(basename "$p")"
-    else
-        return 1
-    fi
+    local p=$1 dir target n=0
+    while :; do
+        if [ -d "$p" ]; then
+            dir=$(unset CDPATH; cd -- "$p" 2>/dev/null && pwd -P) || return 1
+            one_root "$dir"
+            return 0
+        fi
+        [ -e "$p" ] || return 1
+        dir=$(unset CDPATH; cd -- "$(dirname -- "$p")" 2>/dev/null && pwd -P) || return 1
+        dir=$(one_root "$dir")
+        p="${dir%/}/$(basename -- "$p")"
+        if [ ! -L "$p" ]; then
+            printf '%s' "$p"
+            return 0
+        fi
+        n=$((n + 1))
+        [ "$n" -le 40 ] || return 1
+        target=$(readlink "$p") || return 1
+        case "$target" in
+            /*) p=$target ;;
+            *)  p="${dir%/}/$target" ;;
+        esac
+    done
 }
 
 # The reason a resolved path cannot be mounted in MODE (ro or rw), or nothing
@@ -954,31 +1340,51 @@ add_host_mounts() {
                 lwarn "  everything under it, other projects included, is writable by the agent"
             fi
         fi
-        if [ "$mode" = ro ]; then
-            HOST_MOUNT_ARGS+=(-v "$src:$src:ro")
-        else
-            HOST_MOUNT_ARGS+=(-v "$src:$src")
-        fi
+        HOST_BINDS+=("$src" "$src" "$mode")
         HOST_MOUNT_FLAGS+=("--sandbox-$mode=$src")
     done
 }
 
 host_mount_args() {
-    HOST_MOUNT_ARGS=()
+    HOST_BINDS=()
     HOST_MOUNT_FLAGS=()
     HOST_MOUNT_SEEN=''
     add_host_mounts ro ${RO_PATHS[@]+"${RO_PATHS[@]}"}
     add_host_mounts rw ${RW_PATHS[@]+"${RW_PATHS[@]}"}
 }
 
+# Docker's form of HOST_BINDS, into DOCKER_BIND_ARGS: -v source:destination,
+# with :ro for a read-only one.
+DOCKER_BIND_ARGS=()
+docker_bind_args() {
+    local i=0 src dst mode
+    DOCKER_BIND_ARGS=()
+    while [ "$i" -lt "${#HOST_BINDS[@]}" ]; do
+        src=${HOST_BINDS[$i]}
+        dst=${HOST_BINDS[$((i + 1))]}
+        mode=${HOST_BINDS[$((i + 2))]}
+        if [ "$mode" = ro ]; then
+            DOCKER_BIND_ARGS+=(-v "$src:$dst:ro")
+        else
+            DOCKER_BIND_ARGS+=(-v "$src:$dst")
+        fi
+        i=$((i + 3))
+    done
+}
+
 run_container() {
     local src dst
     src=$(host_workdir)
     dst=$(container_workdir)
-    git_env_args
+    session_env_reset
+    git_session_env
     docker_sock_args
     gpu_args
     nest_args
+    # Last, and only here: the lists above are nobody's arguments until now,
+    # and this is also where a secret enters docker's own environment.
+    docker_env_args
+    docker_bind_args
     # The ${a[@]+"${a[@]}"} form, not a bare "${a[@]}": expanding an *empty*
     # array under `set -u` is fatal on bash 3.2, which is still macOS /bin/bash.
     #
@@ -986,14 +1392,14 @@ run_container() {
     # and every process orphaned inside the container (a backgrounded dev
     # server, a shell that exits before its child) is reparented to it on
     # exit. Neither Claude Code nor node reaps children it did not spawn, so
-    # each one stayed a zombie until the session ended.
+    # each one would stay a zombie until the session ended.
     exec docker run -it --rm --init \
         --name "$(container_name)" \
         -v "$src:$dst" \
         -w "$dst" \
         "${MOUNT_ARGS[@]}" \
-        ${HOST_MOUNT_ARGS[@]+"${HOST_MOUNT_ARGS[@]}"} \
-        ${GIT_ENV_ARGS[@]+"${GIT_ENV_ARGS[@]}"} \
+        ${DOCKER_BIND_ARGS[@]+"${DOCKER_BIND_ARGS[@]}"} \
+        ${DOCKER_ENV_ARGS[@]+"${DOCKER_ENV_ARGS[@]}"} \
         ${DOCKER_ARGS[@]+"${DOCKER_ARGS[@]}"} \
         ${GPU_ARGS[@]+"${GPU_ARGS[@]}"} \
         ${NEST_ARGS[@]+"${NEST_ARGS[@]}"} \
@@ -1006,6 +1412,110 @@ run_container() {
 # shellcheck disable=SC2317
 pre_run_hook() { :; }
 
+# @include assets/launcher-apptainer.sh
+
+# --- which runtime -----------------------------------------------------------
+# Chosen per launch: --sandbox-runtime, then SANDBOX_RUNTIME, then Docker.
+# Nothing recorded at install time takes part, and nothing here ever picks
+# Apptainer by itself. From this point down, whatever is Docker's alone is
+# reached through one of these.
+RUNTIME=docker
+RUNTIME_FLAG=''          # non-empty when the flag, not the variable, named it
+DOCKER_FLAG=''           # likewise for --sandbox-docker
+HOST_SERVICES_FLAG=''    # and --sandbox-host-services
+NO_GPU_FLAG=''           # and --sandbox-no-gpu
+
+# How "no GPU" was asked for, to begin a message that has to say.
+no_gpu_setting() {
+    if [ -n "$NO_GPU_FLAG" ]; then printf '%s' '--sandbox-no-gpu:'
+    else printf '%s' 'SANDBOX_NO_GPU is set, but'; fi
+}
+
+# The runtime, from SANDBOX_RUNTIME, which the flag has set by now if there
+# was one. $1 is what is asked for: a name that is no runtime stops
+# everything but the help and the version, which say the same under either
+# and are where somebody with a wrong name in a shell profile goes to look.
+resolve_runtime() {
+    local how=SANDBOX_RUNTIME
+    [ -z "$RUNTIME_FLAG" ] || how=--sandbox-runtime
+    case "${SANDBOX_RUNTIME:-}" in
+        ''|docker) RUNTIME=docker ;;
+        apptainer) RUNTIME=apptainer ;;
+        *)  case "${1:-}" in
+                --sandbox-help|--sandbox-version) RUNTIME=docker; return 0 ;;
+            esac
+            ldie "$how names \"$SANDBOX_RUNTIME\", which is not a runtime: it is docker or apptainer" ;;
+    esac
+}
+
+# --- settings that belong to one runtime -------------------------------------
+# Why this launch cannot go ahead under the runtime it named, one line of
+# text per line, or nothing. Each runtime refuses the setting that belongs to
+# the other: a setting is never dropped in silence, because whoever set it
+# would get something other than what they asked for. A setting that came
+# from the environment is named as the variable, so that someone who has it
+# in a shell profile knows what to change.
+runtime_refusal() {
+    local os
+    if [ "$RUNTIME" = apptainer ]; then
+        os=$(host_os)
+        if [ "$os" != Linux ]; then
+            [ "$os" != Darwin ] || os=macOS
+            if [ -n "$RUNTIME_FLAG" ]; then
+                printf '%s\n' "--sandbox-runtime=apptainer: the Apptainer runtime needs Linux, and this is $os." \
+                    "  Leave the flag out to use Docker here."
+            else
+                printf '%s\n' "SANDBOX_RUNTIME is set to apptainer, and the Apptainer runtime needs Linux: this is $os." \
+                    "  Unset it to use Docker here."
+            fi
+            return
+        fi
+        if [ -n "${SANDBOX_DOCKER:-}" ]; then
+            if [ -n "$DOCKER_FLAG" ]; then
+                printf '%s\n' "--sandbox-docker cannot be used with the Apptainer runtime: it hands a session"
+            else
+                printf '%s\n' "SANDBOX_DOCKER is set, and cannot be used with the Apptainer runtime: it hands a session"
+            fi
+            printf '%s\n' "  the Docker daemon's socket, and there is no Docker in this runtime."
+            [ -n "$DOCKER_FLAG" ] || printf '%s\n' "  Unset it, or start a Docker session by leaving the runtime out."
+        fi
+        return
+    fi
+    if [ -n "${SANDBOX_HOST_SERVICES:-}" ]; then
+        if [ -n "$HOST_SERVICES_FLAG" ]; then
+            printf '%s\n' "--sandbox-host-services applies only to the Apptainer runtime (--sandbox-runtime=apptainer)." \
+                "  A Docker session is not restricted that way: it needs nothing to reach services" \
+                "  on this machine."
+        else
+            printf '%s\n' "SANDBOX_HOST_SERVICES is set, and applies only to the Apptainer runtime" \
+                "  (--sandbox-runtime=apptainer). A Docker session is not restricted that way: it" \
+                "  needs nothing to reach services on this machine. Unset it to start one."
+        fi
+    fi
+}
+
+# The runtime, its image, and the login this launch uses. Run before a tmux
+# session is made, and again by the launch inside it.
+ensure_runtime() {
+    if [ "$RUNTIME" = apptainer ]; then
+        require_sif
+        apptainer_terminal_check
+        apptainer_mount_check
+        ensure_login_dirs
+    else
+        ensure_docker_and_image
+    fi
+}
+
+start_session() {
+    if [ "$RUNTIME" = apptainer ]; then
+        apptainer_session "$@"
+    else
+        pre_run_hook
+        run_container "$@"
+    fi
+}
+
 # --- tmux ------------------------------------------------------------------
 # A session per project directory. Two directories with the same basename get
 # distinct sessions (the second is suffixed with a hash of its path) rather
@@ -1016,6 +1526,12 @@ pre_run_hook() { :; }
 tmux_session_for_pwd() {
     local base session stored
     base="$AGENT-$(project_slug)${SANDBOX_PROFILE:+@$SANDBOX_PROFILE}"
+    # And the runtime, or an Apptainer launch would attach to the Docker
+    # session of the same directory, which has another login. Under Apptainer
+    # only: a Docker session keeps the name it has always had, so that one
+    # left detached before an upgrade can still be found. The + cannot be in
+    # a project slug or a profile name either.
+    [ "$RUNTIME" != apptainer ] || base="$base+apptainer"
     if ! tmux has-session -t "=$base" 2>/dev/null; then
         printf '%s' "$base"; return 0
     fi
@@ -1027,9 +1543,12 @@ tmux_session_for_pwd() {
 
 # Every setting the session's own launch reads from its environment, whether a
 # flag set it in this shell or the user exported it. CODEX_SANDBOX_SRC is the
-# Codex launcher's own. The last three are docker's: they decide which daemon
-# the session runs on, and the image was just checked against the one this
-# shell sees.
+# Codex launcher's own. The three after it are docker's: they decide which
+# daemon the session runs on, and the image was just checked against the one
+# this shell sees. The last line is the second runtime's: which runtime, and
+# the two settings only Apptainer has. They are written out for a Docker
+# launch too, empty, and that is the point of them there: a tmux server
+# started by an Apptainer launch must not make the next plain launch one.
 #
 # Add a name here when the launcher starts reading one. tests/unit/launcher-env.bats
 # fails on a SANDBOX_* read that is neither listed here nor excused there.
@@ -1040,6 +1559,7 @@ TMUX_FORWARD=(
     SANDBOX_PROFILE SANDBOX_WORKDIR
     SANDBOX_STATE_DIR SANDBOX_NO_UPDATE_CHECK CODEX_SANDBOX_SRC
     DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG
+    SANDBOX_RUNTIME SANDBOX_HOST_SERVICES SANDBOX_SESSION_DIR
 )
 
 # The settings above as assignments for the pane's command line, each one
@@ -1048,16 +1568,30 @@ TMUX_FORWARD=(
 # A tmux pane does not inherit the shell that asked for it. It inherits the
 # tmux *server*, which keeps the environment of whichever shell started it,
 # perhaps hours ago and in another project. Left to that, a setting given here
-# never reached the session (SANDBOX_NO_GIT=1 still handed over the git
+# never reaches the session (SANDBOX_NO_GIT=1 still hands over the git
 # identity), and, worse, a setting from the launch that started the server
-# stuck to every session after it: one SANDBOX_DOCKER=1 gave the docker socket
-# to sessions that had not asked. So nothing is left to inheritance. Empty
-# reads as unset everywhere, in the launcher and in docker's own three.
+# sticks to every session after it: one SANDBOX_DOCKER=1 gives the docker
+# socket to sessions that have not asked. So nothing is left to inheritance.
+# Empty reads as unset everywhere, in the launcher and in docker's own three.
 tmux_env_prefix() {
     local name
     for name in "${TMUX_FORWARD[@]}"; do
+        # Under Apptainer the state directory is handed over as it was worked
+        # out here, where the image and the login were checked. Left empty,
+        # the pane works it out again from the tmux server's XDG_DATA_HOME
+        # and HOME, which may be another install's. Docker's pane is as it
+        # was: nothing of a session's is in that directory there.
+        if [ "$name" = SANDBOX_STATE_DIR ] && [ "$RUNTIME" = apptainer ]; then
+            printf ' %s=%q' "$name" "$(state_dir)"
+            continue
+        fi
         printf ' %s=%q' "$name" "${!name:-}"
     done
+    # Under Apptainer the pane gets this shell's PATH as well. On a cluster
+    # `apptainer` is often a module's, on the PATH of the shell that loaded
+    # it and not on that of a tmux server started before. Docker's pane is
+    # left as v1.8.1 has it.
+    [ "$RUNTIME" != apptainer ] || printf ' PATH=%q' "$PATH"
 }
 
 tmux_launch() {
@@ -1066,10 +1600,9 @@ tmux_launch() {
 
     if [ -n "${TMUX:-}" ]; then
         lwarn "already inside tmux — running directly instead of nesting a session"
-        ensure_docker_and_image
+        ensure_runtime
         update_check
-        pre_run_hook
-        run_container "$@"
+        start_session "$@"
         return $?
     fi
 
@@ -1085,7 +1618,13 @@ tmux_launch() {
         exec tmux attach-session -t "=$session"
     fi
 
-    ensure_docker_and_image
+    ensure_runtime
+    # Where an Apptainer session keeps its files is worked out here and
+    # handed on, since by default it is $TMPDIR, and the pane's TMPDIR is the
+    # tmux server's: under a scheduler, perhaps the directory of a job that
+    # ended yesterday.
+    # shellcheck disable=SC2034  # read by tmux_env_prefix, by name
+    [ "$RUNTIME" != apptainer ] || SANDBOX_SESSION_DIR=$(session_parent)
     self=$(launcher_self)
     # %q keeps arguments with spaces intact through tmux's shell — including
     # the --sandbox-ro=PATH and --sandbox-rw=PATH flags, which were consumed before the dispatch and
@@ -1127,8 +1666,10 @@ list_one_profile() {
         '') status='could not be determined' ;;
         'Not logged in'*) status='not logged in' ;;
     esac
+    # What answers is the login's own copy of the agent, which a session can
+    # replace: its words go to the terminal without what a terminal acts on.
     printf '%s\n' "$status" | while IFS= read -r line; do
-        [ -z "$line" ] || printf '                 %s\n' "$line"
+        [ -z "$line" ] || printf '                 %s\n' "$(shown "$line")"
     done
 }
 
@@ -1187,17 +1728,33 @@ delete_profile() {
 # What --sandbox-ro or --sandbox-rw would mount, or why it would refuse.
 # Reported, never fatal: doctor is for finding out.
 doctor_host_mounts() {
-    local mode=$1 given src reason note label
+    local mode=$1 given src reason note label other nl
     shift
-    if [ "$mode" = ro ]; then label='read-only mount '; else label='read-write mount'; fi
+    nl='
+'
+    if [ "$mode" = ro ]; then label='read-only mount '; other=rw; else label='read-write mount'; other=ro; fi
     for given in "$@"; do
         if ! src=$(resolve_host_path "$given"); then
             printf '  %s    %s REFUSED — does not exist (or cannot be entered)\n' "$label" "$given"
+            DOCTOR_REFUSED=1
             continue
         fi
         reason=$(host_mount_check "$mode" "$src")
+        # And what the Apptainer runtime refuses besides: a path that takes
+        # in the sandbox's own files.
+        if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then reason=$(apptainer_mount_refusal "$src"); fi
+        # One path in both modes, which a launch refuses to settle. Under
+        # the Apptainer runtime, where what a launch refuses fails the
+        # report; Docker's report is v1.8.1's.
+        if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then
+            case "$DOCTOR_SEEN" in
+                *"$nl$other:$src$nl"*) reason="is also given to --sandbox-$other; pick one" ;;
+            esac
+            DOCTOR_SEEN="$DOCTOR_SEEN$nl$mode:$src$nl"
+        fi
         if [ -n "$reason" ]; then
             printf '  %s    %s REFUSED — %s\n' "$label" "$given" "$reason"
+            DOCTOR_REFUSED=1
             continue
         fi
         note=$(host_mount_note "$mode" "$src")
@@ -1209,19 +1766,63 @@ doctor_host_mounts() {
     done
 }
 
+# For a Docker launch, the whole of what doctor says about the other runtime:
+# one line, from a file and a version. It starts no container. Nothing at all
+# where Apptainer cannot run.
+doctor_apptainer_line() {
+    local v
+    [ "$(host_os)" = Linux ] || return 0
+    if [ -f "$(sif_path)" ]; then
+        printf '  apptainer runtime   also set up — start a session under it with --sandbox-runtime=apptainer\n'
+    elif v=$(apptainer_version) && ! version_gt "$APPTAINER_MIN" "$v"; then
+        printf "  apptainer runtime   not set up (Apptainer %s is installed; the installer's --runtime apptainer sets it up)\n" "$v"
+    else
+        printf '  apptainer runtime   not set up\n'
+    fi
+}
+
 doctor() {
-    local manifest vol owner latest label_uid name email host below sock gid others api
+    local vol owner label_uid sock gid others api reason rc
     printf '%s sandbox — doctor\n' "$AGENT_NAME"
     printf '  launcher version    %s (%s)\n' "$SANDBOX_VERSION" "$(launcher_self)"
     printf '  user / uid          %s / %s\n' "$(sandbox_user)" "$(id -u)"
     printf '  login profile       %s\n' "${SANDBOX_PROFILE:-default}"
-    printf '  project mount       %s -> %s\n' "$(host_workdir)" "$(container_workdir)"
+    DOCTOR_REFUSED=''; DOCTOR_SEEN=''
+    reason=$(workdir_refusal)
+    if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then
+        reason=$(apptainer_mount_refusal "$(host_workdir)")
+    fi
+    if [ -n "$reason" ]; then
+        DOCTOR_REFUSED=1
+        printf '  project mount       REFUSED — %s\n' "$reason"
+    else
+        printf '  project mount       %s -> %s\n' "$(host_workdir)" "$(container_workdir)"
+    fi
     doctor_host_mounts ro ${RO_PATHS[@]+"${RO_PATHS[@]}"}
     doctor_host_mounts rw ${RW_PATHS[@]+"${RW_PATHS[@]}"}
 
-    if ! have docker; then printf '  docker              NOT INSTALLED\n'; return 1; fi
-    if ! docker info >/dev/null 2>&1; then printf '  docker              UNREACHABLE\n'; return 1; fi
+    # A setting that belongs to the other runtime stops a launch. Here it is
+    # reported, and the report goes on.
+    reason=$(runtime_refusal | head -1)
+    if [ -n "$reason" ]; then
+        DOCTOR_REFUSED=1
+        printf '  settings            REFUSED — %s\n' "$reason"
+    fi
+
+    if [ "$RUNTIME" = apptainer ]; then
+        rc=0
+        if [ "$(host_os)" = Linux ]; then apptainer_doctor || rc=1; else rc=1; fi
+        # A mount or a setting that every such launch would be refused
+        # for. (Under Docker the report's status is as it was in v1.8.1.)
+        [ -z "$DOCTOR_REFUSED" ] || rc=1
+        doctor_tail
+        return "$rc"
+    fi
+
+    if ! have docker; then printf '  docker              NOT INSTALLED\n'; doctor_apptainer_line; return 1; fi
+    if ! docker info >/dev/null 2>&1; then printf '  docker              UNREACHABLE\n'; doctor_apptainer_line; return 1; fi
     printf '  docker              ok (%s)\n' "$(docker version -f '{{.Server.Version}}' 2>/dev/null || printf 'unknown')"
+    doctor_apptainer_line
 
     if docker image inspect "$IMAGE" >/dev/null 2>&1; then
         label_uid=$(docker image inspect -f '{{index .Config.Labels "sandbox.agent_uid"}}' "$IMAGE" 2>/dev/null)
@@ -1362,6 +1963,13 @@ doctor() {
         printf '                        docker run --rm -v %s:/v %s ls /v/projects\n' "$CONFIG_VOL" "$IMAGE"
     fi
 
+    doctor_tail
+}
+
+# What is the same whichever runtime the report is for: the manifest, git,
+# and whether a newer sandbox has been released.
+doctor_tail() {
+    local manifest latest name email host below
     manifest="$(state_dir)/$AGENT.manifest"
     if [ -r "$manifest" ]; then
         printf '  manifest            %s\n' "$manifest"
@@ -1370,13 +1978,17 @@ doctor() {
     fi
 
     # Availability only — the credential itself is never printed.
-    if ! have git; then
+    # With SANDBOX_NO_GIT set a launch passes neither identity nor credential,
+    # so neither is listed.
+    if [ -n "${SANDBOX_NO_GIT:-}" ]; then
+        printf '  git                 switched off for this launch (SANDBOX_NO_GIT): no identity and no credential is passed\n'
+    elif ! have git; then
         printf '  git                 NOT INSTALLED on this host\n'
     else
         name=$(git_config_get user.name)
         email=$(git_config_get user.email)
         if [ -n "$name" ] || [ -n "$email" ]; then
-            printf '  git identity        %s <%s>\n' "${name:-?}" "${email:-?}"
+            printf '  git identity        %s <%s>\n' "$(shown "${name:-?}")" "$(shown "${email:-?}")"
         else
             printf '  git identity        NONE configured — commits will fail\n'
         fi
@@ -1393,8 +2005,22 @@ doctor() {
             for host in "${GIT_HOSTS[@]}"; do
                 if git_resolve_cred "$host"; then
                     printf '  git credential      available for %s%s — forward with --sandbox-git\n' "$host" "$below"
+                elif [ -n "$GIT_CRED_TOO_OLD" ]; then
+                    printf '  git credential      not asked for %s%s — this git (%s) is too old to be asked\n' "$host" "$below" "$(git_version)"
+                    printf '                      without running what the repository configures, and its credential\n'
+                    printf '                      settings in this project differ from those outside it. git 2.31 or later\n'
+                    printf '                      is needed for --sandbox-git here\n'
                 else
                     printf '  git credential      none stored for %s%s\n' "$host" "$below"
+                fi
+                if [ -n "$GIT_CRED_ASKED" ] && git_repo_passed "$host"; then
+                    if [ "${#GIT_REPO_PASSED[@]}" -eq 1 ]; then
+                        printf '                      the %s this repository sets is not used:\n' "${GIT_REPO_PASSED[0]}"
+                        printf '                      a session can change it. Set it in your global git config\n'
+                    else
+                        printf '                      the %s this repository sets are not used:\n' "$(names_joined "${GIT_REPO_PASSED[@]}")"
+                        printf '                      a session can change them. Set them in your global git config\n'
+                    fi
                 fi
             done
         fi
@@ -1403,17 +2029,33 @@ doctor() {
     if have curl; then
         latest=$(curl -fsSL --max-time 3 "$RAW_BASE/VERSION" 2>/dev/null | head -1 | tr -d ' \r\n')
         if [ -n "$latest" ] && version_gt "$latest" "$SANDBOX_VERSION"; then
-            printf '  upstream            v%s available — %s --sandbox-upgrade\n' "$latest" "$LAUNCHER_NAME"
+            printf '  upstream            v%s available — %s --sandbox-upgrade\n' "$latest" "$(launcher_cmd)"
         elif [ -n "$latest" ]; then
             printf '  upstream            up to date\n'
         fi
     fi
 }
 
+# The installer sets up Docker unless it is told otherwise, so an upgrade
+# asked for under Apptainer says so: someone who lives in
+# SANDBOX_RUNTIME=apptainer upgrades the runtime they use without typing it.
+# Given first, so that a --runtime of the user's own still wins. Not with
+# --uninstall, which removes the sandbox under every runtime and refuses one
+# that is named: nobody typed it.
+has_word() {
+    local want=$1 w
+    shift
+    for w in "$@"; do [ "$w" != "$want" ] || return 0; done
+    return 1
+}
 do_upgrade() {
     have curl || ldie "curl is required to upgrade"
     printf 'sandbox: fetching the latest installer from %s\n' "$RAW_BASE" >&2
-    curl -fsSL "$RAW_BASE/install/$AGENT.sh" | bash -s -- "$@"
+    if [ "$RUNTIME" = apptainer ] && ! has_word --uninstall "$@"; then
+        curl -fsSL "$RAW_BASE/install/$AGENT.sh" | bash -s -- --runtime apptainer "$@"
+    else
+        curl -fsSL "$RAW_BASE/install/$AGENT.sh" | bash -s -- "$@"
+    fi
 }
 
 launcher_usage() {
@@ -1433,6 +2075,9 @@ which are only recognised in first position:
   --sandbox-ro PATH [args...]        also mount PATH read-only, repeatable (see below)
   --sandbox-rw PATH [args...]        also mount PATH read-write, repeatable (see below)
   --sandbox-profile NAME [args...]   use the login called NAME, not the default (see below)
+  --sandbox-runtime NAME [args...]   run under docker (the default) or apptainer (see below)
+  --sandbox-host-services [args...]  under Apptainer, let the session reach this machine's
+                                     own addresses (see below)
   --sandbox-list-profiles            list the logins, and who each is logged in as
   --sandbox-delete-profile NAME      delete a profile and the login in it (asks; --yes to skip)
   --sandbox-tmux [args...]           run inside a tmux session for this project
@@ -1509,6 +2154,28 @@ whichever login opens it. That is kept in the default login's volume, and
 mounting it into a profile needs Docker Engine 26 or later; on an older one a
 Claude profile refuses to start. Codex logins share nothing.
 
+--sandbox-runtime apptainer (or --sandbox-runtime=apptainer) runs the session
+under Apptainer and not Docker, for a Linux machine where Docker is not
+allowed. It has to be set up first, by the installer's --runtime apptainer.
+Nothing picks it for you: a launch that names no runtime uses Docker, on
+every machine, and fails where Docker cannot be used. It keeps its own logins
+and memory, separate from Docker's: a login there is a directory in your home
+and not a volume, and what Claude Code logins share needs no particular
+Docker. Every other flag here works under it but --sandbox-docker.
+It is not --sandbox-apptainer, which lets the agent run Apptainer inside a
+session, under either runtime.
+
+An Apptainer session has no network of its own. It reaches the internet
+through a proxy the launcher runs beside it, which carries https (anything
+that speaks CONNECT) and refuses plain http, this machine's loopback, and
+this machine's own addresses. --sandbox-host-services allows the last of
+those, for a service on this machine the agent is meant to use, which has to
+speak https or be reached by CONNECT: it is still the proxy that carries it.
+Loopback stays closed. Under Docker it is an error: a Docker session is not
+restricted that way. A session's home and /tmp are kept on this machine for as long as it
+runs, in a directory under \$TMPDIR, or under /tmp where that is not set;
+SANDBOX_SESSION_DIR names another local directory.
+
 The project is mounted inside the container at the same path it has on the
 host, so each project keeps its own agent memory, session history and
 approvals. SANDBOX_WORKDIR overrides that if you need the old fixed path.
@@ -1528,12 +2195,18 @@ Environment:
   SANDBOX_WORKDIR=/workspace  mount the project at this fixed path instead
                               (its agent state is then shared with every
                               other project run the same way)
+  SANDBOX_RUNTIME=apptainer   same as --sandbox-runtime apptainer; the flag wins
+  SANDBOX_HOST_SERVICES=1     same as --sandbox-host-services
+  SANDBOX_SESSION_DIR=DIR     under Apptainer, keep a session's home and /tmp
+                              under DIR, not \$TMPDIR or /tmp (a local disk)
 USAGE
 }
 
 launcher_main() {
+    local reason
     IMAGE="$IMAGE_BASENAME-$(sandbox_user)"
     SANDBOX_PROFILE=${SANDBOX_PROFILE:-}
+    SANDBOX_RUNTIME=${SANDBOX_RUNTIME:-}
     # Consumed before the dispatch below, so they compose in any order:
     # `--sandbox-docker --sandbox-git --sandbox-tmux` works. The loop stops at
     # the first argument that is not one of them, so a flag still only counts
@@ -1541,12 +2214,19 @@ launcher_main() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --sandbox-git)    SANDBOX_GIT=1; shift ;;
-            --sandbox-docker) SANDBOX_DOCKER=1; shift ;;
+            --sandbox-docker) SANDBOX_DOCKER=1; DOCKER_FLAG=1; shift ;;
             --sandbox-apptainer) SANDBOX_APPTAINER=1; shift ;;
             # Each GPU flag clears the other, so a flag on the command line
             # overrides the opposite setting exported in the environment.
             --sandbox-gpu)    SANDBOX_GPU=1; SANDBOX_NO_GPU=''; shift ;;
-            --sandbox-no-gpu) SANDBOX_NO_GPU=1; SANDBOX_GPU=''; shift ;;
+            --sandbox-no-gpu) SANDBOX_NO_GPU=1; SANDBOX_GPU=''; NO_GPU_FLAG=1; shift ;;
+            # The flag sets the variable, as the switches above set theirs, so
+            # that the two travel into a tmux pane the same way.
+            --sandbox-runtime) [ -n "${2:-}" ] || ldie "--sandbox-runtime needs a name: docker or apptainer"
+                              SANDBOX_RUNTIME=$2; RUNTIME_FLAG=1; shift 2 ;;
+            --sandbox-runtime=*) [ -n "${1#*=}" ] || ldie "--sandbox-runtime needs a name: docker or apptainer"
+                              SANDBOX_RUNTIME=${1#*=}; RUNTIME_FLAG=1; shift ;;
+            --sandbox-host-services) SANDBOX_HOST_SERVICES=1; HOST_SERVICES_FLAG=1; shift ;;
             --sandbox-ro)     [ $# -ge 2 ] || ldie "--sandbox-ro needs a path"
                               RO_PATHS+=("$2"); shift 2 ;;
             --sandbox-ro=*)   RO_PATHS+=("${1#*=}"); shift ;;
@@ -1569,8 +2249,11 @@ launcher_main() {
         lwarn "\"$SANDBOX_PROFILE\" is not a usable profile name"
         ldie "  use lowercase letters, digits and _, starting with a letter or digit, at most 32 characters"
     fi
+    resolve_runtime "${1:-}"
     # Only now are the volumes known: the profile decides the config volume.
+    # Under Apptainer a login is a directory, not a volume.
     set_volumes
+    [ "$RUNTIME" != apptainer ] || set_state_dirs
     # Only the environment can set both; neither reading is safe to guess.
     if [ -n "${SANDBOX_GPU:-}" ] && [ -n "${SANDBOX_NO_GPU:-}" ]; then
         ldie "SANDBOX_GPU and SANDBOX_NO_GPU are both set; pick one"
@@ -1579,19 +2262,39 @@ launcher_main() {
         --sandbox-help)           launcher_usage; exit 0 ;;
         --sandbox-version)        printf '%s\n' "$SANDBOX_VERSION"; exit 0 ;;
         --sandbox-doctor)         doctor; exit $? ;;
-        --sandbox-list-profiles)  list_profiles; exit $? ;;
-        --sandbox-delete-profile) shift; delete_profile "${1:-}" "${2:-}"; exit $? ;;
+        --sandbox-upgrade)        ;;
+        # A setting that belongs to the other runtime: refused before anything
+        # is started. The three above are not held up by it.
+        *)  reason=$(runtime_refusal)
+            if [ -n "$reason" ]; then
+                printf '%s\n' "$reason" | sed 's/^/sandbox: /' >&2
+                exit 1
+            fi ;;
+    esac
+    case "${1:-}" in
+        --sandbox-list-profiles)
+            if [ "$RUNTIME" = apptainer ]; then apptainer_list_profiles; else list_profiles; fi
+            exit $? ;;
+        --sandbox-delete-profile)
+            shift
+            if [ "$RUNTIME" = apptainer ]; then apptainer_delete_profile "${1:-}" "${2:-}"
+            else delete_profile "${1:-}" "${2:-}"; fi
+            exit $? ;;
     esac
     # Resolve and refuse here, before a tmux session exists: a bad path should
     # fail at the prompt, not inside a pane waiting for Enter.
     host_mount_args
     case "${1:-}" in
         --sandbox-upgrade)        shift; do_upgrade "$@"; exit $? ;;
+    esac
+    reason=$(workdir_refusal)
+    [ -z "$reason" ] || ldie "$reason"
+    case "${1:-}" in
         --sandbox-tmux)           shift; tmux_launch attach "$@"; exit $? ;;
         --sandbox-tmux-detached)  shift; tmux_launch detach "$@"; exit $? ;;
     esac
-    ensure_docker_and_image
+    ensure_runtime
     update_check
-    pre_run_hook
-    run_container "$@"
+    start_session "$@"
+    exit $?
 }

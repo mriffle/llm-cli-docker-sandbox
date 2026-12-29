@@ -1,0 +1,12 @@
+    # Files made here have to be readable by whoever runs the image, whatever
+    # the umask of whoever builds it.
+    umask 022
+
+    # apt changes to a user of its own to download. A build by an account with
+    # no subordinate IDs has one ID to its name, root's, and cannot.
+    echo 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/99sandbox-root || exit 1
+
+    # The base image's `node` user has the UID most people have. A session
+    # runs as whoever starts it, and must not find itself named `node`, with
+    # /home/node for a home.
+    if getent passwd node >/dev/null; then userdel node || exit 1; fi

@@ -18,20 +18,30 @@ LAUNCHER_NAME=codex-sandbox
 IMAGE_BASENAME=codex-sandbox
 SRC_DIR_DEFAULT="$HOME/codex-sandbox"
 VOLUME_BASENAMES="codex-config"
+# Codex logins share nothing, so there is no directory beside them.
+STORE_BASENAMES=""
+# What is run from a new Apptainer image before it replaces the old one. Not
+# Codex: under Apptainer the launcher keeps that outside the image.
+SIF_SELFTEST="node --version"
 
 # @include lib/common.sh
 
 # @embed assets/codex.Dockerfile AS ASSET_DOCKERFILE
 # @embed assets/codex-sandbox AS ASSET_LAUNCHER
+# @embed install/codex.def AS ASSET_DEF
 # @embed assets/codex.config.toml AS ASSET_CONFIG_TOML
+
+# The config.toml that is seeded into a login, whichever runtime holds it.
+agent_install_files() {
+    install_asset_if_absent "$SRC_DIR/config.toml" 644 "$ASSET_CONFIG_TOML"
+    EXTRA_SHA=$(sha256_file "$SRC_DIR/config.toml")
+}
 
 # Bake the current Codex release into the first build, so the very first
 # launch does not immediately rebuild. A registry that will not answer is not
 # fatal: the Dockerfile defaults to `latest`.
 agent_pre_build() {
     local latest
-    install_asset_if_absent "$SRC_DIR/config.toml" 644 "$ASSET_CONFIG_TOML"
-    EXTRA_SHA=$(sha256_file "$SRC_DIR/config.toml")
 
     latest=$(download https://registry.npmjs.org/@openai/codex/latest 10 \
         | { jq -r .version 2>/dev/null || grep -o '"version":"[^"]*"' | head -1 | cut -d'"' -f4; } \
@@ -98,6 +108,41 @@ agent_post_build() {
     fi
 }
 
+# Under Apptainer the login is a directory of the host, so seeding it is a
+# copy. Nothing here can be left root-owned: no step runs as anyone else.
+#
+# But the directory is one every Codex session can write, so a name in it is
+# not to be written through. A config.toml that a session had made a link
+# would send a plain `cp` wherever it pointed, on the host and as the user:
+# under Docker the same copy runs in a container and can reach nothing. So
+# the copy is made beside the directory, where no session reaches, and is
+# given its name with link(2), which fails on a name that is taken, whatever
+# has taken it. `ln -n`, or a link to a directory would be entered.
+agent_apptainer_post_build() {
+    local state dir dest tmp
+    state=$(apptainer_state_dir)
+    dir="$state/codex-config"
+    dest="$dir/config.toml"
+    if [ -f "$dest" ] && [ -z "${FORCE:-}" ]; then
+        info "config.toml already present in $dir — left alone"
+        return 0
+    fi
+    tmp="$state/.codex-config.toml.$$"
+    if cp "$SRC_DIR/config.toml" "$tmp" 2>/dev/null \
+        && rm -f "$dest" 2>/dev/null \
+        && ln -n "$tmp" "$dest" 2>/dev/null; then
+        ok "seeded config.toml into $dir"
+    else
+        warn "could not seed config.toml into $dir — Codex may prompt for approvals"
+    fi
+    rm -f "$tmp"
+}
+
+# Under Apptainer, Codex is not in the image: the launcher installs it beside
+# the image, one directory a version, and `current` is a link to the one in
+# use. The installer only reports on that directory, and removes it.
+codex_bin_dir() { printf '%s/codex-bin' "$(apptainer_state_dir)"; }
+
 agent_check_extra() {
     local codex_version
     if [ -f "$SRC_DIR/config.toml" ]; then
@@ -105,16 +150,40 @@ agent_check_extra() {
     else
         printf '  config.toml         %smissing%s\n' "$C_YELLOW" "$C_RESET"
     fi
-    if image_exists "$IMAGE"; then
+    if manifest_has_runtime docker && have docker && image_exists "$IMAGE"; then
         codex_version=$(image_label "$IMAGE" codex_version)
         printf '  codex in image      %s\n' "${codex_version:-unknown (built without a pin)}"
+    fi
+    if manifest_has_runtime apptainer; then
+        codex_version=$(readlink "$(codex_bin_dir)/current" 2>/dev/null || printf '')
+        if [ -n "$codex_version" ] && [ -d "$(codex_bin_dir)/$codex_version" ]; then
+            printf '  Codex               %s (installed by the launcher, in %s)\n' "$codex_version" "$(codex_bin_dir)"
+        else
+            printf '  Codex               not installed yet (the first session under Apptainer installs it)\n'
+        fi
     fi
 }
 
 agent_uninstall_extra() {
+    local dir led
     if [ -f "$SRC_DIR/config.toml" ]; then
         rm -f "$SRC_DIR/config.toml"
         ok "removed $SRC_DIR/config.toml"
+    fi
+    # A program, not a login: it goes with the image, whether or not --purge.
+    # Through a link, if it is one: on scratch space, say, for its size.
+    dir=$(codex_bin_dir)
+    if [ -d "$dir" ]; then
+        led=$(led_to "$dir")
+        if remove_through "$dir"; then
+            if [ -n "$led" ]; then ok "removed $dir, and $led, which it was a link to"
+            else ok "removed $dir"; fi
+        elif [ -n "$led" ]; then
+            warn "could not remove $led, which $dir is a link to"
+        else
+            warn "could not remove $dir"
+        fi
+        rmdir "$(apptainer_state_dir)" 2>/dev/null || true
     fi
     return 0
 }
@@ -124,15 +193,21 @@ print_next_steps() {
     say "${C_BOLD}Next steps${C_RESET}"
     print_path_step
     say "  1. Log in once — device code, approve at chatgpt.com from any device:"
-    say "       cd ~/some-project && codex-sandbox login --device-auth"
+    local cmd
+    cmd=$(launch_cmd)
+    say "       cd ~/some-project && $cmd login --device-auth"
     say ""
     say "  2. Daily use, from any project directory (no flag needed — autonomy"
     say "     comes from config.toml):"
-    say "       codex-sandbox"
-    say "       codex-sandbox --sandbox-tmux      # survives SSH drops"
+    say "       $cmd"
+    say "       $cmd --sandbox-tmux      # survives SSH drops"
     say ""
     say "  codex-sandbox --sandbox-help    for the sandbox-specific flags"
     say "  $REPO_URL"
 }
 
-main "$@"
+# In braces, so that no cut of this line is a command: a download that ends
+# after `main` would run a plain install with the caller's arguments dropped,
+# and `--uninstall` would be an install. A group that is not closed runs
+# nothing.
+{ main "$@"; }

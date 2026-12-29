@@ -15,6 +15,17 @@ common_setup() {
     mkdir -p "$FAKE_DOCKER_STATE"
     : > "$FAKE_DOCKER_LOG"
     export PATH="$REPO_ROOT/tests/fixtures/fakebin:$PATH"
+    # Whoever runs the suite may have the sandbox installed, and so its
+    # launchers on PATH. The installer looks for a launcher that PATH finds
+    # ahead of its own and says so: a developer's real one must not be it.
+    local _d _kept='' _ifs=$IFS
+    IFS=:
+    for _d in $PATH; do
+        if [ -e "$_d/claude-sandbox" ] || [ -e "$_d/codex-sandbox" ]; then continue; fi
+        _kept="${_kept:+$_kept:}$_d"
+    done
+    IFS=$_ifs
+    export PATH="$_kept"
     export SANDBOX_FAKE_USER=testuser
     # Fixed identity so build-args and ownership assertions are deterministic
     # regardless of who runs the suite.
@@ -62,6 +73,56 @@ common_setup() {
     # A developer who lives in a login profile exports this in their shell,
     # and every volume name the suite asserts on would then be a different one.
     unset SANDBOX_PROFILE
+    # The Apptainer runtime. The fake apptainer and singularity on PATH are
+    # commands that are not there until a test sets FAKE_APPTAINER=1: this
+    # suite also runs on machines that have a real Apptainer, and most of it
+    # is about machines that have none. A developer on a cluster exports
+    # SANDBOX_RUNTIME, and a module system exports the APPTAINER_* ones.
+    unset FAKE_APPTAINER FAKE_SINGULARITY SANDBOX_RUNTIME
+    unset FAKE_APPTAINER_VERSION FAKE_APPTAINER_NO_BUILD FAKE_APPTAINER_BUILD_RC FAKE_APPTAINER_BUILD_OUT
+    unset FAKE_APPTAINER_RUN_ERR FAKE_APPTAINER_NO_NETNS FAKE_APPTAINER_NO_SECCOMP
+    unset FAKE_APPTAINER_PROBE_SECCOMP FAKE_APPTAINER_PROBE_CAPS FAKE_APPTAINER_PROBE_PRIVS FAKE_APPTAINER_PROBE_NET
+    unset FAKE_APPTAINER_PROBE_SYSFS
+    unset FAKE_APPTAINER_SELFTEST_RC FAKE_APPTAINER_ARGV FAKE_APPTAINER_ENV
+    unset APPTAINER_BIND APPTAINER_BINDPATH APPTAINER_TMPDIR APPTAINER_CACHEDIR SINGULARITY_BIND
+    unset FAKE_APPTAINER_FDS FAKE_APPTAINER_FULLENV FAKE_APPTAINER_CONF FAKE_APPTAINER_LIBEXEC
+    unset FAKE_APPTAINER_PROXY_RC FAKE_APPTAINER_PROXY_NO_SOCKET FAKE_APPTAINER_PROXY_PIDFILE
+    unset FAKE_APPTAINER_SESSION_RC FAKE_APPTAINER_SESSION_SLEEP FAKE_APPTAINER_SESSION_PIDFILE
+    unset FAKE_APPTAINER_SESSION_STUBBORN FAKE_APPTAINER_SESSION_TTY
+    unset FAKE_APPTAINER_GPUS FAKE_APPTAINER_ALWAYS_NV FAKE_APPTAINER_NO_USERNS
+    unset FAKE_APPTAINER_NPM_SLEEP FAKE_APPTAINER_NPM_PIDFILE FAKE_APPTAINER_RAWENV
+    unset FAKE_APPTAINER_NPM_RC FAKE_APPTAINER_CONNECT
+    unset SANDBOX_HOST_SERVICES
+    export FAKE_APPTAINER_LOG="$TESTDIR/apptainer.log"
+    : > "$FAKE_APPTAINER_LOG"
+    # A session keeps its files under a directory with a fixed name in /tmp,
+    # and tries the user's runtime directory for its socket. Neither is the
+    # real one from a test.
+    export SANDBOX_SESSION_DIR="$TESTDIR/sessions"
+    mkdir -p "$SANDBOX_SESSION_DIR"
+    unset XDG_RUNTIME_DIR
+    # The launcher starts apptainer with nothing of its own environment but a
+    # few names, and the stand-in is steered through its environment: this
+    # lets the stand-in's own settings through, and nothing else.
+    export SANDBOX_FAKE_KEEP_ENV='FAKE_*'
+    # What the launcher reads of this machine for a GPU and for nesting. The
+    # machine this was written on is WSL2 with a GPU; a macOS runner has no
+    # /dev/fuse.
+    export SANDBOX_FAKE_WSL_GPU=no
+    export SANDBOX_FAKE_DEV_FUSE=yes
+    # And which filesystems it has mounted under /sys.
+    export SANDBOX_FAKE_MOUNTINFO="$REPO_ROOT/tests/fixtures/mountinfo"
+    # An image is built under a directory with a fixed name in /tmp. Not the
+    # real one, from a test.
+    export SANDBOX_APPTAINER_TMPDIR="$TESTDIR/buildtmp"
+    mkdir -p "$SANDBOX_APPTAINER_TMPDIR"
+    # What the installer reads to explain a machine that cannot build: this
+    # machine's own settings must not decide what a test sees.
+    export SANDBOX_FAKE_UNAME_M=x86_64
+    export SANDBOX_FAKE_PROC_SYS="$TESTDIR/proc-sys"
+    export SANDBOX_FAKE_APPARMOR_D="$TESTDIR/apparmor.d"
+    mkdir -p "$SANDBOX_FAKE_PROC_SYS/user" "$SANDBOX_FAKE_PROC_SYS/kernel" "$SANDBOX_FAKE_APPARMOR_D"
+    printf '63000\n' > "$SANDBOX_FAKE_PROC_SYS/user/max_user_namespaces"
 }
 
 common_teardown() {
@@ -85,6 +146,19 @@ run_install() {
     run bash "$(installer "$agent")" "$@"
 }
 
+# Run a command with no terminal to ask. The installer puts its question to
+# /dev/tty, never to its input, so a test that is to see a question go
+# unanswered has to take the terminal away: started by somebody at a
+# keyboard, the suite would otherwise wait there for an answer. macOS has no
+# setsid(1).
+no_terminal() {
+    if command -v setsid >/dev/null 2>&1; then
+        setsid -w "$@"
+    else
+        perl -MPOSIX -e 'setsid(); exec { $ARGV[0] } @ARGV or exit 127' "$@"
+    fi
+}
+
 docker_log() { cat "$FAKE_DOCKER_LOG"; }
 
 # The current PATH with one directory removed. Replacing PATH wholesale with a
@@ -95,26 +169,60 @@ path_excluding() {
     printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$1" | paste -sd: -
 }
 
-# A PATH holding everything the installers need EXCEPT one named tool.
+# A PATH holding everything the installers need EXCEPT the tools named.
 #
 # Simulating "docker is not installed" by trimming PATH to /usr/bin:/bin only
 # works on a machine where docker happens to live elsewhere. On any CI runner
 # (and on any developer box with Docker Engine) /usr/bin/docker exists, and the
 # test silently stops testing what it claims to. Build the PATH explicitly.
+#
+# The fake apptainer and singularity are on it unless named: each is a command
+# that is not there until a test opts in, so `path_without docker` is still a
+# machine with no container runtime at all. Name one to have not even the
+# file: `path_without docker apptainer singularity`.
 path_without() {
-    local skip=$1 t dir="$TESTDIR/without-$skip"
+    # Assigned in statements of their own: in one, a value is expanded before
+    # it is assigned, every call shares one directory, and a second call in
+    # the same test finds the tool the first one left there.
+    local skip t dir
+    skip=" $* "
+    dir="$TESTDIR/without-$(printf '%s' "$*" | tr ' ' '-')"
     mkdir -p "$dir"
-    for t in docker curl tmux wsl.exe git gh; do
-        [ "$t" = "$skip" ] && continue
+    for t in docker curl tmux wsl.exe git gh apptainer singularity; do
+        case "$skip" in *" $t "*) continue ;; esac
         ln -sf "$REPO_ROOT/tests/fixtures/fakebin/$t" "$dir/$t"
     done
     for t in bash sh env id date tr cut head tail find mkdir rmdir rm cp mv ln chmod \
              stat cat grep sed awk sort uniq wc basename dirname mktemp df cksum \
-             sha256sum shasum touch tee pwd sleep timeout uname expr getent xargs pwsh; do
-        [ "$t" = "$skip" ] && continue
+             sha256sum shasum touch tee pwd sleep timeout uname expr getent xargs pwsh \
+             mkfifo readlink setsid flock script cmp; do
+        case "$skip" in *" $t "*) continue ;; esac
         command -v "$t" >/dev/null 2>&1 && ln -sf "$(command -v "$t")" "$dir/$t"
     done
     printf '%s' "$dir"
+}
+
+apptainer_log() { cat "$FAKE_APPTAINER_LOG"; }
+
+assert_apptainer_ran() {
+    grep -qF -- "$1" "$FAKE_APPTAINER_LOG" \
+        || { printf -- '--- apptainer log ---\n%s\n' "$(cat "$FAKE_APPTAINER_LOG")" >&2
+             fail_with "expected an apptainer call containing: $1"; }
+}
+
+refute_apptainer_ran() {
+    if grep -qF -- "$1" "$FAKE_APPTAINER_LOG"; then
+        printf -- '--- apptainer log ---\n%s\n' "$(cat "$FAKE_APPTAINER_LOG")" >&2
+        fail_with "expected NO apptainer call containing: $1"
+    fi
+    return 0
+}
+
+# The fake apptainer was not started at all, for anything.
+assert_apptainer_untouched() {
+    [ ! -s "$FAKE_APPTAINER_LOG" ] \
+        || { printf -- '--- apptainer log ---\n%s\n' "$(cat "$FAKE_APPTAINER_LOG")" >&2
+             fail_with "expected apptainer not to be run at all"; }
 }
 
 # fake_clone DIR URL — a directory the fake git treats as a clone of URL. With

@@ -1,0 +1,21 @@
+    # What Apptainer says it bound for this session. An Apptainer started
+    # inside the session would take it for its own list of binds.
+    unset APPTAINER_BIND SINGULARITY_BIND
+
+    # The relay, when the session was given a proxy to reach. It answers to
+    # PID 1, which reaps it, and not to the agent. Nothing goes on until it
+    # is listening: the first thing a new session does may be a download.
+    if [ -S /egress/e.sock ]; then
+        relay_log=/dev/null
+        if ( : >> /tmp/egress-relay.log ) 2>/dev/null; then relay_log=/tmp/egress-relay.log; fi
+        ( node /opt/agent-sandbox/egress-relay.js /egress/e.sock </dev/null >/dev/null 2>>"$relay_log" & )
+        tries=0
+        until node -e 'require("net").connect(3128, "127.0.0.1").on("connect", () => process.exit(0)).on("error", () => process.exit(1))' 2>/dev/null; do
+            tries=$((tries + 1))
+            if [ "$tries" -ge 100 ]; then
+                echo "sandbox: the network relay did not start (see $relay_log); not starting a session without a network" >&2
+                exit 1
+            fi
+            sleep 0.1
+        done
+    fi

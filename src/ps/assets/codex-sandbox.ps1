@@ -19,11 +19,11 @@ $LauncherName   = 'codex-sandbox'
 
 # @include ps/assets/launcher-common.ps1
 
-$Image = "codex-sandbox-$(Get-User)"
-
-# Called by Invoke-LauncherMain once it knows the login profile: the config
+# Called by Invoke-LauncherMain once it knows the login profile, and before
+# anything asks for the image or a volume: the config
 # volume is the login, so --sandbox-profile picks a different one.
 function Set-AgentVolumes {
+    $script:Image     = "codex-sandbox-$(Get-ImageUser)"
     $script:ConfigVol = Get-ConfigVolumeName
     $script:Volumes   = @($script:ConfigVol)
     $script:MountArgs = @('-v', "$($script:ConfigVol):/home/agent/.codex")
@@ -41,7 +41,10 @@ function Get-CodexSrcDir {
     $manifest = Join-Path (Get-StateDirPath) 'codex.manifest'
     if (Test-Path -LiteralPath $manifest) {
         foreach ($line in Get-Content -LiteralPath $manifest) {
-            if ($line -like 'src_dir=*') { return $line.Substring(8) }
+            # Only a whole path: v1.8.1's installer recorded -SrcDir as it
+            # was typed, and a relative one is the project's own directory
+            # of that name, whose Dockerfile would be built as the image.
+            if ($line -like 'src_dir=*' -and [System.IO.Path]::IsPathFullyQualified($line.Substring(8))) { return $line.Substring(8) }
         }
     }
     return (Join-Path (Get-SandboxHomeDir) 'codex-sandbox')

@@ -1,0 +1,2667 @@
+# Codex CLI sandbox installer for native Windows (Route B).
+#
+#  THIS FILE IS GENERATED — do not edit it directly.
+#  Source: src/, assembled by tools/build.sh. Edit there and rebuild.
+#  Version 1.8.1
+#
+#
+#   irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.ps1 | iex
+#
+# Creates <home>\codex-sandbox\{Dockerfile,config.toml}, launcher scripts in
+# <home>\bin, a per-user image, and the volume that holds your login.
+param(
+    [switch]$Check,
+    [switch]$Force,
+    [switch]$Uninstall,
+    [switch]$Purge,
+    [switch]$Yes,
+    [switch]$NoBuild,
+    [switch]$WithApptainer,
+    [switch]$WithoutApptainer,
+    [switch]$NoPathEdit,
+    [switch]$PrintPath,
+    [switch]$Quiet,
+    [switch]$Version,
+    [switch]$Help,
+    [string]$Prefix,
+    [string]$SrcDir
+)
+$ErrorActionPreference = 'Stop'
+
+$script:InstallerVersion = '1.8.1'
+$script:RawBase          = 'https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main'
+$script:RepoUrl          = 'https://github.com/mriffle/llm-cli-docker-sandbox'
+$script:Agent            = 'codex'
+$script:AgentName        = 'Codex CLI'
+$script:LauncherName     = 'codex-sandbox'
+$script:ImageBasename    = 'codex-sandbox'
+$script:VolumeBasenames  = @('codex-config')
+
+# ---------------------------------------------------------------------------
+# lib.ps1 — shared helpers for the native-Windows sandbox installers.
+#
+# Mirrors src/lib/common.sh. Differences that matter on this route: Docker
+# Desktop papers over Linux file ownership for Windows bind mounts, so no
+# UID/GID build args; and WSL2 is a hard prerequisite because it is the
+# engine Docker Desktop runs Linux containers on.
+#
+# Test seams: SANDBOX_FAKE_HOME, SANDBOX_FAKE_PLATFORM, SANDBOX_FAKE_USER.
+# ---------------------------------------------------------------------------
+
+$script:ExitMissingDocker = 10
+$script:ExitDockerUnreachable = 11
+$script:ExitNoWsl = 12
+$script:ExitUnsupported = 78
+
+# ---- output ---------------------------------------------------------------
+
+function Say  { param([string]$Text = '') if (-not $script:Quiet) { [Console]::Error.WriteLine($Text) } }
+function Step { param([string]$Text) if (-not $script:Quiet) { [Console]::Error.WriteLine("==> $Text") } }
+function Ok   { param([string]$Text) if (-not $script:Quiet) { [Console]::Error.WriteLine("  $Text") } }
+function Info { param([string]$Text) if (-not $script:Quiet) { [Console]::Error.WriteLine("  $Text") } }
+function Warn { param([string]$Text) [Console]::Error.WriteLine("warning: $Text") }
+function Oops { param([string]$Text) [Console]::Error.WriteLine("error: $Text") }
+
+# Numbered remediation list; an empty string emits a separator.
+function Remedy {
+    param([string[]]$Steps)
+    Say ''
+    [Console]::Error.WriteLine('How to fix:')
+    $n = 0
+    foreach ($s in $Steps) {
+        if ([string]::IsNullOrEmpty($s)) { [Console]::Error.WriteLine('') }
+        else { $n++; [Console]::Error.WriteLine(("  {0}. {1}" -f $n, $s)) }
+    }
+    Say ''
+}
+
+function Fail { param([string]$Text, [int]$Code = 1) Oops $Text; exit $Code }
+
+function Test-HaveCommand { param([string]$Name) [bool](Get-Command $Name -ErrorAction SilentlyContinue) }
+
+# ---- identity and paths ---------------------------------------------------
+
+function Get-SandboxHome {
+    if ($env:SANDBOX_FAKE_HOME) { return $env:SANDBOX_FAKE_HOME }
+    if ($env:USERPROFILE) { return $env:USERPROFILE }
+    return $HOME
+}
+
+function Get-SandboxUser {
+    if ($env:SANDBOX_FAKE_USER) { return $env:SANDBOX_FAKE_USER }
+    if ($env:USERNAME) { return $env:USERNAME }
+    return 'user'
+}
+
+function Get-StateDir {
+    if ($env:SANDBOX_STATE_DIR) { return $env:SANDBOX_STATE_DIR }
+    if ($env:LOCALAPPDATA) { return (Join-Path $env:LOCALAPPDATA 'agent-sandbox') }
+    return (Join-Path (Get-SandboxHome) '.agent-sandbox')
+}
+
+function Get-ManifestPath { Join-Path (Get-StateDir) "$script:Agent.manifest" }
+
+# ---- hashing and atomic writes -------------------------------------------
+
+function Get-StringSha256 {
+    param([string]$Text)
+    $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($Text)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) -join '' }
+    finally { $sha.Dispose() }
+}
+
+# The hash an embedded asset will have once written: Write-AtomicText appends
+# exactly one newline, so the raw string would never match the file.
+function Get-AssetSha { param([string]$Content) Get-StringSha256 ($Content + "`n") }
+
+function Get-FileSha {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return 'missing' }
+    (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLower()
+}
+
+# LF endings and no BOM: these files are read by Linux containers.
+function Write-AtomicText {
+    param([string]$Path, [string]$Content)
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+    $tmp = "$Path.tmp$([System.IO.Path]::GetRandomFileName())"
+    $text = ($Content -replace "`r`n", "`n") + "`n"
+    [System.IO.File]::WriteAllBytes($tmp, [System.Text.UTF8Encoding]::new($false).GetBytes($text))
+    Move-Item -LiteralPath $tmp -Destination $Path -Force
+}
+
+function Backup-File {
+    param([string]$Path)
+    $bak = "$Path.bak.$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+    Copy-Item -LiteralPath $Path -Destination $bak -Force
+    return $bak
+}
+
+# ---- platform preflight ---------------------------------------------------
+
+function Test-IsWindows {
+    if ($env:SANDBOX_FAKE_PLATFORM) { return $env:SANDBOX_FAKE_PLATFORM -eq 'windows' }
+    if ($null -ne (Get-Variable -Name IsWindows -ErrorAction SilentlyContinue)) { return $IsWindows }
+    return $true   # Windows PowerShell 5.1 has no $IsWindows
+}
+
+function Assert-Windows {
+    if (Test-IsWindows) { return }
+    Oops "This installer is for native Windows."
+    Remedy @(
+        "On Linux, macOS or inside WSL, use the shell installer instead:",
+        "   curl -fsSL $script:RawBase/install/$script:Agent.sh | bash"
+    )
+    exit $script:ExitUnsupported
+}
+
+# Docker Desktop runs Linux containers on WSL2, so a missing or v1-only WSL
+# is worth naming precisely rather than letting `docker build` fail obscurely.
+function Assert-Wsl2 {
+    if (-not (Test-HaveCommand 'wsl.exe')) {
+        Oops "WSL2 is not installed, and Docker Desktop needs it to run Linux containers."
+        Remedy @(
+            "Open PowerShell as Administrator and run:  wsl --install",
+            "Reboot when prompted, then finish the Ubuntu first-run setup",
+            "Re-run this installer in a normal (non-admin) PowerShell"
+        )
+        exit $script:ExitNoWsl
+    }
+
+    $listing = (& wsl.exe -l -v 2>&1 | Out-String) -replace "`0", ''
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($listing)) {
+        Warn "could not query WSL distributions; continuing"
+        return
+    }
+    # A distro line ends in its version column. Any '2' means we are fine.
+    $versions = [regex]::Matches($listing, '(?m)\s(\d)\s*$') | ForEach-Object { $_.Groups[1].Value }
+    if ($versions.Count -gt 0 -and ($versions -notcontains '2')) {
+        Oops "WSL is installed, but every distribution is still on WSL1."
+        Remedy @(
+            "List your distributions:  wsl -l -v",
+            "Upgrade one:  wsl --set-version <distro> 2",
+            "Make it the default for new installs:  wsl --set-default-version 2",
+            "Re-run this installer"
+        )
+        exit $script:ExitNoWsl
+    }
+}
+
+function Assert-Docker {
+    if (-not (Test-HaveCommand 'docker')) {
+        Oops "Docker Desktop is not installed (no ``docker`` on PATH)."
+        Remedy @(
+            "Install it:  winget install -e --id Docker.DockerDesktop",
+            "   (or download from https://www.docker.com/products/docker-desktop/)",
+            "Note: Docker Desktop requires a paid subscription for larger",
+            "   organisations (250+ employees or `$10M+ revenue) — check yours.",
+            "Launch Docker Desktop once and let it finish starting",
+            "In Settings -> General, keep 'Use the WSL 2 based engine' enabled",
+            "Re-run this installer"
+        )
+        exit $script:ExitMissingDocker
+    }
+
+    $info = (& docker info 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) {
+        Oops "Docker is installed but not responding."
+        Say ''
+        Say ($info.Trim() -split "`n" | Select-Object -Last 5 | Out-String).Trim()
+        Remedy @(
+            "Start Docker Desktop and wait for the whale icon to stop animating",
+            "Verify with:  docker info",
+            "Re-run this installer"
+        )
+        exit $script:ExitDockerUnreachable
+    }
+
+    $osType = (& docker info -f '{{.OSType}}' 2>&1 | Out-String).Trim()
+    if ($osType -and $osType -ne 'linux') {
+        Oops "Docker is in Windows-container mode; these images are Linux images."
+        Remedy @(
+            "Right-click the Docker Desktop tray icon",
+            "Choose 'Switch to Linux containers...'",
+            "Re-run this installer"
+        )
+        exit $script:ExitDockerUnreachable
+    }
+}
+
+# ---- docker helpers -------------------------------------------------------
+
+function Test-DockerImage { param([string]$Image) & docker image inspect $Image 2>&1 | Out-Null; return $LASTEXITCODE -eq 0 }
+function Test-DockerVolume { param([string]$Volume) & docker volume inspect $Volume 2>&1 | Out-Null; return $LASTEXITCODE -eq 0 }
+
+function Get-ImageLabel {
+    param([string]$Image, [string]$Label)
+    $v = (& docker image inspect -f "{{index .Config.Labels `"$Label`"}}" $Image 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { return '' }
+    return $v
+}
+
+# The login profiles the launcher's --sandbox-profile has created for this
+# user and agent, as volume names. The launcher names them
+# <agent>-profile-<name>-<user>, and a profile name is lowercase letters,
+# digits and _ only. A name with a dash in it is another user's volume (for
+# bob, claude-profile-a-work-bob is profile "a" of the user work-bob), and is
+# left alone.
+function Get-ProfileVolumes {
+    $prefix = "$script:Agent-profile-"
+    $suffix = "-$(Get-SandboxUser)"
+    $found = @()
+    $out = (& docker volume ls -q 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) { return ,$found }
+    foreach ($v in ($out -split "`n")) {
+        $v = "$v".Trim()
+        if ($v.Length -le ($prefix.Length + $suffix.Length)) { continue }
+        if (-not $v.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
+        if (-not $v.EndsWith($suffix, [StringComparison]::Ordinal)) { continue }
+        $name = $v.Substring($prefix.Length, $v.Length - $prefix.Length - $suffix.Length)
+        if ($name -cmatch '^[a-z0-9][a-z0-9_]{0,31}$') { $found += $v }
+    }
+    return ,$found
+}
+
+function New-DockerVolume {
+    param([string]$Volume)
+    if (Test-DockerVolume $Volume) { return }
+    & docker volume create $Volume | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "could not create docker volume: $Volume" }
+    Ok "created volume $Volume"
+}
+
+# The image's agent user, asked of the image rather than assumed. Windows
+# builds do not pass UID args, so this is whatever the Dockerfile defaulted to.
+function Get-ImageAgentUid {
+    param([string]$Image)
+    $uid = (& docker run --rm --entrypoint id $Image -u 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $uid -notmatch '^\d+$') { return '1001' }
+    return $uid
+}
+
+# ---- manifest -------------------------------------------------------------
+
+function Read-Manifest {
+    $path = Get-ManifestPath
+    $map = @{}
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $map }
+    foreach ($line in Get-Content -LiteralPath $path) {
+        $i = $line.IndexOf('=')
+        if ($i -gt 0) { $map[$line.Substring(0, $i)] = $line.Substring($i + 1) }
+    }
+    return $map
+}
+
+function Get-ManifestValue {
+    param([string]$Key, [string]$Default = '')
+    $m = Read-Manifest
+    if ($m.ContainsKey($Key)) { return $m[$Key] }
+    return $Default
+}
+
+function Test-Installed { Test-Path -LiteralPath (Get-ManifestPath) -PathType Leaf }
+
+function Write-Manifest {
+    param([hashtable]$Extra = @{})
+    $lines = @(
+        "schema=1"
+        "agent=$script:Agent"
+        "installer_version=$script:InstallerVersion"
+        "installed_at=$(Get-Date -Format 'yyyy-MM-ddTHH:mm:ssZ')"
+        "src_dir=$script:SrcDirPath"
+        "dockerfile=$(Join-Path $script:SrcDirPath 'Dockerfile')"
+        "dockerfile_sha=$(Get-FileSha (Join-Path $script:SrcDirPath 'Dockerfile'))"
+        "launcher=$(Join-Path $script:BinDirPath ($script:LauncherName + '.ps1'))"
+        "launcher_sha=$(Get-FileSha (Join-Path $script:BinDirPath ($script:LauncherName + '.ps1')))"
+        "bin_dir=$script:BinDirPath"
+        "image=$script:Image"
+        "apptainer=$(if ($script:WithApptainer) { '1' } else { '' })"
+    )
+    foreach ($k in $Extra.Keys) { $lines += "$k=$($Extra[$k])" }
+    Write-AtomicText (Get-ManifestPath) ($lines -join "`n")
+}
+
+# ---- PATH -----------------------------------------------------------------
+
+function Get-UserPath {
+    if ($env:SANDBOX_FAKE_USERPATH_FILE) {
+        if (Test-Path -LiteralPath $env:SANDBOX_FAKE_USERPATH_FILE) {
+            return (Get-Content -Raw -LiteralPath $env:SANDBOX_FAKE_USERPATH_FILE).Trim()
+        }
+        return ''
+    }
+    try { return [Environment]::GetEnvironmentVariable('Path', 'User') } catch { return '' }
+}
+
+function Set-UserPath {
+    param([string]$Value)
+    if ($env:SANDBOX_FAKE_USERPATH_FILE) {
+        Set-Content -LiteralPath $env:SANDBOX_FAKE_USERPATH_FILE -Value $Value -NoNewline
+        return $true
+    }
+    try { [Environment]::SetEnvironmentVariable('Path', $Value, 'User'); return $true }
+    catch { return $false }
+}
+
+function Add-ToUserPath {
+    param([string]$Dir)
+
+    # Whether the launcher is runnable by name in THIS session is a separate
+    # question from whether the persisted user PATH already lists it — and it is
+    # the one that decides if the caller needs telling. Installing the second
+    # agent finds the persisted PATH already correct, writes nothing, and used
+    # to say nothing, leaving the launcher un-runnable with no explanation.
+    if ((($env:Path -split ';') -notcontains $Dir)) {
+        $script:PathNeedsReload = $true
+        $script:PathExportLine  = '$env:Path = "$env:Path;' + $Dir + '"'
+    }
+
+    $current = Get-UserPath
+    if ($null -eq $current) { $current = '' }
+    $entries = $current -split ';' | Where-Object { $_ -ne '' }
+    if ($entries -contains $Dir) { Info "$Dir is already on your PATH"; return }
+    if ($script:NoPathEdit) { Warn "$Dir is not on PATH and -NoPathEdit was given"; return }
+    $new = if ($current.TrimEnd(';') -eq '') { $Dir } else { $current.TrimEnd(';') + ';' + $Dir }
+    if (-not (Set-UserPath $new)) {
+        Warn "could not update your user PATH automatically; add $Dir by hand"
+        return
+    }
+    $env:Path = "$env:Path;$Dir"
+    Ok "added $Dir to your user PATH (new terminals pick it up automatically)"
+    $script:PathWasEdited = $true
+}
+
+# ---- asset installation ---------------------------------------------------
+
+# Never destroys local edits: a file whose hash differs from what the manifest
+# recorded is backed up before being replaced.
+function Install-Asset {
+    param([string]$Path, [string]$Content, [string]$RecordedKey)
+    $new = Get-AssetSha $Content
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        $cur = Get-FileSha $Path
+        if ($cur -eq $new -and -not $script:Force) {
+            Info "$(Split-Path -Leaf $Path) is already current"
+            return 'unchanged'
+        }
+        $recorded = Get-ManifestValue $RecordedKey ''
+        if ($recorded -and $recorded -ne $cur) {
+            $bak = Backup-File $Path
+            Warn "$Path was modified locally — your version is saved as $(Split-Path -Leaf $bak)"
+            Write-AtomicText $Path $Content
+            Ok "updated $Path"
+            return 'replaced'
+        }
+        Write-AtomicText $Path $Content
+        Ok "updated $Path"
+        return 'updated'
+    }
+    Write-AtomicText $Path $Content
+    Ok "wrote $Path"
+    return 'created'
+}
+
+function Install-AssetIfAbsent {
+    param([string]$Path, [string]$Content)
+    if ((Test-Path -LiteralPath $Path -PathType Leaf) -and -not $script:Force) {
+        Info "keeping your $(Split-Path -Leaf $Path)"
+        return 'kept'
+    }
+    Write-AtomicText $Path $Content
+    Ok "wrote $Path"
+    return 'created'
+}
+
+# ---- build ----------------------------------------------------------------
+
+# Apptainer is an opt-in part of the image (-WithApptainer). Re-running the
+# installer is the upgrade path and is normally done with no switches at all,
+# so the choice has to outlive the run that made it: a switch wins, and without
+# one the manifest's record of the last install does.
+function Resolve-Apptainer {
+    param([bool]$With, [bool]$Without)
+    if ($With -and $Without) { Fail '-WithApptainer and -WithoutApptainer were both given; pick one' 64 }
+    if ($With) { return $true }
+    if ($Without) { return $false }
+    return (Get-ManifestValue 'apptainer' '') -eq '1'
+}
+
+function Test-ImageCurrent {
+    param([string]$WantSha)
+    if (-not (Test-DockerImage $script:Image)) { return $false }
+    if ((Get-ImageLabel $script:Image 'sandbox.dockerfile_sha') -ne $WantSha) { return $false }
+    $want = if ($script:WithApptainer) { '1' } else { '' }
+    return (Get-ImageLabel $script:Image 'sandbox.apptainer') -eq $want
+}
+
+function Invoke-Build {
+    param([string[]]$ExtraArgs = @())
+    $wantSha = Get-FileSha (Join-Path $script:SrcDirPath 'Dockerfile')
+
+    if ($script:NoBuild) { Warn "-NoBuild given; skipping docker build"; return }
+    if ((Test-ImageCurrent $wantSha) -and -not $script:Force -and -not $script:ForceBuild) {
+        Info "image $script:Image is up to date"
+        return
+    }
+    if (-not (Test-DockerImage $script:Image)) {
+        Step "Building $script:Image for the first time — this can take a few minutes"
+    } elseif ($script:ForceBuild) {
+        Step "Rebuilding $script:Image`: $script:ForceBuildReason — this can take a few minutes"
+    } elseif ($script:WithApptainer -and -not (Get-ImageLabel $script:Image 'sandbox.apptainer')) {
+        Step "Rebuilding $script:Image`: adding Apptainer — this can take a few minutes"
+    } elseif (-not $script:WithApptainer -and (Get-ImageLabel $script:Image 'sandbox.apptainer')) {
+        Step "Rebuilding $script:Image`: removing Apptainer — this can take a few minutes"
+    } else {
+        Step "Rebuilding $script:Image — this can take a few minutes"
+    }
+
+    $buildArgs = @(
+        'build',
+        '--label', "sandbox.dockerfile_sha=$wantSha",
+        '--label', "sandbox.installer_version=$script:InstallerVersion"
+    )
+    if ($script:WithApptainer) {
+        $buildArgs += @('--build-arg', 'WITH_APPTAINER=1', '--label', 'sandbox.apptainer=1')
+    }
+    $buildArgs += $ExtraArgs + @('-t', $script:Image, $script:SrcDirPath)
+
+    # The build stream is progress, not data: routed to stderr like every other
+    # diagnostic here, so the success stream stays free for -PrintPath. Write-Host
+    # would not do — with stdout redirected the host writes it there anyway.
+    & docker @buildArgs | ForEach-Object { [Console]::Error.WriteLine($_) }
+    if ($LASTEXITCODE -ne 0) {
+        Oops "docker build failed (exit $LASTEXITCODE)"
+        Remedy @(
+            "Read the error above — usually a transient network failure or a full disk",
+            "Re-run this installer to try again",
+            "If it persists, open an issue at $script:RepoUrl/issues"
+        )
+        exit 1
+    }
+    Ok "built $script:Image"
+}
+
+# ---- confirmation ---------------------------------------------------------
+
+function Confirm-Action {
+    param([string]$Prompt)
+    if ($script:Yes) { return $true }
+    if ([Console]::IsInputRedirected) {
+        Oops $Prompt
+        Info "Not running interactively — re-run with -Yes to confirm."
+        return $false
+    }
+    $reply = Read-Host "$Prompt [y/N]"
+    return $reply -match '^(y|yes)$'
+}
+
+# ---- update check ---------------------------------------------------------
+
+function Get-LatestVersion {
+    if ($env:SANDBOX_FAKE_UPSTREAM -eq 'fail') { return '' }
+    if ($env:SANDBOX_FAKE_UPSTREAM) { return $env:SANDBOX_FAKE_UPSTREAM }
+    try {
+        $v = (Invoke-RestMethod -Uri "$script:RawBase/VERSION" -TimeoutSec 5 -ErrorAction Stop)
+        return ("$v".Trim() -split "`n")[0].Trim()
+    } catch { return '' }
+}
+
+function Compare-Version {
+    param([string]$A, [string]$B)   # 1 when A is newer than B
+    $pa = ($A -replace '^v', '') -split '\.'
+    $pb = ($B -replace '^v', '') -split '\.'
+    for ($i = 0; $i -lt 4; $i++) {
+        $x = 0; $y = 0
+        if ($i -lt $pa.Count) { [int]::TryParse($pa[$i], [ref]$x) | Out-Null }
+        if ($i -lt $pb.Count) { [int]::TryParse($pb[$i], [ref]$y) | Out-Null }
+        if ($x -gt $y) { return 1 }
+        if ($x -lt $y) { return -1 }
+    }
+    return 0
+}
+
+# ---- agent hooks (no-ops; the agent section below replaces what it needs) --
+
+function Invoke-AgentPreBuild { }
+function Invoke-AgentPostBuild { }
+function Show-AgentCheckExtra { }
+function Remove-AgentExtra { }
+function Get-AgentBuildArgs { return @() }
+
+# Step 0 of every agent's next-steps block: printed whenever the launcher is
+# not runnable by name in the session that ran the installer.
+function Write-PathStep {
+    if (-not $script:PathNeedsReload) { return }
+    Say "  0. Make $script:LauncherName runnable in this terminal:"
+    Say "       $script:PathExportLine"
+    if ($script:PathWasEdited) { Say '     New terminals pick it up automatically.' }
+    Say ''
+}
+
+# The success stream's only job. Every diagnostic here goes to Write-Host or
+# the error stream, so -PrintPath can hand the caller a line to apply to its
+# own session:
+#
+#   & ([scriptblock]::Create((irm .../claude.ps1))) -PrintPath | iex
+#
+# Unlike the shell installers this needs an explicit switch: PowerShell's
+# success stream reaches `| iex` without the process's stdout ever being
+# redirected, so there is no "am I being captured" test to key off.
+function Write-PathCommand {
+    if (-not $script:PrintPath) { return }
+    if (-not $script:PathExportLine) { return }
+    Write-Output $script:PathExportLine
+}
+
+# ---- usage ----------------------------------------------------------------
+
+function Show-Usage {
+    Write-Host @"
+$script:AgentName sandbox installer (v$script:InstallerVersion)
+
+Installs a Docker sandbox for running $script:AgentName in full-autonomy mode,
+where the only host path the agent can see is the directory you launch it from.
+
+Usage
+  irm $script:RawBase/install/$script:Agent.ps1 | iex
+
+  # with options, since a piped script cannot take arguments directly:
+  & ([scriptblock]::Create((irm $script:RawBase/install/$script:Agent.ps1))) -Check
+
+Options
+  -Check         Report what is installed and whether it is current; change nothing
+  -Force         Reinstall/rebuild even when everything looks current
+  -Uninstall     Remove the launcher, Dockerfile and image (volumes/auth survive)
+  -Purge         With -Uninstall, also delete the named volumes (destroys auth)
+  -Prefix DIR    Directory for the launcher (default: <home>\bin)
+  -SrcDir DIR    Directory for the Dockerfile (default: <home>\$script:Agent-sandbox)
+  -NoBuild       Install the files but skip the docker build
+  -WithApptainer     Put Apptainer in the image, for --sandbox-apptainer
+                     (about 200 MB; remembered on later runs)
+  -WithoutApptainer  Take it back out
+  -NoPathEdit    Never touch your user PATH
+  -PrintPath     Print this session's PATH command to the success stream, so
+                 piping the installer into iex makes the launcher runnable now
+  -Yes           Assume yes for confirmations
+  -Quiet         Only warnings and errors
+  -Version       Print the installer version
+  -Help          This message
+
+Re-running the install command is the upgrade path: it rewrites only what
+changed and rebuilds the image only when the Dockerfile changed.
+"@
+}
+
+# ---- modes ----------------------------------------------------------------
+
+function Invoke-Install {
+    Assert-Windows
+    Assert-Wsl2
+    Assert-Docker
+
+    Step "Installing the $script:AgentName sandbox (v$script:InstallerVersion)"
+    $wasInstalled = Test-Installed
+    if ($wasInstalled) {
+        $prev = Get-ManifestValue 'installer_version' 'unknown'
+        if ($prev -eq $script:InstallerVersion) { Info "already at v$prev — checking that everything matches" }
+        else { Info "upgrading from v$prev to v$script:InstallerVersion" }
+    }
+
+    Install-Asset (Join-Path $script:SrcDirPath 'Dockerfile') $AssetDockerfile 'dockerfile_sha' | Out-Null
+    Install-Asset (Join-Path $script:BinDirPath "$script:LauncherName.ps1") $AssetLauncher 'launcher_sha' | Out-Null
+    Install-Asset (Join-Path $script:BinDirPath "$script:LauncherName.cmd") $AssetShim 'shim_sha' | Out-Null
+    Add-ToUserPath $script:BinDirPath
+
+    Invoke-AgentPreBuild
+    Invoke-Build -ExtraArgs (Get-AgentBuildArgs)
+    foreach ($v in $script:VolumeBasenames) { New-DockerVolume "$v-$(Get-SandboxUser)" }
+    Invoke-AgentPostBuild
+
+    Write-Manifest @{ shim_sha = (Get-FileSha (Join-Path $script:BinDirPath "$script:LauncherName.cmd")) }
+    Say ''
+    Step 'Done.'
+    # First-run instructions are for a first run.
+    if ($wasInstalled) {
+        Say "  $script:AgentName sandbox is at v$script:InstallerVersion."
+        Say "  $script:LauncherName --sandbox-doctor    to confirm image, volumes and versions"
+        Say ''
+        Write-PathStep
+    } else {
+        Show-NextSteps
+    }
+    Write-PathCommand
+}
+
+function Invoke-Check {
+    $rc = 0
+    Write-Host "$script:AgentName sandbox — status"
+    Write-Host "  installer version   $script:InstallerVersion"
+    if (-not (Test-Installed)) {
+        Write-Host "  state               not installed"
+        Write-Host ''
+        Write-Host "Install with:  irm $script:RawBase/install/$script:Agent.ps1 | iex"
+        return 1
+    }
+    Write-Host "  installed version   $(Get-ManifestValue 'installer_version' 'unknown')"
+    Write-Host "  installed at        $(Get-ManifestValue 'installed_at' 'unknown')"
+
+    $df = Join-Path $script:SrcDirPath 'Dockerfile'
+    if (Test-Path -LiteralPath $df) {
+        $cur = Get-FileSha $df
+        if ($cur -eq (Get-AssetSha $AssetDockerfile)) { Write-Host "  Dockerfile          current ($df)" }
+        elseif ($cur -eq (Get-ManifestValue 'dockerfile_sha' '')) { Write-Host "  Dockerfile          stale — re-run the installer"; $rc = 1 }
+        else { Write-Host "  Dockerfile          locally modified ($df)"; $rc = 1 }
+    } else { Write-Host "  Dockerfile          missing"; $rc = 1 }
+
+    $lp = Join-Path $script:BinDirPath "$script:LauncherName.ps1"
+    if (Test-Path -LiteralPath $lp) {
+        if ((Get-FileSha $lp) -eq (Get-AssetSha $AssetLauncher)) { Write-Host "  launcher            current ($lp)" }
+        else { Write-Host "  launcher            out of date ($lp)"; $rc = 1 }
+    } else { Write-Host "  launcher            missing"; $rc = 1 }
+
+    $shim = Join-Path $script:BinDirPath "$script:LauncherName.cmd"
+    if (Test-Path -LiteralPath $shim) { Write-Host "  cmd shim            present" }
+    else { Write-Host "  cmd shim            missing"; $rc = 1 }
+
+    $userPath = Get-UserPath
+    if ($userPath -and (($userPath -split ';') -contains $script:BinDirPath)) { Write-Host "  PATH                ok" }
+    else { Write-Host "  PATH                $script:BinDirPath is not on your user PATH"; $rc = 1 }
+
+    if (-not (Test-HaveCommand 'docker')) { Write-Host "  docker              not installed"; return 1 }
+    & docker info 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Host "  docker              installed but unreachable"; return 1 }
+    Write-Host "  docker              ok"
+
+    if (Test-DockerImage $script:Image) {
+        if (Test-ImageCurrent (Get-FileSha $df)) { Write-Host "  image               current ($script:Image)" }
+        else { Write-Host "  image               needs rebuild ($script:Image)"; $rc = 1 }
+        if (Get-ImageLabel $script:Image 'sandbox.apptainer') { Write-Host "  Apptainer           in the image" }
+        else { Write-Host "  Apptainer           not in the image (-WithApptainer adds it)" }
+    } else { Write-Host "  image               missing ($script:Image)"; $rc = 1 }
+
+    foreach ($v in $script:VolumeBasenames) {
+        $vol = "$v-$(Get-SandboxUser)"
+        if (Test-DockerVolume $vol) { Write-Host "  volume $vol present" }
+        else { Write-Host "  volume $vol missing"; $rc = 1 }
+    }
+    foreach ($vol in (Get-ProfileVolumes)) { Write-Host "  login profile       $vol" }
+
+    Show-AgentCheckExtra
+
+    $latest = Get-LatestVersion
+    if ($latest) {
+        if ((Compare-Version $latest $script:InstallerVersion) -gt 0) { Write-Host "  upstream            v$latest available"; $rc = 1 }
+        else { Write-Host "  upstream            latest" }
+    }
+
+    if ($rc -ne 0) {
+        Write-Host ''
+        Write-Host "Re-run the installer to bring everything up to date:"
+        Write-Host "  irm $script:RawBase/install/$script:Agent.ps1 | iex"
+    }
+    return $rc
+}
+
+function Invoke-Uninstall {
+    if (-not (Test-Installed)) {
+        Say "$script:AgentName sandbox is not installed. Nothing to do."
+        return
+    }
+    Step "Removing the $script:AgentName sandbox"
+
+    foreach ($f in @((Join-Path $script:BinDirPath "$script:LauncherName.ps1"),
+                     (Join-Path $script:BinDirPath "$script:LauncherName.cmd"),
+                     (Join-Path $script:SrcDirPath 'Dockerfile'))) {
+        if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force; Ok "removed $f" }
+    }
+    Remove-AgentExtra
+
+    if ((Test-HaveCommand 'docker') -and (Test-DockerImage $script:Image)) {
+        & docker image rm $script:Image 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) { Ok "removed image $script:Image" }
+        else { Warn "could not remove image $script:Image (a container may still be using it)" }
+    }
+
+    if ($script:Purge) {
+        Say ''
+        # Every login goes, the --sandbox-profile ones included: a credential
+        # left behind in a volume nothing lists any more is the worst outcome.
+        $purgeVols = @($script:VolumeBasenames | ForEach-Object { "$_-$(Get-SandboxUser)" })
+        if (Test-HaveCommand 'docker') { $purgeVols += @(Get-ProfileVolumes) }
+        Warn "-Purge will delete these volumes, including your $script:AgentName login:"
+        foreach ($vol in $purgeVols) { Say "    $vol" }
+        if (Confirm-Action 'Delete them?') {
+            foreach ($vol in $purgeVols) {
+                if (-not (Test-DockerVolume $vol)) { continue }
+                & docker volume rm $vol 2>&1 | Out-Null
+                if ($LASTEXITCODE -eq 0) { Ok "removed volume $vol" } else { Warn "could not remove volume $vol" }
+            }
+        } else { Say 'Volumes kept.' }
+    } else {
+        Info 'volumes kept (your login survives); pass -Purge to delete them'
+    }
+
+    Remove-Item -LiteralPath (Get-ManifestPath) -Force
+    Ok "removed $(Get-ManifestPath)"
+}
+
+$AssetDockerfile = @'
+# Codex CLI sandbox. Same philosophy as claude-sandbox.
+# NOTE: Codex has no auto-updater — version is baked at build time.
+# The launcher rebuilds when a new version ships.
+#
+# Managed by the agent-sandbox installer (v1.8.1). Re-running the
+# installer rewrites this file; local edits are backed up first.
+
+FROM node:24-slim
+
+ARG CODEX_VERSION=latest
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git curl ca-certificates \
+    build-essential pkg-config \
+    python3 python3-pip python3-venv \
+    jq ripgrep procps \
+    && rm -rf /var/lib/apt/lists/*
+
+# Docker CLI for --sandbox-docker; see the Claude Dockerfile note. Inert until
+# that flag mounts the socket.
+COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker:29-cli /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
+
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
+# Downloaded to a file rather than piped into sh: a failed `curl | sh` exits 0
+# because sh simply reads empty input, so a transient network blip silently
+# installs nothing and only surfaces two commands later as a confusing
+# "chmod: cannot access /usr/local/rustup". With && the download failure is fatal.
+RUN curl -fsSL --retry 3 --retry-connrefused https://sh.rustup.rs -o /tmp/rustup-init.sh \
+    && sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal \
+    && rm -f /tmp/rustup-init.sh \
+    && chmod -R a+rX ${RUSTUP_HOME} ${CARGO_HOME}
+
+# UID/GID must match the host user (see the Claude Dockerfile note, including
+# why an already-taken UID is renamed rather than treated as an error)
+ARG UID=1001
+ARG GID=1001
+RUN set -eux; \
+    if getent group "${GID}" >/dev/null; then \
+        old_group="$(getent group "${GID}" | cut -d: -f1)"; \
+        [ "$old_group" = agent ] || groupmod -n agent "$old_group"; \
+    else \
+        groupadd -g "${GID}" agent; \
+    fi; \
+    if getent passwd "${UID}" >/dev/null; then \
+        old_user="$(getent passwd "${UID}" | cut -d: -f1)"; \
+        [ "$old_user" = agent ] || usermod -l agent "$old_user"; \
+        usermod -g "${GID}" -s /bin/bash agent; \
+        old_home="$(getent passwd agent | cut -d: -f6)"; \
+        [ "$old_home" = /home/agent ] || usermod -d /home/agent -m agent; \
+    else \
+        useradd -m -s /bin/bash -u "${UID}" -g "${GID}" agent; \
+    fi
+
+# Apptainer, for --sandbox-apptainer, when the installer is run with
+# --with-apptainer; see the Claude Dockerfile note, including why the agent's
+# subuid and subgid ranges are removed.
+ARG WITH_APPTAINER=
+ARG APPTAINER_VERSION=1.6.0
+RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
+        arch="$(dpkg --print-architecture)"; \
+        curl -fsSL --retry 3 --retry-connrefused -o /tmp/apptainer.deb \
+            "https://github.com/apptainer/apptainer/releases/download/v${APPTAINER_VERSION}/apptainer_${APPTAINER_VERSION}_${arch}.deb"; \
+        apt-get update; \
+        apt-get install -y --no-install-recommends /tmp/apptainer.deb; \
+        rm -rf /tmp/apptainer.deb /var/lib/apt/lists/*; \
+        : > /etc/subuid; : > /etc/subgid; \
+    fi
+
+# Codex autonomy, for every login. The container is the security boundary, so
+# Codex's own OS-level sandbox is off and approvals are disabled. Codex reads
+# this as a layer below ~/.codex/config.toml, so the config volume can still
+# override it. It is here, and not only in that volume, because a volume
+# nobody seeded would otherwise run Codex with approvals on and a sandbox it
+# cannot set up in this container, and every --sandbox-profile login starts
+# as one.
+RUN mkdir -p /etc/codex \
+    && printf '%s\n' 'approval_policy = "never"' 'sandbox_mode = "danger-full-access"' \
+        > /etc/codex/config.toml
+USER agent
+# Only the default, for a container run by hand. The launchers override it with
+# `docker run -w`, mounting the project at the same path it has on the host so
+# that each project keeps its own agent memory and session history.
+WORKDIR /workspace
+
+ENV CARGO_HOME=/home/agent/.cargo
+
+RUN npm config set prefix /home/agent/.npm-global \
+    && npm install -g @openai/codex@${CODEX_VERSION}
+
+RUN mkdir -p /home/agent/.codex /home/agent/.cargo
+
+ENV PATH=/home/agent/.npm-global/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH
+'@
+$AssetLauncher = @'
+# codex-sandbox.ps1 — run Codex CLI sandboxed in the current directory.
+#
+# Installed by the agent-sandbox installer (v1.8.1):
+#   irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.ps1 | iex
+# Edits here are backed up, not preserved, when you upgrade.
+#
+# Autonomy comes from Codex's configuration inside the container, not a flag:
+# /etc/codex/config.toml in the image sets it for every login, and
+# ~/.codex/config.toml in the config volume overrides it.
+$ErrorActionPreference = 'Stop'
+
+$SandboxVersion = '1.8.1'
+$RawBase        = 'https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main'
+$RepoUrl        = 'https://github.com/mriffle/llm-cli-docker-sandbox'
+$Agent          = 'codex'
+$AgentBin       = 'codex'
+$AgentName      = 'Codex CLI'
+$LauncherName   = 'codex-sandbox'
+
+# --- shared launcher machinery (generated; see https://github.com/mriffle/llm-cli-docker-sandbox) ----------------
+
+function Get-User {
+    if ($env:SANDBOX_FAKE_USER) { return $env:SANDBOX_FAKE_USER }
+    if ($env:USERNAME) { return $env:USERNAME }
+    return 'user'
+}
+
+# --- login profiles --------------------------------------------------------
+# A profile is a second login for the same user: its own config volume and
+# nothing else. Both agents keep a login, and everything recorded under it, in
+# one directory, and that directory is the config volume. The shell launcher
+# carries the full note; the names must stay identical to its own, so that a
+# profile made from WSL and one made from PowerShell are the same volume.
+$script:SandboxProfile = ''
+
+# -cmatch, not -match: PowerShell matches case-insensitively by default, and
+# "Work" and "work" must not be two spellings of one login.
+function Test-ProfileName {
+    param([string]$Name)
+    return ($Name -cmatch '^[a-z0-9][a-z0-9_]{0,31}$')
+}
+
+# The default login keeps the name it has always had. A profile gets a prefix
+# of its own, not a suffix on that name: user names go in unchanged and may
+# contain dashes, so claude-config-bob-work could be bob's profile "work" or
+# the default login of a user called bob-work.
+function Get-ConfigVolumeName {
+    if ($script:SandboxProfile) { return "$Agent-profile-$($script:SandboxProfile)-$(Get-User)" }
+    return "$Agent-config-$(Get-User)"
+}
+
+# This user's profiles for this agent. A name that does not validate is
+# somebody else's volume: for bob, claude-profile-a-work-bob reads as
+# "a-work", and is in fact profile "a" of the user work-bob.
+function Get-ProfileNames {
+    $prefix = "$Agent-profile-"
+    $suffix = "-$(Get-User)"
+    $names = @()
+    $out = (& docker volume ls -q 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) { return ,$names }
+    foreach ($v in ($out -split "`n")) {
+        $v = "$v".Trim()
+        if ($v.Length -le ($prefix.Length + $suffix.Length)) { continue }
+        if (-not $v.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
+        if (-not $v.EndsWith($suffix, [StringComparison]::Ordinal)) { continue }
+        $name = $v.Substring($prefix.Length, $v.Length - $prefix.Length - $suffix.Length)
+        if (Test-ProfileName $name) { $names += $name }
+    }
+    return ,$names
+}
+
+# Says which login this session uses, every time: the mistake to guard against
+# is a work repository opened under the personal account. A profile whose
+# volume does not exist yet is created here, out loud, so that a mistyped name
+# is noticed and not just met with a login prompt.
+#
+# Initialize-AgentProfile is what the agent's own launcher needs done first.
+# It runs before the profile's volume is created, so that a launch it refuses
+# leaves nothing behind. claude-sandbox.ps1 overrides it.
+function Assert-ProfileVolume {
+    if (-not $script:SandboxProfile) { return }
+    Initialize-AgentProfile
+    & docker volume inspect $script:ConfigVol 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Note "profile $($script:SandboxProfile)"
+        return
+    }
+    Write-Note "profile $($script:SandboxProfile) is new: it starts with no login and no settings of its own"
+    Write-Note "  (not the name you meant? remove it with: $LauncherName --sandbox-delete-profile $($script:SandboxProfile))"
+    & docker volume create $script:ConfigVol 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { Stop-Launcher "could not create the docker volume $($script:ConfigVol)" }
+}
+
+function Initialize-AgentProfile { }
+
+# Whether docker can mount one directory of a volume (--mount ...,
+# volume-subpath=DIR), which arrived with Docker Engine 26, API 1.45. The
+# client's figure is the one to read: it is the version the client and the
+# daemon have agreed to speak, so it is too low when either of them is too old.
+$script:DockerSubpathApi = '1.45'
+function Get-DockerApiVersion {
+    $v = (& docker version -f '{{.Client.APIVersion}}' 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { return '' }
+    return $v
+}
+function Test-DockerSubpath {
+    $api = Get-DockerApiVersion
+    if (-not $api) { return $false }
+    return ((Compare-SandboxVersion $api $script:DockerSubpathApi) -ge 0)
+}
+
+function Get-SandboxHomeDir {
+    if ($env:SANDBOX_FAKE_HOME) { return $env:SANDBOX_FAKE_HOME }
+    if ($env:USERPROFILE) { return $env:USERPROFILE }
+    return $HOME
+}
+
+function Get-StateDirPath {
+    if ($env:SANDBOX_STATE_DIR) { return $env:SANDBOX_STATE_DIR }
+    if ($env:LOCALAPPDATA) { return (Join-Path $env:LOCALAPPDATA 'agent-sandbox') }
+    return (Join-Path (Get-SandboxHomeDir) '.agent-sandbox')
+}
+
+function Write-Note { param([string]$Text) [Console]::Error.WriteLine("sandbox: $Text") }
+function Stop-Launcher { param([string]$Text) Write-Note $Text; exit 1 }
+
+function Compare-SandboxVersion {
+    param([string]$A, [string]$B)
+    $pa = ($A -replace '^v', '') -split '\.'
+    $pb = ($B -replace '^v', '') -split '\.'
+    for ($i = 0; $i -lt 4; $i++) {
+        $x = 0; $y = 0
+        if ($i -lt $pa.Count) { [int]::TryParse($pa[$i], [ref]$x) | Out-Null }
+        if ($i -lt $pb.Count) { [int]::TryParse($pb[$i], [ref]$y) | Out-Null }
+        if ($x -gt $y) { return 1 }
+        if ($x -lt $y) { return -1 }
+    }
+    return 0
+}
+
+# Docker demands [a-zA-Z0-9][a-zA-Z0-9_.-]* — project directories do not.
+function Get-ProjectSlug {
+    $leaf = Split-Path -Leaf (Get-Location).Path
+    if (-not $leaf) { $leaf = 'root' }
+    return ($leaf -replace '[^a-zA-Z0-9_.-]', '-')
+}
+
+# --- where the project lives inside the container --------------------------
+# Both agents key their per-project state on the working directory *string*:
+# Claude Code's ~/.claude/projects/<cwd-slugified>/ (session transcripts and
+# memory), its per-project approvals in .claude.json, and the cwd Codex records
+# in every rollout for `codex resume`. Mount every project at a fixed
+# /workspace and they are all one project to the agent. The shell launcher
+# carries the full note; this is the same mechanism with Windows paths
+# translated.
+
+function Get-HostWorkdir {
+    if ($env:SANDBOX_FAKE_PWD) { return $env:SANDBOX_FAKE_PWD }
+    return (Get-Location).Path
+}
+
+# C:\Users\x\p -> /mnt/c/Users/x/p — the form WSL itself uses, so the same
+# folder reached from PowerShell and from WSL is one project and not two. Only
+# this destination is translated; the mount source keeps its native form,
+# which is what Docker Desktop expects.
+function ConvertTo-ContainerPath {
+    param([string]$Path)
+    if ($Path -match '^[A-Za-z]:') {
+        $drive = $Path.Substring(0, 1).ToLower()
+        $rest = ($Path.Substring(2) -replace '\\', '/').TrimStart('/')
+        return "/mnt/$drive/$rest".TrimEnd('/')
+    }
+    if ($Path.StartsWith('\\')) {       # UNC: \\server\share\p
+        $rest = ($Path.TrimStart('\') -replace '\\', '/').TrimStart('/')
+        return "/mnt/unc/$rest".TrimEnd('/')
+    }
+    return $Path                        # already POSIX (pwsh on Linux/macOS)
+}
+
+# The mirrored path, unless it would land the mount on the container's own
+# filesystem rather than in a fresh directory. Mirrors the shell launcher's
+# guard list, including /home/agent — the agent's own home, which a host user
+# actually named `agent` would otherwise expose in full.
+# True for a container path that must not be mounted over: not absolute, one
+# of the reserved directories, or the agent's own home. Shared by the project
+# mount and by --sandbox-ro and --sandbox-rw.
+function Test-ReservedContainerPath {
+    param([string]$Path)
+    $reserved = @('/', '/bin', '/boot', '/dev', '/etc', '/home', '/lib', '/lib32',
+                  '/lib64', '/media', '/mnt', '/opt', '/proc', '/root', '/run',
+                  '/sbin', '/srv', '/sys', '/tmp', '/usr', '/var', '/home/agent')
+    return ($Path -notlike '/*' -or $reserved -contains $Path -or $Path -like '/home/agent/*')
+}
+
+function Get-ContainerWorkdir {
+    if ($env:SANDBOX_WORKDIR) { return $env:SANDBOX_WORKDIR }
+    $p = ConvertTo-ContainerPath (Get-HostWorkdir)
+    if (Test-ReservedContainerPath $p) {
+        Write-Note "cannot mirror $p inside the container; using /workspace"
+        Write-Note "(the agent's memory and session history there are shared with other such projects)"
+        return '/workspace'
+    }
+    return $p
+}
+
+# Listing the logins needs the image, to ask the agent who each one is, but
+# must not create the profile it was started under; hence two functions.
+function Assert-DockerAndImage {
+    Assert-Image
+    Assert-ProfileVolume
+}
+
+function Assert-Image {
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        Stop-Launcher "docker is not installed or not on PATH — see $RepoUrl"
+    }
+    & docker image inspect $Image 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { return }
+    & docker info 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Stop-Launcher "cannot reach the docker daemon — is Docker Desktop running?"
+    }
+    Write-Note "image $Image does not exist."
+    Write-Note "install it with:  irm $RawBase/install/$Agent.ps1 | iex"
+    exit 1
+}
+
+# At most one network call per day, silent when offline, and the timestamp is
+# written before the request so a flaky network cannot stall every launch.
+function Test-SandboxUpdate {
+    if ($env:SANDBOX_NO_UPDATE_CHECK) { return }
+    $dir = Get-StateDirPath
+    $cache = Join-Path $dir "$Agent.lastcheck"
+    try {
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+        if (Test-Path -LiteralPath $cache) {
+            $age = (Get-Date) - (Get-Item -LiteralPath $cache).LastWriteTime
+            if ($age.TotalHours -lt 24) { return }
+        }
+        Set-Content -LiteralPath $cache -Value '' -NoNewline
+        if ($env:SANDBOX_FAKE_UPSTREAM -eq 'fail') { return }
+        elseif ($env:SANDBOX_FAKE_UPSTREAM) { $latest = $env:SANDBOX_FAKE_UPSTREAM }
+        else { $latest = ("$(Invoke-RestMethod -Uri "$RawBase/VERSION" -TimeoutSec 2 -ErrorAction Stop)".Trim() -split "`n")[0].Trim() }
+        if ($latest -and (Compare-SandboxVersion $latest $SandboxVersion) -gt 0) {
+            Write-Note "v$latest of the sandbox is available (you have v$SandboxVersion)"
+            Write-Note "upgrade with: $LauncherName --sandbox-upgrade"
+        }
+    } catch { return }
+}
+
+# --- git -------------------------------------------------------------------
+# The mirror of git_env_args in the shell launcher; same environment, same
+# host-scoped credential helper, no new mounts. See that file for why
+# GIT_CONFIG_* is used rather than GIT_AUTHOR_*.
+
+# The helper git runs in the container for one host. $Suffix names the pair of
+# variables that host's credential travels in: empty for the first host, _2,
+# _3 and so on for any others. Single-quoted on purpose: those variables expand
+# in the container's shell.
+function Get-GitCredHelper {
+    param([string]$Suffix)
+    return '!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER' + $Suffix +
+           '" "$SANDBOX_GIT_TOKEN' + $Suffix + '"; }; f'
+}
+
+function Get-GitConfigValue {
+    param([string]$Key)
+    # `git config --get` exits 1 for an unset key; that is normal, not an error.
+    $v = (& git config --get $Key 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { return '' }
+    return $v
+}
+
+# A remote URL's host, https only — an ssh remote never consults a helper.
+function Get-GitUrlHost {
+    param([string]$Url)
+    if ($Url -notmatch '^https?://') { return '' }
+    $rest = $Url -replace '^https?://', ''
+    $hostPart = ($rest -split '/')[0]
+    return ($hostPart -replace '^.*@', '')
+}
+
+# The hosts a credential could be forwarded for; the mirror of git_find_hosts
+# in the shell launcher. A repository answers for itself. A directory with no
+# origin at all is taken to be an umbrella over several clones, and the hosts
+# come from the repositories directly below it — one level, and only then.
+# $script:GitHostsBelow says which case it was.
+$script:GitHostsBelow = $false
+function Get-GitOriginHosts {
+    $script:GitHostsBelow = $false
+    $found = @()
+
+    $url = (& git config --get remote.origin.url 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -eq 0 -and $url) {
+        $h = Get-GitUrlHost $url
+        if ($h) { $found += $h }
+        return ,$found
+    }
+
+    $script:GitHostsBelow = $true
+    foreach ($d in @(Get-ChildItem -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        # A .git entry first, so git is never asked about a plain directory —
+        # there it would answer for whatever repository encloses this one.
+        if (-not (Test-Path -LiteralPath (Join-Path $d.FullName '.git'))) { continue }
+        $url = (& git -C $d.FullName config --get remote.origin.url 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0 -or -not $url) { continue }
+        $h = Get-GitUrlHost $url
+        if ($h -and ($found -cnotcontains $h)) { $found += $h }
+    }
+    return ,$found
+}
+
+# Returns @(user, token), or @() when nothing is available.
+function Get-GitCredential {
+    param([string]$GitHost)
+    $envToken = if ($env:GH_TOKEN) { $env:GH_TOKEN } else { $env:GITHUB_TOKEN }
+    if ($GitHost -eq 'github.com' -and $envToken) { return @('x-access-token', $envToken) }
+
+    if (Get-Command gh -ErrorAction SilentlyContinue) {
+        $t = (& gh auth token --hostname $GitHost 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $t) { return @('x-access-token', $t) }
+    }
+
+    # The host's own store answers — on Windows that is usually Git Credential
+    # Manager. GIT_TERMINAL_PROMPT=0 keeps a missing credential from turning the
+    # launch into a hang.
+    $prev = $env:GIT_TERMINAL_PROMPT
+    $env:GIT_TERMINAL_PROMPT = '0'
+    try {
+        $out = ("protocol=https`nhost=$GitHost`n`n" | & git credential fill 2>$null | Out-String)
+    } catch { $out = '' } finally { $env:GIT_TERMINAL_PROMPT = $prev }
+
+    $u = ''; $p = ''
+    foreach ($line in ($out -split "`r?`n")) {
+        if ($line -like 'username=*') { $u = $line.Substring(9) }
+        elseif ($line -like 'password=*') { $p = $line.Substring(9) }
+    }
+    if ($p) { return @($u, $p) }
+    return @()
+}
+
+function Get-GitEnvArgs {
+    # Always an array, never $null: `@(...) + $null` inserts a phantom element.
+    $envArgs = @()
+    if ($env:SANDBOX_NO_GIT) { return $envArgs }
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { return $envArgs }
+
+    $n = 0
+    foreach ($pair in @(@('user.name', (Get-GitConfigValue 'user.name')),
+                        @('user.email', (Get-GitConfigValue 'user.email')))) {
+        # An empty value must never reach the array — `-e ''` becomes a real,
+        # malformed argv entry.
+        if ($pair[1]) {
+            $envArgs += @('-e', "GIT_CONFIG_KEY_$n=$($pair[0])", '-e', "GIT_CONFIG_VALUE_$n=$($pair[1])")
+            $n++
+        }
+    }
+
+    if ($script:SandboxGit) {
+        $gitHosts = Get-GitOriginHosts
+        if ($gitHosts.Count -eq 0) {
+            if ($script:GitHostsBelow) {
+                Write-Note "--sandbox-git: no https remote here or in a repository directly below; nothing to forward"
+            } else {
+                Write-Note "--sandbox-git: no https remote here; nothing to forward"
+            }
+        }
+        $c = 0
+        foreach ($gitHost in $gitHosts) {
+            $cred = Get-GitCredential $gitHost
+            if ($cred.Count -ne 2) {
+                Write-Note "--sandbox-git: no credential stored for $gitHost; pushing will fail"
+                continue
+            }
+            # The first credential keeps the plain names; each further host
+            # gets a numbered pair of its own, so its helper can only ever
+            # hand out its own token.
+            $c++
+            $sfx = if ($c -eq 1) { '' } else { "_$c" }
+            # By name only: docker copies a bare `-e NAME` from the
+            # environment it inherits. `-e NAME=value` would put the token
+            # on docker's command line, which other users can read for as
+            # long as the session runs.
+            Set-Item -Path "Env:SANDBOX_GIT_USER$sfx" -Value $cred[0]
+            Set-Item -Path "Env:SANDBOX_GIT_TOKEN$sfx" -Value $cred[1]
+            $envArgs += @('-e', "SANDBOX_GIT_USER$sfx", '-e', "SANDBOX_GIT_TOKEN$sfx")
+            $envArgs += @('-e', "GIT_CONFIG_KEY_$n=credential.https://$gitHost.helper",
+                          '-e', "GIT_CONFIG_VALUE_$n=$(Get-GitCredHelper $sfx)")
+            $n++
+            # Found rather than asked for, so said out loud.
+            if ($script:GitHostsBelow) {
+                Write-Note "--sandbox-git: forwarding a credential for $gitHost, the remote of a repository below this directory"
+            }
+        }
+    }
+
+    if ($n -gt 0) { $envArgs += @('-e', "GIT_CONFIG_COUNT=$n") }
+    return ,$envArgs
+}
+
+# --- extra host mounts -----------------------------------------------------
+# The mirror of host_mount_args in the shell launcher: --sandbox-ro PATH mounts
+# a host directory or file read-only at its own path inside the container, and
+# --sandbox-rw PATH read-write, the Windows path translated the way the
+# project's is. Mounts nest, deeper on top. See that file for why the home
+# directory and its ancestors are refused outright (read-only is not
+# confidentiality), and why --sandbox-rw also refuses home's hidden entries,
+# ~/Library and ~/AppData: AppData holds the Startup folder, among others, so a
+# writable mount there runs the agent's code outside the sandbox at login.
+$script:ReadOnlyPaths = @()       # --sandbox-ro paths as given on the command line, in order
+$script:ReadWritePaths = @()      # --sandbox-rw paths, likewise
+$script:HostMountArgs = @()       # -v src:dst[:ro] pairs, built by Get-HostMountArgs
+
+# The absolute host path, or '' when it is not there. SANDBOX_FAKE_PATH_EXISTS
+# is a test seam: the behavioural suite runs under pwsh on Linux, where a
+# Windows path cannot exist, so it takes the path as given.
+function Resolve-HostPath {
+    param([string]$Path)
+    if ($env:SANDBOX_FAKE_PATH_EXISTS) { return $Path }
+    if (-not (Test-Path -LiteralPath $Path)) { return '' }
+    $p = (Resolve-Path -LiteralPath $Path).ProviderPath
+    $p = $p.TrimEnd('\', '/')
+    if ($p -match '^[A-Za-z]:$') { $p += '\' }   # a bare drive root
+    if (-not $p) { $p = '/' }
+    return $p
+}
+
+# The reason a resolved path cannot be mounted in Mode (ro or rw), or '' when it
+# can. Comparisons are case-insensitive (-eq, -like), which is right for
+# Windows paths.
+function Get-HostMountReason {
+    param([string]$Mode, [string]$Src)
+    $dst = ConvertTo-ContainerPath $Src
+    if (Test-ReservedContainerPath $dst) { return "$Src is a system path inside the container" }
+    $homeC = ConvertTo-ContainerPath (Get-SandboxHomeDir)
+    if ($homeC -and ($homeC -eq $dst -or $homeC -like "$dst/*")) {
+        if ($Mode -eq 'ro') { return "$Src contains your home directory, and read-only is not confidentiality" }
+        return "$Src contains your home directory, which holds what your host runs at login"
+    }
+    if ($homeC -and $Mode -eq 'rw') {
+        foreach ($pattern in @("$homeC/.*", "$homeC/Library", "$homeC/Library/*", "$homeC/AppData", "$homeC/AppData/*")) {
+            if ($dst -like $pattern) {
+                return "$Src is where your host keeps what it runs at login; writable, it escapes the sandbox"
+            }
+        }
+    }
+    # The host working directory, not Get-ContainerWorkdir: SANDBOX_WORKDIR
+    # moves the project's mount point, not the directory mounted writable. A
+    # directory *containing* the project is allowed, and Get-HostMountNote
+    # makes sure it is said out loud.
+    $projC = ConvertTo-ContainerPath (Get-HostWorkdir)
+    if ($projC -eq $dst) { return "$Src is the project, which is already mounted writable" }
+    return ''
+}
+
+# What deserves attention about a path that will be mounted, or '' — the mirror
+# of host_mount_note. A parent of the project hands the agent every sibling of
+# it, and, read-only, leaves a writable hole where the project is.
+function Get-HostMountNote {
+    param([string]$Mode, [string]$Src)
+    $dst = ConvertTo-ContainerPath $Src
+    $projC = ConvertTo-ContainerPath (Get-HostWorkdir)
+    if ($projC -notlike "$dst/*") { return '' }
+    if ($Mode -eq 'rw') { return 'contains the project' }
+    # Never the /workspace fallback, whose note would print again: see
+    # host_mount_note for why a refused path never gets this far.
+    $workdir = Get-ContainerWorkdir
+    if ($workdir -eq $projC) { return 'contains the project, which stays writable' }
+    return "contains the project, which is writable only at $workdir"
+}
+
+function Get-HostMountArgs {
+    # Always an array, never $null, and never an empty element (see Get-GitEnvArgs).
+    $mountArgs = @()
+    # "mode:path" across both modes: a path given twice in one mode is mounted
+    # once, and one given in both is refused rather than settled by whichever
+    # docker happens to apply last.
+    $seen = @()
+    $modes = @(
+        @{ Mode = 'ro'; Other = 'rw'; Label = 'read-only'; Paths = $script:ReadOnlyPaths },
+        @{ Mode = 'rw'; Other = 'ro'; Label = 'read-write'; Paths = $script:ReadWritePaths }
+    )
+    foreach ($m in $modes) {
+        foreach ($given in $m.Paths) {
+            $src = Resolve-HostPath $given
+            if (-not $src) {
+                # Refuse rather than let docker create the path on the host as a
+                # directory and mount that.
+                Stop-Launcher "--sandbox-$($m.Mode): $given does not exist"
+            }
+            $reason = Get-HostMountReason $m.Mode $src
+            if ($reason) { Stop-Launcher "--sandbox-$($m.Mode): $reason" }
+            $dst = ConvertTo-ContainerPath $src
+            if ($seen -contains "$($m.Mode):$dst") { continue }
+            if ($seen -contains "$($m.Other):$dst") {
+                Stop-Launcher "--sandbox-$($m.Mode): $src is also given to --sandbox-$($m.Other); pick one"
+            }
+            $seen += "$($m.Mode):$dst"
+            Write-Note "$($m.Label): $src"
+            $note = Get-HostMountNote $m.Mode $src
+            if ($note) {
+                Write-Note "  warning: $src $note;"
+                if ($m.Mode -eq 'ro') {
+                    Write-Note "  everything else under it, other projects included, is readable by the agent"
+                } else {
+                    Write-Note "  everything under it, other projects included, is writable by the agent"
+                }
+            }
+            if ($m.Mode -eq 'ro') { $mountArgs += @('-v', "${src}:${dst}:ro") }
+            else { $mountArgs += @('-v', "${src}:${dst}") }
+        }
+    }
+    return ,$mountArgs
+}
+
+# --- GPU -------------------------------------------------------------------
+# The mirror of gpu_args in the shell launcher, which carries the full note: an
+# NVIDIA GPU is passed through by default whenever the daemon can supply one,
+# which Docker Desktop does on its WSL 2 backend. The host decides only whether
+# asking is worth a container start; the daemon gives the answer.
+
+# A sign of an NVIDIA driver on this host. The Windows driver installs
+# nvidia-smi.exe into System32; /dev/nvidiactl covers pwsh on Linux.
+# SANDBOX_FAKE_NVIDIA_HOST pins the answer for tests.
+function Test-NvidiaOnHost {
+    if ($env:SANDBOX_FAKE_NVIDIA_HOST -eq 'yes') { return $true }
+    if ($env:SANDBOX_FAKE_NVIDIA_HOST -eq 'no') { return $false }
+    if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) { return $true }
+    return (Test-Path -LiteralPath '/dev/nvidiactl')
+}
+
+# Ask the daemon, under the session's own hardening, and list the GPUs that
+# reached the container. Returns @{ Names = 'A, B'; Error = "docker's reason" }.
+function Invoke-GpuProbe {
+    # Each stderr line arrives as an ErrorRecord. Its Exception.Message is the
+    # line's text; "$_" is not, because an *empty* line stringifies as
+    # "System.Management.Automation.RemoteException", and docker puts one right
+    # before its footer, where it would pass for the reason. Under Windows
+    # PowerShell 5.1 with ErrorActionPreference Stop, redirected native stderr
+    # throws instead, so the catch keeps the reason either way.
+    try {
+        $lines = @(& docker run --rm --gpus all --cap-drop=ALL --security-opt=no-new-privileges `
+                       $Image nvidia-smi -L 2>&1 | ForEach-Object {
+                           if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
+                       })
+    } catch { $lines = @($_.Exception.Message) }
+    $lines = @($lines | ForEach-Object { $_ -split "`r?`n" } |
+               Where-Object { $_.Trim() -and $_ -notlike "Run 'docker run --help'*" })
+    $names = @()
+    foreach ($line in $lines) {
+        if ($line -match '^GPU \d+: (.+?)( \(UUID.*)?$') { $names += $Matches[1] }
+    }
+    $err = ''
+    if ($names.Count -eq 0 -and $lines.Count -gt 0) { $err = $lines[-1].Trim() }
+    return @{ Names = ($names -join ', '); Error = $err }
+}
+
+function Get-GpuArgs {
+    # Always an array, never $null (see Get-GitEnvArgs).
+    $gpuArgs = @()
+    if ($script:SandboxNoGpu) { return ,$gpuArgs }
+    if (-not $script:SandboxGpu -and -not (Test-NvidiaOnHost)) { return ,$gpuArgs }
+    $probe = Invoke-GpuProbe
+    $reason = if ($probe.Error) { $probe.Error } else { 'no GPU was visible inside the container' }
+    if ($probe.Names) {
+        Write-Note "GPU: $($probe.Names) (--sandbox-no-gpu to leave it out)"
+        $gpuArgs = @('--gpus', 'all')
+    } elseif ($script:SandboxGpu) {
+        Write-Note "--sandbox-gpu: docker could not give this session a GPU:"
+        Write-Note "  $reason"
+        Stop-Launcher "  is Docker Desktop on its WSL 2 backend, with a current NVIDIA driver in Windows?"
+    } else {
+        Write-Note "an NVIDIA driver is on this host, but docker could not pass a GPU through:"
+        Write-Note "  $reason"
+        Write-Note "  Docker Desktop needs its WSL 2 backend for that; or SANDBOX_NO_GPU=1 to stop checking"
+    }
+    return ,$gpuArgs
+}
+
+# --- Apptainer (nested containers) -----------------------------------------
+# The mirror of nest_args in the shell launcher, which carries the full note:
+# --sandbox-apptainer swaps in a seccomp profile that allows user namespaces
+# and mounts inside them (Docker's default with those calls opened, nothing
+# else), adds /dev/fuse, drops Docker's masking of /proc so that a nested PID
+# namespace can have a /proc of its own, and, where the daemon enforces
+# AppArmor, runs under a profile that permits it. Capabilities stay dropped. What the daemon needs is
+# asked of the daemon, with a probe container under the session's hardening.
+
+# The profile the setup instructions create. SANDBOX_APPARMOR_PROFILE names
+# another, for a host whose administrator loads them under their own names.
+$ApparmorProfileDefault = 'sandbox-userns'
+
+# Docker's default profile (moby docker-v29.10.2) with the namespace and mount
+# calls allowed without CAP_SYS_ADMIN. Generated by tools/gen-seccomp.sh. A
+# double-quoted here-string, because this file is itself embedded in a
+# single-quoted one; the profile holds nothing a double-quoted string expands.
+$SeccompProfile = @"
+{
+ "defaultAction": "SCMP_ACT_ERRNO",
+ "defaultErrnoRet": 1,
+ "archMap": [
+  {"architecture": "SCMP_ARCH_X86_64", "subArchitectures": ["SCMP_ARCH_X86", "SCMP_ARCH_X32"]},
+  {"architecture": "SCMP_ARCH_AARCH64", "subArchitectures": ["SCMP_ARCH_ARM"]},
+  {"architecture": "SCMP_ARCH_MIPS64", "subArchitectures": ["SCMP_ARCH_MIPS", "SCMP_ARCH_MIPS64N32"]},
+  {"architecture": "SCMP_ARCH_MIPS64N32", "subArchitectures": ["SCMP_ARCH_MIPS", "SCMP_ARCH_MIPS64"]},
+  {"architecture": "SCMP_ARCH_MIPSEL64", "subArchitectures": ["SCMP_ARCH_MIPSEL", "SCMP_ARCH_MIPSEL64N32"]},
+  {"architecture": "SCMP_ARCH_MIPSEL64N32", "subArchitectures": ["SCMP_ARCH_MIPSEL", "SCMP_ARCH_MIPSEL64"]},
+  {"architecture": "SCMP_ARCH_S390X", "subArchitectures": ["SCMP_ARCH_S390"]},
+  {"architecture": "SCMP_ARCH_RISCV64", "subArchitectures": null},
+  {"architecture": "SCMP_ARCH_LOONGARCH64", "subArchitectures": null}
+ ],
+ "syscalls": [
+  {"names": [
+    "accept", "accept4", "access", "adjtimex", "alarm", "bind", "brk", "cachestat", "capget",
+    "capset", "chdir", "chmod", "chown", "chown32", "clock_adjtime", "clock_adjtime64",
+    "clock_getres", "clock_getres_time64", "clock_gettime", "clock_gettime64",
+    "clock_nanosleep", "clock_nanosleep_time64", "close", "close_range", "connect",
+    "copy_file_range", "creat", "dup", "dup2", "dup3", "epoll_create", "epoll_create1",
+    "epoll_ctl", "epoll_ctl_old", "epoll_pwait", "epoll_pwait2", "epoll_wait", "epoll_wait_old",
+    "eventfd", "eventfd2", "execve", "execveat", "exit", "exit_group", "faccessat",
+    "faccessat2", "fadvise64", "fadvise64_64", "fallocate", "fanotify_mark", "fchdir", "fchmod",
+    "fchmodat", "fchmodat2", "fchown", "fchown32", "fchownat", "fcntl", "fcntl64", "fdatasync",
+    "fgetxattr", "flistxattr", "flock", "fork", "fremovexattr", "fsetxattr", "fstat", "fstat64",
+    "fstatat64", "fstatfs", "fstatfs64", "fsync", "ftruncate", "ftruncate64", "futex",
+    "futex_requeue", "futex_time64", "futex_wait", "futex_waitv", "futex_wake", "futimesat",
+    "getcpu", "getcwd", "getdents", "getdents64", "getegid", "getegid32", "geteuid",
+    "geteuid32", "getgid", "getgid32", "getgroups", "getgroups32", "getitimer", "getpeername",
+    "getpgid", "getpgrp", "getpid", "getppid", "getpriority", "getrandom", "getresgid",
+    "getresgid32", "getresuid", "getresuid32", "getrlimit", "get_robust_list", "getrusage",
+    "getsid", "getsockname", "getsockopt", "get_thread_area", "gettid", "gettimeofday",
+    "getuid", "getuid32", "getxattr", "getxattrat", "inotify_add_watch", "inotify_init",
+    "inotify_init1", "inotify_rm_watch", "io_cancel", "ioctl", "io_destroy", "io_getevents",
+    "io_pgetevents", "io_pgetevents_time64", "ioprio_get", "ioprio_set", "io_setup",
+    "io_submit", "ipc", "kill", "landlock_add_rule", "landlock_create_ruleset",
+    "landlock_restrict_self", "lchown", "lchown32", "lgetxattr", "link", "linkat", "listen",
+    "listmount", "listxattr", "listxattrat", "llistxattr", "_llseek", "lremovexattr", "lseek",
+    "lsetxattr", "lstat", "lstat64", "madvise", "map_shadow_stack", "membarrier",
+    "memfd_create", "memfd_secret", "mincore", "mkdir", "mkdirat", "mknod", "mknodat", "mlock",
+    "mlock2", "mlockall", "mmap", "mmap2", "mprotect", "mq_getsetattr", "mq_notify", "mq_open",
+    "mq_timedreceive", "mq_timedreceive_time64", "mq_timedsend", "mq_timedsend_time64",
+    "mq_unlink", "mremap", "mseal", "msgctl", "msgget", "msgrcv", "msgsnd", "msync", "munlock",
+    "munlockall", "munmap", "name_to_handle_at", "nanosleep", "newfstatat", "_newselect",
+    "open", "openat", "openat2", "pause", "pidfd_open", "pidfd_send_signal", "pipe", "pipe2",
+    "pkey_alloc", "pkey_free", "pkey_mprotect", "poll", "ppoll", "ppoll_time64", "prctl",
+    "pread64", "preadv", "preadv2", "prlimit64", "process_mrelease", "pselect6",
+    "pselect6_time64", "pwrite64", "pwritev", "pwritev2", "read", "readahead", "readlink",
+    "readlinkat", "readv", "recv", "recvfrom", "recvmmsg", "recvmmsg_time64", "recvmsg",
+    "remap_file_pages", "removexattr", "removexattrat", "rename", "renameat", "renameat2",
+    "restart_syscall", "riscv_hwprobe", "rmdir", "rseq", "rt_sigaction", "rt_sigpending",
+    "rt_sigprocmask", "rt_sigqueueinfo", "rt_sigreturn", "rt_sigsuspend", "rt_sigtimedwait",
+    "rt_sigtimedwait_time64", "rt_tgsigqueueinfo", "sched_getaffinity", "sched_getattr",
+    "sched_getparam", "sched_get_priority_max", "sched_get_priority_min", "sched_getscheduler",
+    "sched_rr_get_interval", "sched_rr_get_interval_time64", "sched_setaffinity",
+    "sched_setattr", "sched_setparam", "sched_setscheduler", "sched_yield", "seccomp", "select",
+    "semctl", "semget", "semop", "semtimedop", "semtimedop_time64", "send", "sendfile",
+    "sendfile64", "sendmmsg", "sendmsg", "sendto", "setfsgid", "setfsgid32", "setfsuid",
+    "setfsuid32", "setgid", "setgid32", "setgroups", "setgroups32", "setitimer", "setpgid",
+    "setpriority", "setregid", "setregid32", "setresgid", "setresgid32", "setresuid",
+    "setresuid32", "setreuid", "setreuid32", "setrlimit", "set_robust_list", "setsid",
+    "setsockopt", "set_thread_area", "set_tid_address", "setuid", "setuid32", "setxattr",
+    "setxattrat", "shmat", "shmctl", "shmdt", "shmget", "shutdown", "sigaltstack", "signalfd",
+    "signalfd4", "sigprocmask", "sigreturn", "socketcall", "socketpair", "splice", "stat",
+    "stat64", "statfs", "statfs64", "statmount", "statx", "symlink", "symlinkat", "sync",
+    "sync_file_range", "syncfs", "sysinfo", "tee", "tgkill", "time", "timer_create",
+    "timer_delete", "timer_getoverrun", "timer_gettime", "timer_gettime64", "timer_settime",
+    "timer_settime64", "timerfd_create", "timerfd_gettime", "timerfd_gettime64",
+    "timerfd_settime", "timerfd_settime64", "times", "tkill", "truncate", "truncate64",
+    "ugetrlimit", "umask", "uname", "unlink", "unlinkat", "uretprobe", "utime", "utimensat",
+    "utimensat_time64", "utimes", "vfork", "vmsplice", "wait4", "waitid", "waitpid", "write",
+    "writev"
+   ],
+   "action": "SCMP_ACT_ALLOW"},
+  {"names": [
+    "process_vm_readv", "process_vm_writev", "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"minKernel": "4.8"}},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 3, "op": "SCMP_CMP_LT"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 7, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 8, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 9, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 10, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 13, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 14, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 15, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 16, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 17, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 18, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 21, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 22, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 24, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 26, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 27, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 28, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 29, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 30, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 31, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 32, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 33, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 35, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 36, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 39, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 41, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 42, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 43, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 44, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "socket"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 45, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 0, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 8, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 131072, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 131080, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "personality"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "args": [{"index": 0, "value": 4294967295, "op": "SCMP_CMP_EQ"}]},
+  {"names": [
+    "sync_file_range2", "swapcontext"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"arches": ["ppc64le"]}},
+  {"names": [
+    "arm_fadvise64_64", "arm_sync_file_range", "sync_file_range2", "breakpoint", "cacheflush",
+    "set_tls"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"arches": ["arm", "arm64"]}},
+  {"names": [
+    "arch_prctl"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"arches": ["amd64", "x32"]}},
+  {"names": [
+    "modify_ldt"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"arches": ["amd64", "x32", "x86"]}},
+  {"names": [
+    "s390_pci_mmio_read", "s390_pci_mmio_write", "s390_runtime_instr"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"arches": ["s390", "s390x"]}},
+  {"names": [
+    "riscv_flush_icache"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"arches": ["riscv64"]}},
+  {"names": [
+    "open_by_handle_at"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_DAC_READ_SEARCH"]}},
+  {"names": [
+    "bpf", "clone", "clone3", "fanotify_init", "fsconfig", "fsmount", "fsopen", "fspick",
+    "lookup_dcookie", "lsm_get_self_attr", "lsm_list_modules", "lsm_set_self_attr", "mount",
+    "mount_setattr", "move_mount", "open_tree", "perf_event_open", "quotactl", "quotactl_fd",
+    "setdomainname", "sethostname", "setns", "syslog", "umount", "umount2", "unshare"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_ADMIN"]}},
+  {"names": [
+    "reboot"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_BOOT"]}},
+  {"names": [
+    "chroot"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_CHROOT"]}},
+  {"names": [
+    "delete_module", "init_module", "finit_module"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_MODULE"]}},
+  {"names": [
+    "acct"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_PACCT"]}},
+  {"names": [
+    "kcmp", "pidfd_getfd", "process_madvise", "process_vm_readv", "process_vm_writev", "ptrace"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_PTRACE"]}},
+  {"names": [
+    "iopl", "ioperm"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_RAWIO"]}},
+  {"names": [
+    "settimeofday", "stime", "clock_settime", "clock_settime64"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_TIME"]}},
+  {"names": [
+    "vhangup"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_TTY_CONFIG"]}},
+  {"names": [
+    "get_mempolicy", "mbind", "set_mempolicy", "set_mempolicy_home_node"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYS_NICE"]}},
+  {"names": [
+    "syslog"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_SYSLOG"]}},
+  {"names": [
+    "bpf"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_BPF"]}},
+  {"names": [
+    "perf_event_open"
+   ],
+   "action": "SCMP_ACT_ALLOW",
+   "includes": {"caps": ["CAP_PERFMON"]}},
+  {"names": [
+    "chroot", "clone", "clone3", "fsconfig", "fsmount", "fsopen", "fspick", "mount",
+    "mount_setattr", "move_mount", "open_tree", "pivot_root", "setdomainname", "sethostname",
+    "setns", "umount", "umount2", "unshare"
+   ],
+   "action": "SCMP_ACT_ALLOW"}
+ ]
+}
+"@
+
+# The docker CLI reads the file and sends its contents, so it lives on this
+# machine. Rewritten every time: it is a cache. Returns the path, or ''.
+function Write-SeccompProfile {
+    $dir = Get-StateDirPath
+    $file = Join-Path $dir "seccomp-nested-$SandboxVersion.json"
+    try {
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+        $tmp = "$file.tmp$([System.IO.Path]::GetRandomFileName())"
+        $text = ($SeccompProfile -replace "`r`n", "`n") + "`n"
+        [System.IO.File]::WriteAllBytes($tmp, [System.Text.UTF8Encoding]::new($false).GetBytes($text))
+        Move-Item -LiteralPath $tmp -Destination $file -Force
+        return $file
+    } catch { return '' }
+}
+
+function Test-ImageHasApptainer {
+    $v = (& docker image inspect -f '{{index .Config.Labels "sandbox.apptainer"}}' $Image 2>$null | Out-String).Trim()
+    return ($LASTEXITCODE -eq 0 -and [bool]$v)
+}
+
+# Start a container with the given options plus the session's hardening, and
+# do in it what Apptainer does: a user namespace mapped to root, with a mount
+# namespace and a PID namespace with its own /proc inside it. Returns @{ Ok = $bool; Error = "the last line" }.
+# See Invoke-GpuProbe for why stderr lines are read through Exception.Message.
+function Invoke-NestProbe {
+    param([string[]]$Options)
+    $ok = $false
+    try {
+        $lines = @(& docker run --rm @Options --cap-drop=ALL --security-opt=no-new-privileges `
+                       $Image unshare -Urpfm --mount-proc true 2>&1 | ForEach-Object {
+                           if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
+                       })
+        $ok = ($LASTEXITCODE -eq 0)
+    } catch { $lines = @($_.Exception.Message) }
+    $lines = @($lines | ForEach-Object { $_ -split "`r?`n" } |
+               Where-Object { $_.Trim() -and $_ -notlike "Run 'docker run --help'*" })
+    $err = ''
+    if (-not $ok -and $lines.Count -gt 0) { $err = $lines[-1].Trim() }
+    return @{ Ok = $ok; Error = $err }
+}
+
+# Works out the options a session needs. Returns @{ Ok; Args; Error; Why;
+# AppArmor }, where Why is fuse | apparmor | apparmor-custom | other. Shared by
+# the launch (which refuses) and by doctor (which reports).
+function Resolve-NestArgs {
+    $r = @{ Ok = $false; Args = @(); Error = ''; Why = 'other'; AppArmor = '' }
+    $file = Write-SeccompProfile
+    if (-not $file) {
+        $r.Error = "could not write the seccomp profile under $(Get-StateDirPath)"
+        return $r
+    }
+    $base = @("--security-opt=seccomp=$file", '--security-opt=systempaths=unconfined', '--device=/dev/fuse')
+
+    $secopts = (& docker info --format '{{.SecurityOptions}}' 2>$null | Out-String)
+    if ($secopts -notmatch 'name=apparmor') {
+        $p = Invoke-NestProbe $base
+        if ($p.Ok) { $r.Ok = $true; $r.Args = $base; return $r }
+        $r.Error = $p.Error
+        if ($p.Error -like '*/dev/fuse*') { $r.Why = 'fuse' }
+        return $r
+    }
+
+    $custom = [bool]$env:SANDBOX_APPARMOR_PROFILE
+    $profileName = if ($custom) { $env:SANDBOX_APPARMOR_PROFILE } else { $ApparmorProfileDefault }
+    $p = Invoke-NestProbe ($base + @("--security-opt=apparmor=$profileName"))
+    if ($p.Ok) {
+        $r.Ok = $true; $r.AppArmor = $profileName
+        $r.Args = $base + @("--security-opt=apparmor=$profileName")
+        return $r
+    }
+    $r.Error = $p.Error
+    if ($p.Error -like '*/dev/fuse*') { $r.Why = 'fuse'; return $r }
+    # A profile asked for by name is the answer or it is not.
+    if ($custom) { $r.Why = 'apparmor-custom'; return $r }
+    # Without Ubuntu's restriction no profile is needed, only to step out of
+    # docker-default.
+    $p = Invoke-NestProbe ($base + @('--security-opt=apparmor=unconfined'))
+    if ($p.Ok) {
+        $r.Ok = $true; $r.AppArmor = 'unconfined'; $r.Error = ''
+        $r.Args = $base + @('--security-opt=apparmor=unconfined')
+        return $r
+    }
+    $r.Error = $p.Error
+    $r.Why = if ($p.Error -like '*/dev/fuse*') { 'fuse' } else { 'apparmor' }
+    return $r
+}
+
+function Get-NestArgs {
+    # Always an array, never $null (see Get-GitEnvArgs).
+    $nestArgs = @()
+    if (-not $script:SandboxApptainer) { return ,$nestArgs }
+    $r = Resolve-NestArgs
+    if (-not $r.Ok) {
+        $reason = if ($r.Error) { $r.Error } else { 'the probe container failed without saying why' }
+        Write-Note "--sandbox-apptainer: docker could not start a session that can run Apptainer:"
+        Write-Note "  $reason"
+        switch ($r.Why) {
+            'fuse' {
+                Write-Note "  The docker daemon's host has no /dev/fuse, which Apptainer needs to mount"
+                Write-Note "  an image. Is Docker Desktop on its WSL 2 backend?"
+            }
+            'apparmor-custom' {
+                Write-Note "  SANDBOX_APPARMOR_PROFILE names `"$($env:SANDBOX_APPARMOR_PROFILE)`". Is it loaded on the docker"
+                Write-Note "  daemon's host (sudo aa-status), and does it allow user namespaces?"
+            }
+            'apparmor' {
+                Write-Note "  AppArmor on the docker daemon's host does not let a container create user"
+                Write-Note "  namespaces (Ubuntu 23.10 and later). Allow it for the sandbox by loading"
+                Write-Note "  this profile there, once, as root. It survives reboots:"
+                foreach ($line in @(
+                    '',
+                    "sudo tee /etc/apparmor.d/$ApparmorProfileDefault >/dev/null <<'EOF'",
+                    'abi <abi/4.0>,',
+                    'include <tunables/global>',
+                    '',
+                    "profile $ApparmorProfileDefault flags=(unconfined) {",
+                    '  userns,',
+                    '}',
+                    'EOF',
+                    "sudo apparmor_parser -r /etc/apparmor.d/$ApparmorProfileDefault",
+                    '')) { [Console]::Error.WriteLine($line) }
+                Write-Note "  Then start the session again."
+            }
+            default {
+                Write-Note "  User namespaces may be switched off on the docker daemon's host."
+            }
+        }
+        exit 1
+    }
+    if (-not (Test-ImageHasApptainer)) {
+        Write-Note "--sandbox-apptainer: this image has no Apptainer in it. Add it with:"
+        Write-Note "  & ([scriptblock]::Create((irm $RawBase/install/$Agent.ps1))) -WithApptainer"
+    }
+    Write-Note "--sandbox-apptainer: this session can create user namespaces and mount"
+    Write-Note "  inside them, so Apptainer runs. The container is still the boundary,"
+    Write-Note "  but more of the host's kernel is reachable from inside it."
+    $nestArgs = @($r.Args)
+    return ,$nestArgs
+}
+
+function Invoke-Container {
+    param([string[]]$Passthrough)
+    $profilePart = if ($script:SandboxProfile) { "-$($script:SandboxProfile)" } else { '' }
+    $name = "$Agent-$(Get-User)-$(Get-ProjectSlug)$profilePart-$([DateTimeOffset]::Now.ToUnixTimeSeconds())"
+    $workdir = Get-ContainerWorkdir
+    # --init puts docker-init (tini) at PID 1, so processes orphaned inside the
+    # container are reaped. With the agent at PID 1 they stayed zombies, since
+    # neither Claude Code nor node reaps children it did not spawn.
+    $dockerArgs = @(
+        'run', '-it', '--rm', '--init',
+        '--name', $name,
+        '-v', "$(Get-HostWorkdir):$workdir",
+        '-w', $workdir
+    ) + $MountArgs + @($script:HostMountArgs) + @(Get-GitEnvArgs) + @(Get-GpuArgs) + @(Get-NestArgs) + @(
+        '--cap-drop=ALL',
+        '--security-opt=no-new-privileges',
+        $Image, $AgentBin
+    ) + $Passthrough
+    & docker @dockerArgs
+    exit $LASTEXITCODE
+}
+
+# Overridden by codex-sandbox.ps1, which has no self-updater to lean on.
+function Invoke-PreRun { }
+
+# --- listing and deleting logins ---------------------------------------------
+# Who a config volume is logged in as, in the agent's own words: it is asked,
+# in a container with that volume mounted, and what it prints is passed on.
+# Each launcher supplies the command by overriding Get-ProfileLoginStatus.
+function Get-ProfileLoginStatus { param([string]$Volume) return @() }
+
+function Show-OneProfile {
+    param([string]$Name, [string]$Volume)
+    Write-Host ("  {0,-14} {1}" -f $Name, $Volume)
+    & docker volume inspect $Volume 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "                 no volume yet: never used"
+        return
+    }
+    $lines = @(Get-ProfileLoginStatus $Volume | ForEach-Object { "$_".TrimEnd() } | Where-Object { $_ })
+    if ($lines.Count -eq 0) { $lines = @('could not be determined') }
+    elseif ($lines[0] -clike 'Not logged in*') { $lines = @('not logged in') }
+    foreach ($l in $lines) { Write-Host "                 $l" }
+}
+
+function Show-Profiles {
+    Assert-Image
+    Write-Host "$AgentName logins for $(Get-User)"
+    Show-OneProfile 'default' "$Agent-config-$(Get-User)"
+    foreach ($name in (Get-ProfileNames)) {
+        Show-OneProfile $name "$Agent-profile-$name-$(Get-User)"
+    }
+    Write-Host ''
+    Write-Host 'Use one with --sandbox-profile NAME; remove one with --sandbox-delete-profile NAME.'
+}
+
+# Deleting a profile deletes a login, and whatever settings were made under
+# it, for good. So it asks, and with no terminal to ask on it wants --yes
+# rather than guessing either way.
+function Remove-Profile {
+    param([string]$Name, [string]$Yes)
+    if (-not $Name) { Stop-Launcher "--sandbox-delete-profile needs a name" }
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        Stop-Launcher "docker is not installed or not on PATH — see $RepoUrl"
+    }
+    if ($Name -ceq 'default') {
+        Write-Note "the default login is not a profile, and is not deleted this way"
+        if ($script:SharedDirs) { Write-Note "  (its volume also holds what every login shares: $($script:SharedDirs -join ' '))" }
+        Stop-Launcher "  to remove the sandbox and every login: the installer's -Uninstall -Purge"
+    }
+    if (-not (Test-ProfileName $Name)) { Stop-Launcher "`"$Name`" is not a profile name" }
+    $vol = "$Agent-profile-$Name-$(Get-User)"
+    & docker volume inspect $vol 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Note "there is no profile called $Name"
+        Stop-Launcher "  $LauncherName --sandbox-list-profiles shows the ones there are"
+    }
+    if ($Yes -cne '--yes') {
+        Write-Note "this deletes the $AgentName login `"$Name`": its account, and the settings and"
+        Write-Note "  plugins set up under it (volume $vol)."
+        if ($script:SharedDirs) { Write-Note "  Project memory and session history are shared by every login, and are kept." }
+        if ([Console]::IsInputRedirected) { Stop-Launcher "  not deleting without being asked to: add --yes" }
+        $reply = Read-Host 'sandbox: delete it? [y/N]'
+        if ($reply -notmatch '^(y|yes)$') { Write-Note 'kept'; exit 1 }
+    }
+    $out = (& docker volume rm $vol 2>&1 |
+        ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } } |
+        Out-String).Trim()
+    if ($LASTEXITCODE -eq 0) { Write-Note "deleted profile $Name"; exit 0 }
+    if ($out) { [Console]::Error.WriteLine($out) }
+    Stop-Launcher "could not delete $vol — is a session still running under that profile?"
+}
+
+function Show-Doctor {
+    Write-Host "$AgentName sandbox — doctor"
+    Write-Host "  launcher version    $SandboxVersion"
+    Write-Host "  user                $(Get-User)"
+    Write-Host "  login profile       $(if ($script:SandboxProfile) { $script:SandboxProfile } else { 'default' })"
+    Write-Host "  project mount       $(Get-HostWorkdir) -> $(Get-ContainerWorkdir)"
+    # What --sandbox-ro or --sandbox-rw would mount, or why it would refuse.
+    # Reported, never fatal.
+    foreach ($m in @(@{ Mode = 'ro'; Label = 'read-only mount '; Paths = $script:ReadOnlyPaths },
+                     @{ Mode = 'rw'; Label = 'read-write mount'; Paths = $script:ReadWritePaths })) {
+        foreach ($given in $m.Paths) {
+            $src = Resolve-HostPath $given
+            if (-not $src) { Write-Host "  $($m.Label)    $given REFUSED — does not exist"; continue }
+            $reason = Get-HostMountReason $m.Mode $src
+            if ($reason) { Write-Host "  $($m.Label)    $given REFUSED — $reason"; continue }
+            $note = Get-HostMountNote $m.Mode $src
+            if ($note) { Write-Host "  $($m.Label)    $src -> $(ConvertTo-ContainerPath $src) ($note)" }
+            else { Write-Host "  $($m.Label)    $src -> $(ConvertTo-ContainerPath $src)" }
+        }
+    }
+
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+        Write-Host "  docker              NOT INSTALLED"; return
+    }
+    & docker info 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Host "  docker              UNREACHABLE"; return }
+    Write-Host "  docker              ok"
+
+    & docker image inspect $Image 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        $built = (& docker image inspect -f '{{index .Config.Labels "sandbox.installer_version"}}' $Image 2>&1 | Out-String).Trim()
+        Write-Host "  image               $Image"
+        Write-Host "  image built by      installer v$built"
+    } else {
+        Write-Host "  image               MISSING ($Image)"
+    }
+
+    # Whether a session would get a GPU, probed whatever the host gate says.
+    & docker image inspect $Image 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        $probe = Invoke-GpuProbe
+        if ($probe.Names) {
+            if ($script:SandboxNoGpu) { Write-Host "  gpu                 $($probe.Names) — left out, SANDBOX_NO_GPU is set" }
+            elseif ($script:SandboxGpu -or (Test-NvidiaOnHost)) { Write-Host "  gpu                 $($probe.Names) — passed through" }
+            else {
+                Write-Host "  gpu                 $($probe.Names) — the daemon has it but this host shows no"
+                Write-Host "                      NVIDIA driver, so pass it with --sandbox-gpu"
+            }
+        } elseif (Test-NvidiaOnHost) {
+            Write-Host "  gpu                 an NVIDIA driver is on this host, but docker cannot pass it"
+            Write-Host "                      through ($($probe.Error)) — is Docker Desktop on its WSL 2 backend?"
+        } else {
+            Write-Host "  gpu                 none"
+        }
+    }
+
+    # Whether --sandbox-apptainer would work, and whether there is an Apptainer
+    # for it to run. Probed whether or not the flag was given.
+    & docker image inspect $Image 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        if (Test-ImageHasApptainer) { Write-Host "  apptainer in image  yes" }
+        else { Write-Host "  apptainer in image  no — re-run the installer with -WithApptainer to add it" }
+        $nest = Resolve-NestArgs
+        if ($nest.Ok) {
+            if (-not $nest.AppArmor) { Write-Host "  nested containers   ok — run Apptainer with --sandbox-apptainer" }
+            elseif ($nest.AppArmor -eq 'unconfined') { Write-Host "  nested containers   ok (AppArmor: unconfined) — run Apptainer with --sandbox-apptainer" }
+            else { Write-Host "  nested containers   ok (AppArmor profile $($nest.AppArmor)) — run Apptainer with --sandbox-apptainer" }
+        } else {
+            $reason = if ($nest.Error) { $nest.Error } else { 'the probe failed without saying why' }
+            Write-Host "  nested containers   UNAVAILABLE ($reason)"
+            switch ($nest.Why) {
+                'fuse'            { Write-Host "                      the docker host has no /dev/fuse" }
+                'apparmor'        { Write-Host "                      AppArmor needs a profile loaded once, as root; a launch"
+                                    Write-Host "                      with --sandbox-apptainer prints the commands" }
+                'apparmor-custom' { Write-Host "                      is the profile in SANDBOX_APPARMOR_PROFILE loaded? (sudo aa-status)" }
+                default           { Write-Host "                      are user namespaces switched off on the docker host?" }
+            }
+        }
+    }
+
+    foreach ($v in $Volumes) {
+        & docker volume inspect $v 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) { Write-Host "  volume $v ok" }
+        elseif ($script:SandboxProfile -and $v -eq $ConfigVol) {
+            Write-Host "  volume $v not created yet — the first launch under this profile does it"
+        }
+        else { Write-Host "  volume $v MISSING" }
+    }
+
+    # What every login of this agent has in common, and where it is kept.
+    # Reported for the default login too: it is the one whose volume holds it.
+    if ($script:SharedDirs) {
+        if (Test-DockerSubpath) {
+            Write-Host "  shared by logins    $($script:SharedDirs -join ' ')"
+            Write-Host "                      kept in $($script:StoreVol), whichever login is used"
+        } else {
+            $api = Get-DockerApiVersion
+            if (-not $api) { $api = 'unknown' }
+            Write-Host "  shared by logins    not possible here: it needs Docker Engine 26 (API $($script:DockerSubpathApi)),"
+            Write-Host "                      and this docker speaks API $api. --sandbox-profile will"
+            Write-Host "                      refuse to start; the default login is unaffected"
+        }
+    }
+
+    # Every other login this user has for this agent, so that a profile made
+    # by a typo, or one no longer wanted, can be seen and removed.
+    $active = if ($script:SandboxProfile) { $script:SandboxProfile } else { 'default' }
+    $others = @((Get-ProfileNames) | Where-Object { $_ -cne $active })
+    if ($others.Count -gt 0) {
+        Write-Host "  other profiles      $($others -join ' ') (--sandbox-profile NAME)"
+        Write-Host "                      --sandbox-list-profiles shows who each is logged in as;"
+        Write-Host "                      --sandbox-delete-profile NAME removes one"
+    }
+
+    # State recorded before the mount mirrored the host path is pooled under one
+    # directory named for the old fixed mount. Nothing can attribute any of it
+    # back to a project, so it is reported, never migrated.
+    if ($Agent -eq 'claude') {
+        & docker image inspect $Image 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            & docker run --rm --user 0:0 -v "${ConfigVol}:/v" $Image sh -c 'test -d /v/projects/-workspace' 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                Write-Host "  legacy state        projects/-workspace holds sessions and memory recorded"
+                Write-Host "                      before the mount mirrored the host path, pooled across"
+                Write-Host "                      every project. Nothing is lost; list it with:"
+                Write-Host "                        docker run --rm -v ${ConfigVol}:/v $Image ls /v/projects"
+            }
+        }
+    }
+
+    $manifest = Join-Path (Get-StateDirPath) "$Agent.manifest"
+    if (Test-Path -LiteralPath $manifest) { Write-Host "  manifest            $manifest" }
+    else { Write-Host "  manifest            missing (installed by hand?)" }
+
+    # Availability only — the credential itself is never printed.
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        Write-Host "  git                 NOT INSTALLED on this host"
+    } else {
+        $n = Get-GitConfigValue 'user.name'
+        $e = Get-GitConfigValue 'user.email'
+        if ($n -or $e) {
+            $nn = if ($n) { $n } else { '?' }
+            $ee = if ($e) { $e } else { '?' }
+            Write-Host "  git identity        $nn <$ee>"
+        } else {
+            Write-Host "  git identity        NONE configured — commits will fail"
+        }
+        $gitHosts = Get-GitOriginHosts
+        if ($gitHosts.Count -eq 0) {
+            if ($script:GitHostsBelow) {
+                Write-Host "  git credential      no https remote here or in a repository directly below"
+            } else {
+                Write-Host "  git credential      no https remote here"
+            }
+        }
+        $below = if ($script:GitHostsBelow) { ' (a repository below this directory)' } else { '' }
+        foreach ($gitHost in $gitHosts) {
+            if ((Get-GitCredential $gitHost).Count -eq 2) {
+                Write-Host "  git credential      available for $gitHost$below — forward with --sandbox-git"
+            } else {
+                Write-Host "  git credential      none stored for $gitHost$below"
+            }
+        }
+    }
+
+    try {
+        if ($env:SANDBOX_FAKE_UPSTREAM -eq 'fail') { return }
+        $latest = if ($env:SANDBOX_FAKE_UPSTREAM) { $env:SANDBOX_FAKE_UPSTREAM }
+                  else { ("$(Invoke-RestMethod -Uri "$RawBase/VERSION" -TimeoutSec 3 -ErrorAction Stop)".Trim() -split "`n")[0].Trim() }
+        if ($latest -and (Compare-SandboxVersion $latest $SandboxVersion) -gt 0) {
+            Write-Host "  upstream            v$latest available — $LauncherName --sandbox-upgrade"
+        } elseif ($latest) {
+            Write-Host "  upstream            up to date"
+        }
+    } catch { }
+}
+
+function Invoke-Upgrade {
+    param([string[]]$Passthrough)
+    Write-Note "fetching the latest installer from $RawBase"
+    $script = Invoke-RestMethod -Uri "$RawBase/install/$Agent.ps1"
+    & ([scriptblock]::Create($script)) @Passthrough
+    exit $LASTEXITCODE
+}
+
+function Show-LauncherUsage {
+    Write-Host @"
+$LauncherName — run $AgentName sandboxed in the current directory (v$SandboxVersion)
+
+  $LauncherName [agent arguments...]
+
+Everything is passed through to $AgentBin untouched, except these flags,
+which are only recognised in first position:
+
+  --sandbox-git [args...]            also forward a git credential (see below)
+  --sandbox-gpu [args...]            require an NVIDIA GPU; refuse to start without one
+  --sandbox-no-gpu [args...]         leave the GPU out, even when there is one
+  --sandbox-apptainer [args...]      let Apptainer run inside the session (see below)
+  --sandbox-ro PATH [args...]        also mount PATH read-only, repeatable (see below)
+  --sandbox-rw PATH [args...]        also mount PATH read-write, repeatable (see below)
+  --sandbox-profile NAME [args...]   use the login called NAME, not the default (see below)
+  --sandbox-list-profiles            list the logins, and who each is logged in as
+  --sandbox-delete-profile NAME      delete a profile and the login in it (asks; --yes to skip)
+  --sandbox-doctor                   report on image, volumes and versions
+  --sandbox-upgrade [installer opts] re-run the installer to update
+  --sandbox-version                  print the sandbox version
+  --sandbox-help                     this message
+
+Your git name and email are always passed through, so the agent can commit.
+--sandbox-git additionally forwards a credential for the origin remote's host,
+so it can push. That credential is scoped to that one host, but within it the
+token's own permissions apply — prefer a fine-grained one. Started in a
+directory that is not a repository, it looks at the repositories directly
+below instead, and forwards one credential for each host they push to.
+
+An NVIDIA GPU is passed through automatically when Windows has the NVIDIA
+driver and Docker Desktop (on its WSL 2 backend) can hand the GPU over; the
+launch names it. The agent gets the driver and nvidia-smi, not a CUDA toolkit:
+PyTorch and the like bring their own. It keeps the sandbox's boundary, but
+widens the kernel surface the agent reaches and lets it use GPU time and
+memory. --sandbox-no-gpu leaves it out. --sandbox-gpu asks Docker even when
+no driver shows here, and refuses to start without a GPU.
+
+--sandbox-apptainer lets the agent run Apptainer containers inside the
+session. It allows what unprivileged Apptainer needs and a stock container is
+denied: creating user namespaces, mounting inside them, /dev/fuse, and a
+/proc that Docker has not partly hidden. The sandbox stays the boundary, with
+the same dropped capabilities, but more of the kernel is reachable from
+inside it, so it is opt-in. Apptainer itself is
+in the image only if the installer was run with -WithApptainer.
+
+--sandbox-ro PATH (or --sandbox-ro=PATH) mounts a host directory or file into
+the session read-only, at the same path it has on the host (C:\data becomes
+/mnt/c/data, like the project). Repeat it for more. Relative paths resolve
+against the current directory. Refused: a path that does not exist, a system
+path, the project itself, and your home directory or anything above it:
+read-only is not confidentiality, and egress is open. A path inside the
+project works, and pins that part of the project read-only. A directory
+containing the project works too, with a warning: the project inside it stays
+writable, and everything else under it becomes readable.
+
+--sandbox-rw PATH (or --sandbox-rw=PATH) mounts a host directory or file
+read-write, the same way. It refuses everything --sandbox-ro does, and also
+every hidden entry directly in your home (.ssh, .config, ...), ~/Library and
+~/AppData: your host runs code from there at login, so a writable mount would
+let the agent out of the sandbox. A path given to both flags is refused. A
+directory containing the project works, with a warning: everything under it
+becomes writable.
+
+--sandbox-profile NAME (or --sandbox-profile=NAME) runs the session under a
+second login. Each profile is its own config volume, so it has its own
+account, settings and plugins, kept from one launch to the next and never
+copied from another login. A name not used before starts a new, logged-out
+profile, and the launch says so. Names are lowercase letters, digits and _,
+at most 32 characters. "default" is the login used when no profile is named.
+--sandbox-doctor lists the profiles.
+
+Claude Code logins share what is recorded per project: memory, session
+history, file checkpoints and plans. A directory therefore has one memory,
+whichever login opens it. That is kept in the default login's volume, and
+mounting it into a profile needs Docker Engine 26 or later; on an older one a
+Claude profile refuses to start. Codex logins share nothing.
+
+There is no --sandbox-tmux on native Windows; for detachable sessions, run
+the sandbox from WSL instead (see WINDOWS.md, Route A). Nor is there a
+--sandbox-docker: Docker Desktop's daemon cannot resolve this container's
+/mnt/c/... paths, so bind mounts made inside the session would be empty. That
+route works from WSL2 too.
+
+The project is mounted inside the container at the same path it has on the
+host (C:\Users\you\repo becomes /mnt/c/Users/you/repo), so each project keeps
+its own agent memory, session history and approvals. SANDBOX_WORKDIR overrides
+that if you need the old fixed path.
+
+Environment:
+  SANDBOX_NO_UPDATE_CHECK=1   never check upstream for a newer sandbox
+  SANDBOX_NO_GIT=1            pass no git identity or credential at all
+  SANDBOX_GIT=1               same as --sandbox-git
+  SANDBOX_GPU=1               same as --sandbox-gpu
+  SANDBOX_NO_GPU=1            same as --sandbox-no-gpu
+  SANDBOX_APPTAINER=1         same as --sandbox-apptainer
+  SANDBOX_PROFILE=NAME        same as --sandbox-profile NAME; the flag wins,
+                              and --sandbox-profile default overrides it
+  SANDBOX_APPARMOR_PROFILE=N  with --sandbox-apptainer, the AppArmor profile to
+                              run under, if not the default sandbox-userns
+  SANDBOX_WORKDIR=/workspace  mount the project at this fixed path instead
+                              (its agent state is then shared with every
+                              other project run the same way)
+"@
+}
+
+function Invoke-LauncherMain {
+    $rest = @($args)
+    # Consumed before the dispatch below, so the flags compose in any order and
+    # still only count at the front: the loop stops at the first argument that
+    # is not one of them, and everything after reaches the agent untouched.
+    $script:SandboxGit = [bool]$env:SANDBOX_GIT
+    $script:SandboxGpu = [bool]$env:SANDBOX_GPU
+    $script:SandboxNoGpu = [bool]$env:SANDBOX_NO_GPU
+    $script:SandboxApptainer = [bool]$env:SANDBOX_APPTAINER
+    $script:ReadOnlyPaths = @()
+    $script:ReadWritePaths = @()
+    $script:SandboxProfile = "$env:SANDBOX_PROFILE"
+    while ($rest.Count -gt 0) {
+        $a = $rest[0]
+        if ($a -eq '--sandbox-git') {
+            $script:SandboxGit = $true
+            $rest = @($rest | Select-Object -Skip 1)
+        } elseif ($a -eq '--sandbox-gpu') {
+            # Each GPU flag clears the other, so the flag overrides the
+            # opposite setting in the environment.
+            $script:SandboxGpu = $true; $script:SandboxNoGpu = $false
+            $rest = @($rest | Select-Object -Skip 1)
+        } elseif ($a -eq '--sandbox-no-gpu') {
+            $script:SandboxNoGpu = $true; $script:SandboxGpu = $false
+            $rest = @($rest | Select-Object -Skip 1)
+        } elseif ($a -eq '--sandbox-apptainer') {
+            $script:SandboxApptainer = $true
+            $rest = @($rest | Select-Object -Skip 1)
+        } elseif ($a -eq '--sandbox-ro') {
+            if ($rest.Count -lt 2) { Stop-Launcher "--sandbox-ro needs a path" }
+            $script:ReadOnlyPaths += $rest[1]
+            $rest = @($rest | Select-Object -Skip 2)
+        } elseif ($a -like '--sandbox-ro=*') {
+            $script:ReadOnlyPaths += $a.Substring(13)
+            $rest = @($rest | Select-Object -Skip 1)
+        } elseif ($a -eq '--sandbox-rw') {
+            if ($rest.Count -lt 2) { Stop-Launcher "--sandbox-rw needs a path" }
+            $script:ReadWritePaths += $rest[1]
+            $rest = @($rest | Select-Object -Skip 2)
+        } elseif ($a -like '--sandbox-rw=*') {
+            $script:ReadWritePaths += $a.Substring(13)
+            $rest = @($rest | Select-Object -Skip 1)
+        } elseif ($a -eq '--sandbox-profile') {
+            # An empty name on the command line is a mistake, not a request
+            # for the default login; only the environment may be empty.
+            if ($rest.Count -lt 2 -or -not $rest[1]) { Stop-Launcher "--sandbox-profile needs a name" }
+            $script:SandboxProfile = "$($rest[1])"
+            $rest = @($rest | Select-Object -Skip 2)
+        } elseif ($a -like '--sandbox-profile=*') {
+            if ($a.Length -le 18) { Stop-Launcher "--sandbox-profile needs a name" }
+            $script:SandboxProfile = $a.Substring(18)
+            $rest = @($rest | Select-Object -Skip 1)
+        } elseif ($a -eq '--sandbox-docker') {
+            # There is no Docker-out-of-Docker on this route. Docker Desktop's
+            # daemon runs in a Linux VM that cannot resolve this container's
+            # /mnt/c/... paths, so a bind mount issued from inside the session
+            # would silently mount an empty directory instead of the project —
+            # a wrong answer, not an error. Under WSL2 the daemon and the
+            # container agree on paths, and it works.
+            Write-Note "--sandbox-docker is not supported on native Windows."
+            Write-Note "  Docker Desktop's daemon runs in a Linux VM that cannot resolve this"
+            Write-Note "  container's /mnt/c/... paths, so bind mounts made inside the session"
+            Write-Note "  would silently be empty. Run the sandbox from WSL2 instead, where the"
+            Write-Note "  daemon and the container agree on paths — see WINDOWS.md, Route A."
+            exit 1
+        } else { break }
+    }
+    if ($env:SANDBOX_DOCKER) {
+        Write-Note "SANDBOX_DOCKER is set, but is ignored on native Windows; see WINDOWS.md"
+    }
+    # Only the environment can set both; neither reading is safe to guess.
+    if ($script:SandboxGpu -and $script:SandboxNoGpu) {
+        Stop-Launcher "SANDBOX_GPU and SANDBOX_NO_GPU are both set; pick one"
+    }
+
+    # "default" names the login that has no name, so that the flag can undo a
+    # SANDBOX_PROFILE set in the environment.
+    if ($script:SandboxProfile -ceq 'default') { $script:SandboxProfile = '' }
+    if ($script:SandboxProfile -and -not (Test-ProfileName $script:SandboxProfile)) {
+        Write-Note "`"$($script:SandboxProfile)`" is not a usable profile name"
+        Stop-Launcher "  use lowercase letters, digits and _, starting with a letter or digit, at most 32 characters"
+    }
+    # Only now are the volumes known: the profile decides the config volume.
+    Set-AgentVolumes
+
+    $first = if ($rest.Count -gt 0) { $rest[0] } else { '' }
+    switch ($first) {
+        '--sandbox-help'    { Show-LauncherUsage; exit 0 }
+        '--sandbox-version' { Write-Host $SandboxVersion; exit 0 }
+        '--sandbox-doctor'  { Show-Doctor; exit 0 }
+        '--sandbox-list-profiles' { Show-Profiles; exit 0 }
+        '--sandbox-delete-profile' {
+            $n = if ($rest.Count -gt 1) { "$($rest[1])" } else { '' }
+            $y = if ($rest.Count -gt 2) { "$($rest[2])" } else { '' }
+            Remove-Profile -Name $n -Yes $y
+        }
+        '--sandbox-upgrade' { Invoke-Upgrade -Passthrough @($rest | Select-Object -Skip 1) }
+    }
+    # Resolve and refuse before anything slow or stateful (the image check, a
+    # Codex rebuild): a bad path should fail at the prompt.
+    $script:HostMountArgs = @(Get-HostMountArgs)
+    Assert-DockerAndImage
+    Test-SandboxUpdate
+    Invoke-PreRun
+    Invoke-Container -Passthrough $rest
+}
+
+$Image = "codex-sandbox-$(Get-User)"
+
+# Called by Invoke-LauncherMain once it knows the login profile: the config
+# volume is the login, so --sandbox-profile picks a different one.
+function Set-AgentVolumes {
+    $script:ConfigVol = Get-ConfigVolumeName
+    $script:Volumes   = @($script:ConfigVol)
+    $script:MountArgs = @('-v', "$($script:ConfigVol):/home/agent/.codex")
+}
+
+function Get-ProfileLoginStatus {
+    param([string]$Volume)
+    return @(& docker run --rm --cap-drop=ALL --security-opt=no-new-privileges `
+        -v "${Volume}:/home/agent/.codex" $Image codex login status 2>&1 |
+        ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" } })
+}
+
+function Get-CodexSrcDir {
+    if ($env:CODEX_SANDBOX_SRC) { return $env:CODEX_SANDBOX_SRC }
+    $manifest = Join-Path (Get-StateDirPath) 'codex.manifest'
+    if (Test-Path -LiteralPath $manifest) {
+        foreach ($line in Get-Content -LiteralPath $manifest) {
+            if ($line -like 'src_dir=*') { return $line.Substring(8) }
+        }
+    }
+    return (Join-Path (Get-SandboxHomeDir) 'codex-sandbox')
+}
+
+# Codex has no self-updater, so the launcher is where updates happen: ask the
+# npm registry and rebuild only when the version actually changed, tracked by
+# an image label so an up-to-date launch does no work at all.
+function Invoke-PreRun {
+    $latest = ''
+    try {
+        if ($env:SANDBOX_FAKE_NPM -eq 'fail') { throw 'npm unreachable' }
+        elseif ($env:SANDBOX_FAKE_NPM) { $latest = $env:SANDBOX_FAKE_NPM }
+        else { $latest = "$((Invoke-RestMethod -Uri 'https://registry.npmjs.org/@openai/codex/latest' -TimeoutSec 5 -ErrorAction Stop).version)".Trim() }
+    } catch {
+        Write-Note "npm version check failed; running the existing image"
+        return
+    }
+    if (-not $latest) { return }
+
+    $current = (& docker image inspect -f '{{index .Config.Labels "codex_version"}}' $Image 2>&1 | Out-String).Trim()
+    if ($current -eq $latest) { return }
+
+    $src = Get-CodexSrcDir
+    if (-not (Test-Path -LiteralPath (Join-Path $src 'Dockerfile'))) {
+        Write-Note "Codex $latest is available but no Dockerfile at $src; running the existing image"
+        return
+    }
+
+    Write-Note "Codex $latest available (have: $(if ($current) { $current } else { 'none' })); rebuilding — this can take a minute..."
+    $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $src 'Dockerfile')).Hash.ToLower()
+    # An image the installer built with -WithApptainer keeps its Apptainer
+    # through this rebuild; the label is the record of that choice.
+    $apptainerArgs = @()
+    if (Test-ImageHasApptainer) {
+        $apptainerArgs = @('--build-arg', 'WITH_APPTAINER=1', '--label', 'sandbox.apptainer=1')
+    }
+    & docker build -q `
+        --build-arg "CODEX_VERSION=$latest" `
+        --label "codex_version=$latest" `
+        --label "sandbox.dockerfile_sha=$sha" `
+        --label "sandbox.installer_version=$SandboxVersion" `
+        @apptainerArgs `
+        -t $Image $src | Out-Null
+    if ($LASTEXITCODE -eq 0) { Write-Note "now on Codex $latest" }
+    else { Write-Note "rebuild failed; running the existing image" }
+}
+
+Invoke-LauncherMain @args
+'@
+$AssetShim = @'
+@echo off
+rem Shim so `codex-sandbox` works from cmd.exe and never trips execution policy.
+rem Installed by the agent-sandbox installer (v1.8.1).
+setlocal
+set "SANDBOX_PS1=%~dp0codex-sandbox.ps1"
+where pwsh >nul 2>nul
+if %ERRORLEVEL%==0 (
+  pwsh -NoProfile -ExecutionPolicy Bypass -File "%SANDBOX_PS1%" %*
+) else (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%SANDBOX_PS1%" %*
+)
+exit /b %ERRORLEVEL%
+'@
+$AssetConfigToml = @'
+# Codex autonomy inside the container. The container is the security
+# boundary, so Codex's own OS-level sandbox is turned off and approvals
+# are disabled. Seeded by the agent-sandbox installer (v1.8.1);
+# your edits here are preserved across upgrades.
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+'@
+
+$script:CodexVersion = ''
+
+function Invoke-AgentPreBuild {
+    Install-AssetIfAbsent (Join-Path $script:SrcDirPath 'config.toml') $AssetConfigToml | Out-Null
+    try {
+        if ($env:SANDBOX_FAKE_NPM -eq 'fail') { throw 'npm unreachable' }
+        elseif ($env:SANDBOX_FAKE_NPM) { $script:CodexVersion = $env:SANDBOX_FAKE_NPM }
+        else {
+            $script:CodexVersion = "$((Invoke-RestMethod -Uri 'https://registry.npmjs.org/@openai/codex/latest' -TimeoutSec 10 -ErrorAction Stop).version)".Trim()
+        }
+    } catch {
+        Warn 'could not reach the npm registry; building with CODEX_VERSION=latest'
+        $script:CodexVersion = ''
+    }
+    if (-not $script:CodexVersion) { return }
+    Info "pinning Codex $script:CodexVersion into the image"
+    # Re-running the installer is the documented upgrade path, so it has to
+    # cover the Codex release too — not just the Dockerfile.
+    if (Test-DockerImage $script:Image) {
+        $current = Get-ImageLabel $script:Image 'codex_version'
+        if ($current -and $current -ne $script:CodexVersion) {
+            $script:ForceBuild = $true
+            $script:ForceBuildReason = "Codex $current -> $script:CodexVersion"
+        }
+    }
+}
+
+function Get-AgentBuildArgs {
+    if (-not $script:CodexVersion) { return @() }
+    return @('--build-arg', "CODEX_VERSION=$script:CodexVersion", '--label', "codex_version=$script:CodexVersion")
+}
+
+# The failure this repo has hit most: a config.toml (or a whole volume) left
+# root-owned, after which Codex cannot open its state DB. Docker Desktop hides
+# ownership for Windows bind mounts, but named volumes are real Linux
+# filesystems, so this still matters on this route.
+function Invoke-AgentPostBuild {
+    $vol = "codex-config-$(Get-SandboxUser)"
+    if ($script:NoBuild -and -not (Test-DockerImage $script:Image)) {
+        Warn 'skipping config.toml seeding (no image available)'
+        return
+    }
+    $uid = Get-ImageAgentUid $script:Image
+    $cfg = Join-Path $script:SrcDirPath 'config.toml'
+
+    Step "Seeding config.toml into $vol"
+    & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image test -f /cfg/config.toml 2>&1 | Out-Null
+    $present = ($LASTEXITCODE -eq 0)
+
+    if ($script:Force -or -not $present) {
+        & docker run --rm --user 0:0 -v "${vol}:/cfg" -v "${cfg}:/src/config.toml:ro" `
+            $script:Image cp /src/config.toml /cfg/config.toml 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Warn "could not seed config.toml into $vol — Codex may prompt for approvals"
+            return
+        }
+        Ok 'seeded config.toml'
+    } else {
+        Info 'config.toml already present in the volume — left alone'
+    }
+
+    & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image chown -R "${uid}:${uid}" /cfg 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { Ok "volume contents owned by $uid (the image's agent user)" }
+    else { Warn "could not set ownership on $vol; see the troubleshooting notes in MANUAL.md" }
+}
+
+function Show-AgentCheckExtra {
+    $cfg = Join-Path $script:SrcDirPath 'config.toml'
+    if (Test-Path -LiteralPath $cfg) { Write-Host "  config.toml         present ($cfg)" }
+    else { Write-Host "  config.toml         missing" }
+    if (Test-DockerImage $script:Image) {
+        $v = Get-ImageLabel $script:Image 'codex_version'
+        if (-not $v) { $v = 'unknown (built without a pin)' }
+        Write-Host "  codex in image      $v"
+    }
+}
+
+function Remove-AgentExtra {
+    $cfg = Join-Path $script:SrcDirPath 'config.toml'
+    if (Test-Path -LiteralPath $cfg) { Remove-Item -LiteralPath $cfg -Force; Ok "removed $cfg" }
+}
+
+function Show-NextSteps {
+    Say ''
+    Say 'Next steps'
+    Write-PathStep
+    Say '  1. Log in once — device code, approve at chatgpt.com from any device:'
+    Say '       cd C:\code\some-project'
+    Say '       codex-sandbox login --device-auth'
+    Say ''
+    Say '  2. Daily use, from any project directory (no flag needed — autonomy'
+    Say '     comes from config.toml):'
+    Say '       codex-sandbox'
+    Say ''
+    Say '  codex-sandbox --sandbox-help    for the sandbox-specific flags'
+    Say "  $script:RepoUrl"
+}
+
+function Invoke-Main {
+    if ($Help)    { Show-Usage; exit 0 }
+    if ($Version) { Write-Host $script:InstallerVersion; exit 0 }
+
+    $script:Force      = [bool]$Force
+    $script:Yes        = [bool]$Yes
+    $script:Purge      = [bool]$Purge
+    $script:NoBuild    = [bool]$NoBuild
+    $script:NoPathEdit = [bool]$NoPathEdit
+    $script:Quiet      = [bool]$Quiet
+    $script:PathWasEdited = $false
+    $script:PrintPath = [bool]$PrintPath
+    $script:PathNeedsReload = $false
+    $script:PathExportLine = ''
+    $script:ForceBuild = $false
+    $script:ForceBuildReason = ''
+
+    $home_ = Get-SandboxHome
+    $script:BinDirPath = if ($Prefix) { $Prefix } else { Join-Path $home_ 'bin' }
+    $script:SrcDirPath = if ($SrcDir) { $SrcDir } else { Join-Path $home_ 'codex-sandbox' }
+    $script:Image      = "$script:ImageBasename-$(Get-SandboxUser)"
+    $script:WithApptainer = Resolve-Apptainer ([bool]$WithApptainer) ([bool]$WithoutApptainer)
+
+    if ($Check)     { exit (Invoke-Check) }
+    if ($Uninstall) { Invoke-Uninstall; exit 0 }
+    Invoke-Install
+}
+
+Invoke-Main

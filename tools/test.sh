@@ -7,6 +7,7 @@
 #   [unit]  src/lib/common.sh functions in isolation
 #   [intg]  the built installers and launchers against a scripted fake docker
 #   [e2e]   real docker: real images, real UIDs, real volumes
+#   [e2e-apptainer]  real apptainer: real images, real containers, the real proxy
 #
 # Tiers whose tools are missing are skipped loudly, never silently. Vendor the
 # tools first with tools/fetch-tools.sh (no root required).
@@ -23,14 +24,15 @@ cd "$ROOT" || exit 1
 
 FAILED=0
 SKIPPED=''
-RUN_TIERS='build lint unit intg e2e'
+ALL_TIERS='build lint unit intg e2e e2e-apptainer'
+RUN_TIERS=$ALL_TIERS
 NO_E2E=''
 
 for arg in "$@"; do
     case "$arg" in
         --no-e2e) NO_E2E=1 ;;
-        build|lint|unit|intg|e2e) [ "$RUN_TIERS" = 'build lint unit intg e2e' ] && RUN_TIERS=''; RUN_TIERS="$RUN_TIERS $arg" ;;
-        -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+        build|lint|unit|intg|e2e|e2e-apptainer) [ "$RUN_TIERS" = "$ALL_TIERS" ] && RUN_TIERS=''; RUN_TIERS="$RUN_TIERS $arg" ;;
+        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
         *) printf 'test: unknown argument: %s\n' "$arg" >&2; exit 64 ;;
     esac
 done
@@ -92,13 +94,17 @@ if wants lint; then
                  "$ROOT"/tests/fixtures/fakebin/wsl.exe \
                  "$ROOT"/tests/fixtures/fakebin/git \
                  "$ROOT"/tests/fixtures/fakebin/gh \
+                 "$ROOT"/tests/fixtures/fakebin/apptainer \
+                 "$ROOT"/tests/fixtures/fakebin/singularity \
                  "$ROOT"/.tmp/lint/claude-sandbox "$ROOT"/.tmp/lint/codex-sandbox; then
                 pass "shellcheck (installers, launchers, tools, fixtures)"
             else
                 bad "shellcheck reported findings"
             fi
             if shellcheck --severity=style --shell=bash \
-                 "$ROOT"/src/lib/common.sh "$ROOT"/src/assets/launcher-common.sh; then
+                 "$ROOT"/src/lib/common.sh "$ROOT"/src/lib/shared.sh \
+                 "$ROOT"/src/assets/launcher-common.sh \
+                 "$ROOT"/src/assets/launcher-apptainer.sh; then
                 pass "shellcheck (shared fragments)"
             else
                 bad "shellcheck reported findings in src/"
@@ -137,7 +143,13 @@ if wants lint; then
             \$env:PSModulePath = '$BIN/psmodules' + [IO.Path]::PathSeparator + \$env:PSModulePath
             if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) { exit 99 }
             Import-Module PSScriptAnalyzer
-            \$r = Invoke-ScriptAnalyzer -Path '$ROOT/install' -Recurse -Settings '$ROOT/tools/pssa-settings.psd1'
+            \$r = @(Invoke-ScriptAnalyzer -Path '$ROOT/install' -Recurse -Settings '$ROOT/tools/pssa-settings.psd1')
+            # Windows PowerShell 5.1 is refused, and has to be able to read the
+            # installers and the launchers to be told so: nothing in them may be
+            # syntax that 5.1 cannot parse. The sources, because the launchers
+            # are text inside the built installers.
+            \$old = @{ IncludeRules = @('PSUseCompatibleSyntax'); Rules = @{ PSUseCompatibleSyntax = @{ Enable = \$true; TargetVersions = @('5.1') } } }
+            \$r += @(Invoke-ScriptAnalyzer -Path '$ROOT/src/ps' -Recurse -Settings \$old)
             if (\$r) { \$r | Format-Table RuleName,Line,ScriptName,Message -AutoSize | Out-String -Width 200; exit 1 }
             exit 0"
         pssa_rc=$?
@@ -156,18 +168,27 @@ fi
 run_bats() {
     local label=$1 dir=$2
     if ! have bats; then skip "$label: bats not vendored (tools/fetch-tools.sh)"; return; fi
-    # Two guards, both learned the hard way:
+    # Two guards:
     #   </dev/null  — with stdin left as an inherited pipe, bats can finish every
     #                 test and then block instead of exiting.
     #   timeout     — and when it does block, an unguarded run wedges a CI job
     #                 until the six-hour limit. Fail loudly instead. `timeout`
-    #                 is GNU-only, so fall back to a plain run where it is absent.
+    #                 is GNU-only; where it is absent perl's alarm does, which
+    #                 every Mac has.
     local limit=${SANDBOX_TEST_TIMEOUT:-1800}
     local rc
     if have timeout; then
         timeout --foreground -k 30 "$limit" bats "$dir" </dev/null
         rc=$?
         if [ "$rc" -eq 124 ]; then
+            bad "$label: no result after ${limit}s — treating as failure"
+            return
+        fi
+    elif have perl; then
+        perl -e 'alarm shift; exec @ARGV or die "cannot run bats: $!\n"' "$limit" bats "$dir" </dev/null
+        rc=$?
+        # 128 and SIGALRM.
+        if [ "$rc" -eq 142 ]; then
             bad "$label: no result after ${limit}s — treating as failure"
             return
         fi
@@ -198,6 +219,26 @@ if wants e2e; then
         skip "e2e: no reachable docker daemon (on WSL, enable Docker Desktop's WSL integration)"
     else
         run_bats "e2e tests" "$ROOT/tests/e2e"
+    fi
+fi
+
+# Its own tier, and not more files in tests/e2e: the machines that have a
+# Docker daemon and the machines that have an Apptainer are mostly different
+# machines, and CI gives each a job of its own.
+if wants e2e-apptainer; then
+    head_of e2e-apptainer "real apptainer"
+    if [ -n "$NO_E2E" ]; then
+        skip "e2e-apptainer: --no-e2e given"
+    elif [ "$(uname -s)" != Linux ]; then
+        skip "e2e-apptainer: Apptainer runs on Linux only"
+    elif ! have apptainer || ! apptainer --version >/dev/null 2>&1; then
+        if [ -n "${SANDBOX_E2E_REQUIRE_APPTAINER_RUNTIME:-}" ]; then
+            bad "e2e-apptainer: apptainer is not installed, and SANDBOX_E2E_REQUIRE_APPTAINER_RUNTIME is set"
+        else
+            skip "e2e-apptainer: apptainer is not installed"
+        fi
+    else
+        run_bats "e2e tests against apptainer" "$ROOT/tests/e2e-apptainer"
     fi
 fi
 
