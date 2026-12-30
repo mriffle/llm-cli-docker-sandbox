@@ -160,3 +160,62 @@ path_within() {
     done
     return 1
 }
+
+# link_trail DIR NAME: where the name NAME in the directory DIR leads, a step
+# at a time as the kernel takes it, DIR being a physical path. Two lines for
+# every place on the way: `link` and each link that is met after the first,
+# by where it is; then `end` and where it all leads, by its physical name.
+# Where it cannot be followed to the end from here (a closed directory,
+# scratch space that is not mounted, a link to nothing): `end` and the rest
+# as the links write it, from the last place that could be reached.
+#
+# A link on the way is as good as the far end to whoever can write the
+# directory it is in: put another in its place, and a session's bind goes
+# there. And whoever deletes that directory cuts the way.
+link_trail() {
+    local at=$1 todo=$2 c t n=0
+    while [ -n "$todo" ]; do
+        c=${todo%%/*}
+        case "$todo" in */*) todo=${todo#*/} ;; *) todo='' ;; esac
+        case "$c" in
+            ''|.) continue ;;
+            ..) at=${at%/*}; [ -n "$at" ] || at=/; continue ;;
+        esac
+        if [ -L "${at%/}/$c" ]; then
+            [ "$n" -eq 0 ] || printf 'link\n%s\n' "${at%/}/$c"
+            n=$((n + 1))
+            # More links than a kernel follows lead nowhere.
+            [ "$n" -le 40 ] || return 0
+            t=$(readlink "${at%/}/$c") || return 0
+            case "$t" in /*) at=/ ;; esac
+            todo="$t${todo:+/$todo}"
+        elif [ -e "${at%/}/$c" ]; then
+            at="${at%/}/$c"
+        else
+            printf 'end\n%s\n' "${at%/}/$c${todo:+/$todo}"
+            return 0
+        fi
+    done
+    printf 'end\n%s\n' "$at"
+}
+
+# kept_beside STATE DIR NAME: what of the state directory STATE, other than the
+# login NAME, is kept in DIR or has DIR in it; 1 when nothing is. A login may be
+# a link to scratch space, and another a link into the same place: whoever
+# deletes the one there deletes the other. By link_trail, which enters
+# nothing: a session can close its own login's directory.
+kept_beside() {
+    local state=$1 dir=$2 home e far
+    home=$(unset CDPATH; cd -- "$state" 2>/dev/null && pwd -P) || home=$state
+    for e in "$state"/*; do
+        [ "${e##*/}" != "$3" ] || continue
+        [ -d "$e" ] || [ -L "$e" ] || continue
+        far=$(link_trail "$home" "${e##*/}" | tail -n 1)
+        [ -n "$far" ] || continue
+        if path_within "$far" "$dir" || path_within "$dir" "$far"; then
+            printf '%s' "$e"
+            return 0
+        fi
+    done
+    return 1
+}

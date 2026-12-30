@@ -250,6 +250,65 @@ path_within() {
     return 1
 }
 
+# link_trail DIR NAME: where the name NAME in the directory DIR leads, a step
+# at a time as the kernel takes it, DIR being a physical path. Two lines for
+# every place on the way: `link` and each link that is met after the first,
+# by where it is; then `end` and where it all leads, by its physical name.
+# Where it cannot be followed to the end from here (a closed directory,
+# scratch space that is not mounted, a link to nothing): `end` and the rest
+# as the links write it, from the last place that could be reached.
+#
+# A link on the way is as good as the far end to whoever can write the
+# directory it is in: put another in its place, and a session's bind goes
+# there. And whoever deletes that directory cuts the way.
+link_trail() {
+    local at=$1 todo=$2 c t n=0
+    while [ -n "$todo" ]; do
+        c=${todo%%/*}
+        case "$todo" in */*) todo=${todo#*/} ;; *) todo='' ;; esac
+        case "$c" in
+            ''|.) continue ;;
+            ..) at=${at%/*}; [ -n "$at" ] || at=/; continue ;;
+        esac
+        if [ -L "${at%/}/$c" ]; then
+            [ "$n" -eq 0 ] || printf 'link\n%s\n' "${at%/}/$c"
+            n=$((n + 1))
+            # More links than a kernel follows lead nowhere.
+            [ "$n" -le 40 ] || return 0
+            t=$(readlink "${at%/}/$c") || return 0
+            case "$t" in /*) at=/ ;; esac
+            todo="$t${todo:+/$todo}"
+        elif [ -e "${at%/}/$c" ]; then
+            at="${at%/}/$c"
+        else
+            printf 'end\n%s\n' "${at%/}/$c${todo:+/$todo}"
+            return 0
+        fi
+    done
+    printf 'end\n%s\n' "$at"
+}
+
+# kept_beside STATE DIR NAME: what of the state directory STATE, other than the
+# login NAME, is kept in DIR or has DIR in it; 1 when nothing is. A login may be
+# a link to scratch space, and another a link into the same place: whoever
+# deletes the one there deletes the other. By link_trail, which enters
+# nothing: a session can close its own login's directory.
+kept_beside() {
+    local state=$1 dir=$2 home e far
+    home=$(unset CDPATH; cd -- "$state" 2>/dev/null && pwd -P) || home=$state
+    for e in "$state"/*; do
+        [ "${e##*/}" != "$3" ] || continue
+        [ -d "$e" ] || [ -L "$e" ] || continue
+        far=$(link_trail "$home" "${e##*/}" | tail -n 1)
+        [ -n "$far" ] || continue
+        if path_within "$far" "$dir" || path_within "$dir" "$far"; then
+            printf '%s' "$e"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # ---- identity -------------------------------------------------------------
 
 host_uid() { printf '%s' "${SANDBOX_FAKE_UID:-$(id -u)}"; }
@@ -542,11 +601,14 @@ ensure_volume() {
 # takes (src/lib/shared.sh: the launcher's own rule). A name with a dash in it is
 # another user's volume (for bob, claude-profile-a-work-bob is profile "a" of
 # the user work-bob), and is left alone.
-profile_volumes() {
+profile_volumes() { docker volume ls -q 2>/dev/null | profile_volumes_among; }
+
+# The same, out of the names on the input.
+profile_volumes_among() {
     local prefix suffix vol name
     prefix="$AGENT-profile-"
     suffix="-$(sandbox_user)"
-    docker volume ls -q 2>/dev/null | while IFS= read -r vol; do
+    while IFS= read -r vol; do
         case "$vol" in "$prefix"*"$suffix") ;; *) continue ;; esac
         name=${vol#"$prefix"}
         name=${name%"$suffix"}
@@ -4445,28 +4507,30 @@ remove_through() {
     [ ! -e "$path" ] && [ ! -L "$path" ]
 }
 
-# Whether Docker answers: 0 when it does, 2 when there is no docker here, 3
-# when it does not answer. docker_check's numbers without its words, which are
-# about installing.
-docker_state() {
-    have docker || return 2
-    docker info >/dev/null 2>&1 || return 3
-}
-
-# This user's volumes that are there, the login profiles' included, by their
-# names alone. Only for a Docker that answers.
-volumes_here() {
-    local vol
-    for vol in $VOLUME_BASENAMES; do
-        ! volume_exists "$vol-$(sandbox_user)" || printf '%s\n' "$vol-$(sandbox_user)"
-    done
-    profile_volumes
-}
-
 # What a purge is about to delete: names of volumes, and of directories under
-# apptainer_state_dir. The callers fill the first, purge_find_dirs the second.
+# apptainer_state_dir.
 PURGE_VOLS=''
 PURGE_DIRS=''
+
+# This user's volumes that are there, the login profiles' included, by their
+# names alone. 0 when Docker said which there are, 2 when there is no docker
+# here, 3 when it did not answer (docker_check's numbers).
+#
+# One question of Docker, whose answer is the list. Asked first whether it is
+# there and then for the list, a Docker that went away in between had no
+# volumes.
+purge_find_vols() {
+    local all vol nl='
+'
+    PURGE_VOLS=''
+    have docker || return 2
+    all=$(docker volume ls -q 2>/dev/null) || return 3
+    for vol in $VOLUME_BASENAMES; do
+        vol="$vol-$(sandbox_user)"
+        case "$nl$all$nl" in *"$nl$vol$nl"*) PURGE_VOLS="$PURGE_VOLS $vol" ;; esac
+    done
+    for vol in $(printf '%s\n' "$all" | profile_volumes_among); do PURGE_VOLS="$PURGE_VOLS $vol"; done
+}
 
 # Under Apptainer a login is a directory. Names only, not paths: a home
 # directory may have a space in it.
@@ -4499,14 +4563,18 @@ purge_show_vols() {
 }
 
 purge_show_dirs() {
-    local dir state led
+    local dir state led other
     state=$(apptainer_state_dir)
     for dir in $PURGE_DIRS; do
         led=$(led_to "$state/$dir")
+        other=''
+        [ -z "$led" ] || other=$(kept_beside "$state" "$led" "$dir") || other=''
         if link_unread "$state/$dir"; then
             warn_more "    $state/$dir, a link that cannot be followed from here, which is left as it is"
         elif [ -n "$led" ] && no_login_dir "$led"; then
             warn_more "    $state/$dir, a link to $led, which is no login and is left as it is"
+        elif [ -n "$other" ]; then
+            warn_more "    $state/$dir, a link to $led, which is left as it is: $other is kept in the same place"
         elif [ -n "$led" ]; then
             warn_more "    $state/$dir, a link to $led, which is deleted with it"
         else
@@ -4517,19 +4585,23 @@ purge_show_dirs() {
 
 # Delete what the two lists name. Only after the question.
 purge_delete() {
-    local vol dir state busy led
+    local vol all dir state busy led other nl='
+'
     state=$(apptainer_state_dir)
     for vol in $PURGE_VOLS; do
-        if ! volume_exists "$vol"; then
-            # Not there; or Docker went away while the question was open.
-            docker_state || warn "could not remove volume $vol: Docker does not answer any more"
-            continue
-        fi
         if docker volume rm "$vol" >/dev/null 2>&1; then
             ok "removed volume $vol"
-        else
-            warn "could not remove volume $vol"
+            continue
         fi
+        # Not removed, or not there to begin with: the install's own two are
+        # named without having been looked for. Docker's list says which, and
+        # one that does not come is a Docker that went away in between. A
+        # login is not passed over because one question of it went wrong.
+        if ! all=$(docker volume ls -q 2>/dev/null); then
+            warn "could not remove volume $vol: Docker does not answer any more"
+            continue
+        fi
+        case "$nl$all$nl" in *"$nl$vol$nl"*) warn "could not remove volume $vol" ;; esac
     done
     # A login that a session is running under stays, as a volume does
     # that a container has mounted; and with it what every session of
@@ -4549,6 +4621,10 @@ purge_delete() {
             continue
         fi
         led=$(led_to "$state/$dir")
+        if [ -n "$led" ] && ! no_login_dir "$led" && other=$(kept_beside "$state" "$led" "$dir"); then
+            warn "left $state/$dir as it is: $other is kept in the same place, $led"
+            continue
+        fi
         if remove_through "$state/$dir"; then
             if [ -n "$led" ]; then ok "removed $state/$dir, and $led, which it was a link to"
             else ok "removed $state/$dir"; fi
@@ -4558,16 +4634,26 @@ purge_delete() {
             warn "could not remove $state/$dir"
         fi
     done
-    if manifest_has_runtime apptainer || [ -n "$PURGE_DIRS" ]; then
-        # What the image builds downloaded, kept so that a rebuild
-        # does not fetch the base image again.
-        rm -rf "$(apptainer_cache_dir)"
-        rmdir "$state" 2>/dev/null || true
-    fi
+    # With no install on record nothing but logins is this purge's.
+    if is_installed && { manifest_has_runtime apptainer || [ -n "$PURGE_DIRS" ]; }; then apptainer_cache_drop; fi
+    rmdir "$state" 2>/dev/null || true
 }
 
-# A purge that cannot reach the Docker the logins are in. $1 is docker_state's
-# answer. Said before anything is removed: a purge that takes the install away
+# What the image builds downloaded, kept so that a rebuild does not fetch the
+# base image again. Not where logins are kept in it or it in one: it is the
+# state directory itself when XDG_CACHE_HOME and XDG_DATA_HOME are one place.
+apptainer_cache_drop() {
+    local dir
+    dir=$(apptainer_cache_dir)
+    if no_login_dir "$dir" || kept_beside "$(apptainer_state_dir)" "$dir" '' >/dev/null; then
+        warn "left the download cache, $dir/cache: logins are kept in the same place"
+        return 0
+    fi
+    rm -rf "${dir:?}"
+}
+
+# A purge that cannot reach the Docker the logins are in. $1 is
+# purge_find_vols' answer. Said before anything is removed: a purge that takes the install away
 # and leaves the credentials reads as one that worked.
 purge_no_docker() {
     local out
@@ -4575,7 +4661,7 @@ purge_no_docker() {
     if [ "$1" -eq 2 ]; then
         warn_more "There is no \`docker\` on PATH."
     else
-        out=$(docker info 2>&1 >/dev/null | tail -n 3) || true
+        out=$(docker volume ls -q 2>&1 >/dev/null | tail -n 3) || true
         [ -z "$out" ] || warn_more "$out"
     fi
     warn_more "Nothing was removed."
@@ -4593,9 +4679,7 @@ purge_no_docker() {
 purge_unrecorded() {
     local docker_rc=0
     say "$AGENT_NAME sandbox is not installed (no manifest at $(manifest_path))."
-    PURGE_VOLS=''
-    docker_state || docker_rc=$?
-    if [ "$docker_rc" -eq 0 ]; then PURGE_VOLS=$(volumes_here); fi
+    purge_find_vols || docker_rc=$?
     purge_find_dirs
 
     if [ -n "$PURGE_VOLS" ]; then
@@ -4625,7 +4709,7 @@ purge_unrecorded() {
 }
 
 do_uninstall() {
-    local vol launcher dockerfile docker_left docker_rc
+    local vol launcher dockerfile docker_left docker_rc found
 
     # --uninstall removes the sandbox under every runtime it was set up for.
     # Someone who names one expects only that one to go, and with --purge
@@ -4646,10 +4730,14 @@ do_uninstall() {
         return 0
     fi
 
-    if [ -n "${PURGE:-}" ] && manifest_has_runtime docker; then
+    # Found before anything is removed, so that a purge which cannot be done
+    # is refused while the install is whole.
+    if [ -n "${PURGE:-}" ]; then
         docker_rc=0
-        docker_state || docker_rc=$?
-        [ "$docker_rc" -eq 0 ] || purge_no_docker "$docker_rc"
+        purge_find_vols || docker_rc=$?
+        if manifest_has_runtime docker; then
+            [ "$docker_rc" -eq 0 ] || purge_no_docker "$docker_rc"
+        fi
     fi
 
     step "Removing the $AGENT_NAME sandbox"
@@ -4704,17 +4792,18 @@ do_uninstall() {
         # Under both runtimes, whichever the manifest names: the other one's
         # logins are still there when it was uninstalled without --purge and
         # this one set up afterwards.
-        PURGE_VOLS=''
         if manifest_has_runtime docker; then
+            # The install's own two are named whether they are there or not,
+            # and first.
+            found=$PURGE_VOLS; PURGE_VOLS=''
             for vol in $VOLUME_BASENAMES; do PURGE_VOLS="$PURGE_VOLS $vol-$(sandbox_user)"; done
-            PURGE_VOLS="$PURGE_VOLS $(profile_volumes)"
+            for vol in $found; do
+                case " $PURGE_VOLS " in *" $vol "*) ;; *) PURGE_VOLS="$PURGE_VOLS $vol" ;; esac
+            done
             warn "--purge will delete these volumes, including your $AGENT_NAME login:"
             purge_show_vols
         else
             # Docker is not set up here now. Only what is there is named.
-            docker_rc=0
-            docker_state || docker_rc=$?
-            if [ "$docker_rc" -eq 0 ]; then PURGE_VOLS=$(volumes_here); fi
             if [ -n "$PURGE_VOLS" ]; then
                 warn "--purge will delete these volumes too, left by an earlier install under Docker, your $AGENT_NAME login there included:"
                 purge_show_vols
@@ -5255,6 +5344,65 @@ path_within() {
     while [ -n "$p" ]; do
         [ ! "$p" -ef "$2" ] || return 0
         case "$p" in */*) p=${p%/*} ;; *) p='' ;; esac
+    done
+    return 1
+}
+
+# link_trail DIR NAME: where the name NAME in the directory DIR leads, a step
+# at a time as the kernel takes it, DIR being a physical path. Two lines for
+# every place on the way: `link` and each link that is met after the first,
+# by where it is; then `end` and where it all leads, by its physical name.
+# Where it cannot be followed to the end from here (a closed directory,
+# scratch space that is not mounted, a link to nothing): `end` and the rest
+# as the links write it, from the last place that could be reached.
+#
+# A link on the way is as good as the far end to whoever can write the
+# directory it is in: put another in its place, and a session's bind goes
+# there. And whoever deletes that directory cuts the way.
+link_trail() {
+    local at=$1 todo=$2 c t n=0
+    while [ -n "$todo" ]; do
+        c=${todo%%/*}
+        case "$todo" in */*) todo=${todo#*/} ;; *) todo='' ;; esac
+        case "$c" in
+            ''|.) continue ;;
+            ..) at=${at%/*}; [ -n "$at" ] || at=/; continue ;;
+        esac
+        if [ -L "${at%/}/$c" ]; then
+            [ "$n" -eq 0 ] || printf 'link\n%s\n' "${at%/}/$c"
+            n=$((n + 1))
+            # More links than a kernel follows lead nowhere.
+            [ "$n" -le 40 ] || return 0
+            t=$(readlink "${at%/}/$c") || return 0
+            case "$t" in /*) at=/ ;; esac
+            todo="$t${todo:+/$todo}"
+        elif [ -e "${at%/}/$c" ]; then
+            at="${at%/}/$c"
+        else
+            printf 'end\n%s\n' "${at%/}/$c${todo:+/$todo}"
+            return 0
+        fi
+    done
+    printf 'end\n%s\n' "$at"
+}
+
+# kept_beside STATE DIR NAME: what of the state directory STATE, other than the
+# login NAME, is kept in DIR or has DIR in it; 1 when nothing is. A login may be
+# a link to scratch space, and another a link into the same place: whoever
+# deletes the one there deletes the other. By link_trail, which enters
+# nothing: a session can close its own login's directory.
+kept_beside() {
+    local state=$1 dir=$2 home e far
+    home=$(unset CDPATH; cd -- "$state" 2>/dev/null && pwd -P) || home=$state
+    for e in "$state"/*; do
+        [ "${e##*/}" != "$3" ] || continue
+        [ -d "$e" ] || [ -L "$e" ] || continue
+        far=$(link_trail "$home" "${e##*/}" | tail -n 1)
+        [ -n "$far" ] || continue
+        if path_within "$far" "$dir" || path_within "$dir" "$far"; then
+            printf '%s' "$e"
+            return 0
+        fi
     done
     return 1
 }
@@ -7406,43 +7554,6 @@ EOF
     return 1
 }
 
-# link_trail DIR NAME: where the name NAME in the directory DIR leads, a step
-# at a time as the kernel takes it, DIR being a physical path. Two lines for
-# every place on the way: `link` and each link that is met after the first,
-# by where it is; then `end` and where it all leads, by its physical name.
-# Where it cannot be followed to the end from here (a closed directory,
-# scratch space that is not mounted, a link to nothing): `end` and the rest
-# as the links write it, from the last place that could be reached.
-#
-# A link on the way is as good as the far end to whoever can write the
-# directory it is in: put another in its place, and the bind goes there.
-link_trail() {
-    local at=$1 todo=$2 c t n=0
-    while [ -n "$todo" ]; do
-        c=${todo%%/*}
-        case "$todo" in */*) todo=${todo#*/} ;; *) todo='' ;; esac
-        case "$c" in
-            ''|.) continue ;;
-            ..) at=${at%/*}; [ -n "$at" ] || at=/; continue ;;
-        esac
-        if [ -L "${at%/}/$c" ]; then
-            [ "$n" -eq 0 ] || printf 'link\n%s\n' "${at%/}/$c"
-            n=$((n + 1))
-            # More links than a kernel follows lead nowhere.
-            [ "$n" -le 40 ] || return 0
-            t=$(readlink "${at%/}/$c") || return 0
-            case "$t" in /*) at=/ ;; esac
-            todo="$t${todo:+/$todo}"
-        elif [ -e "${at%/}/$c" ]; then
-            at="${at%/}/$c"
-        else
-            printf 'end\n%s\n' "${at%/}/$c${todo:+/$todo}"
-            return 0
-        fi
-    done
-    printf 'end\n%s\n' "$at"
-}
-
 # What the state directory's own entries lead to, where one is a link: three
 # lines for each place on the way (link_trail), the entry's name first. A
 # login kept on scratch space, by a home with a quota, is a link here, and
@@ -9047,7 +9158,7 @@ apptainer_login_claim() {
 }
 
 apptainer_delete_profile() {
-    local name=${1:-} yes=${2:-} dir reply claim=0 led home kept
+    local name=${1:-} yes=${2:-} dir reply claim=0 led home kept other
     [ -n "$name" ] || ldie "--sandbox-delete-profile needs a name"
     if [ "$name" = default ]; then
         lwarn "the default login is not a profile, and is not deleted this way"
@@ -9100,6 +9211,9 @@ apptainer_delete_profile() {
         kept=$(unset CDPATH; cd -- "$(apptainer_state_dir)" 2>/dev/null && pwd -P) || kept=$(apptainer_state_dir)
         if path_within "$home" "$led" || path_within "$kept" "$led"; then
             ldie "could not delete $dir: it is a link to $led, which is no login's directory"
+        fi
+        if other=$(kept_beside "$(apptainer_state_dir)" "$led" "$AGENT-profile-$name"); then
+            ldie "could not delete $dir: it is a link to $led, and $other is kept in the same place"
         fi
         chmod -R u+rwX "$led" 2>/dev/null || true
         rm -rf "${led:?}" 2>/dev/null || true

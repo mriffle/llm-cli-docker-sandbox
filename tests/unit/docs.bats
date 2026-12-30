@@ -873,3 +873,15 @@ host=other.invalid'
     done
     [ "$n" -ge 3 ] || fail_with "looked at $n files; the test proves nothing"
 }
+
+@test "no test takes the place of a real install from whoever runs it" {
+    # A throwaway HOME does not cover these three either: with one exported,
+    # the suite installed into it, and purged the logins there.
+    local f
+    for f in "$REPO_ROOT"/tests/e2e/*.bats "$REPO_ROOT"/tests/e2e-apptainer/*.bats; do
+        grep -qx 'unset SANDBOX_STATE_DIR BIN_DIR SRC_DIR' "$f" || fail_with "$f does not unset them"
+    done
+    export SANDBOX_STATE_DIR=/somewhere/real BIN_DIR=/somewhere/real SRC_DIR=/somewhere/real
+    common_setup
+    [ -z "${SANDBOX_STATE_DIR:-}${BIN_DIR:-}${SRC_DIR:-}" ] || fail_with "the suite keeps them"
+}

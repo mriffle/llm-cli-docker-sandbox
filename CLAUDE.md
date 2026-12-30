@@ -251,7 +251,7 @@ they arrive above a launcher's last line and inside an installer. In bash:
 `APPTAINER_MIN`, `APPTAINER_FLAGS`, `apptainer_version`,
 `singularity_version`, `sidecar_get`, `probe_field`, `sif_path`,
 `mode_private`, `path_mode`, `own_dir`, `host_arch`, `apptainer_probe_script`,
-`profile_valid`, `path_within`. In PowerShell: `Get-SandboxUser`, `Get-NameHash`,
+`profile_valid`, `path_within`, `link_trail`, `kept_beside`. In PowerShell: `Get-SandboxUser`, `Get-NameHash`,
 `Get-VolumeUser`, `Get-ImageUser`, `Compare-SandboxVersion`,
 `Get-PowerShellVersion`, `Get-PwshVersion`, `MinPowerShell`,
 `Get-BatchFile`, `Test-ProfileName`. **A rule that both sides need goes
@@ -289,7 +289,7 @@ beside the one in the bash file:
 | `gpu_probe`, `gpu_args`, `nest_probe`, `nest_resolve`, `nest_args` | `Invoke-GpuProbe`, `Get-GpuArgs`, `Invoke-NestProbe`, `Resolve-NestArgs`, `Get-NestArgs` |
 | `runtime_refusal`, `doctor`, `do_upgrade`, `update_check`, `launcher_main` | `Get-RuntimeRefusal`, `Show-Doctor`, `Invoke-Upgrade`, `Test-SandboxUpdate`, `Invoke-LauncherMain` |
 | `codex_src_dir` (`codex-sandbox`) | `Get-CodexSrcDir` (`codex-sandbox.ps1`) |
-| installer: `remembered_dir`, `shadowing_launcher`, `manifest_write`, `install_asset`, `build_image`, `do_install`, `do_check`, `do_uninstall`, `docker_state`, `purge_no_docker`, `purge_unrecorded`, `purge_delete` | `Get-InstallDir`, `Get-OtherLauncher`, `Write-Manifest`, `Install-Asset`, `Invoke-Build`, `Install-Sandbox`, `Invoke-Check`, `Invoke-Uninstall`, `Get-DockerState`, `Stop-PurgeWithoutDocker`, `Invoke-PurgeUnrecorded`, `Remove-PurgeVolumes` |
+| installer: `remembered_dir`, `shadowing_launcher`, `manifest_write`, `install_asset`, `build_image`, `do_install`, `do_check`, `do_uninstall`, `purge_find_vols`, `purge_no_docker`, `purge_unrecorded`, `purge_delete` | `Get-InstallDir`, `Get-OtherLauncher`, `Write-Manifest`, `Install-Asset`, `Invoke-Build`, `Install-Sandbox`, `Invoke-Check`, `Invoke-Uninstall`, `Find-PurgeVolumes`, `Stop-PurgeWithoutDocker`, `Invoke-PurgeUnrecorded`, `Remove-PurgeVolumes` |
 
 ## Bugs worth not reintroducing
 
@@ -1277,18 +1277,35 @@ beside the one in the bash file:
   each as "not there", removed the install's record and ended 0; the next one
   said "not installed", and the credentials had nothing left that named them.
   "No such volume" and "no Docker" are the same exit status from
-  `docker volume inspect`: ask `docker_state` before believing the first. A
-  purge whose install is Docker's stops before anything is removed, and one
+  `docker volume inspect`, and one of them that goes wrong once passed over a
+  login without a word: the deleting asks nothing before it removes, and
+  judges a failure by the list. So the purge asks for the list of volumes, once,
+  before anything is removed (`purge_find_vols`, `Find-PurgeVolumes`), and a
+  list that fails is a Docker that does not answer. Asked first whether it
+  was there and then for the list, one that went away in between ended the
+  bash installer half done without a word, and PowerShell said "No login was
+  found". A purge whose install is Docker's stops before anything is removed, and one
   with no record finds logins by their names. In a test
   `FAKE_DOCKER_INFO_RC` fails `docker info` alone and the stand-in goes on
-  deleting volumes: a Docker that is not there is `stopped_docker`
-  (`tests/helper.bash`).
+  deleting volumes: a Docker that is not there is `stopped_docker`, and one
+  that answers `info` alone is `hollow_docker` (`tests/helper.bash`).
+- **Two directories with two names can be one.** The download cache is
+  `$XDG_CACHE_HOME/agent-sandbox/apptainer` and the logins are in
+  `$XDG_DATA_HOME/agent-sandbox/apptainer`: with both variables at one place,
+  or `SANDBOX_STATE_DIR` in the cache, Claude's purge removed "the cache" and
+  with it Codex's login, unlisted. Likewise two logins that are links into one
+  place on scratch space: deleting Claude's there deleted Codex's. One rule
+  for all of it, `kept_beside`: what shares its place with something else of
+  the state directory is left, and said to be. Do not make the purge cleverer
+  than that for layouts nobody has.
 - **A throwaway `HOME` does not cover Docker's volumes.** They are named for
   the user, and a purge looks in Docker whichever runtime is set up. The
   real-Apptainer tier purged under the developer's own name with the real
   docker on `PATH`: on a machine with a real install it would have deleted
   their logins. A test that purges with a real docker sets
-  `SANDBOX_FAKE_USER` (`tests/unit/docs.bats` looks).
+  `SANDBOX_FAKE_USER` (`tests/unit/docs.bats` looks). Nor does it cover a
+  developer's own `SANDBOX_STATE_DIR`, `BIN_DIR` or `SRC_DIR`, which name a
+  real install wherever `HOME` is: every setup unsets them.
 - **A link that cannot be followed is not a plain directory, and not
   nothing.** `led_to` answers nothing for it, and `rm -rf` of the name then
   takes the link and leaves the login, "removed". A session can close its

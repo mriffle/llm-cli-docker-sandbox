@@ -355,43 +355,6 @@ EOF
     return 1
 }
 
-# link_trail DIR NAME: where the name NAME in the directory DIR leads, a step
-# at a time as the kernel takes it, DIR being a physical path. Two lines for
-# every place on the way: `link` and each link that is met after the first,
-# by where it is; then `end` and where it all leads, by its physical name.
-# Where it cannot be followed to the end from here (a closed directory,
-# scratch space that is not mounted, a link to nothing): `end` and the rest
-# as the links write it, from the last place that could be reached.
-#
-# A link on the way is as good as the far end to whoever can write the
-# directory it is in: put another in its place, and the bind goes there.
-link_trail() {
-    local at=$1 todo=$2 c t n=0
-    while [ -n "$todo" ]; do
-        c=${todo%%/*}
-        case "$todo" in */*) todo=${todo#*/} ;; *) todo='' ;; esac
-        case "$c" in
-            ''|.) continue ;;
-            ..) at=${at%/*}; [ -n "$at" ] || at=/; continue ;;
-        esac
-        if [ -L "${at%/}/$c" ]; then
-            [ "$n" -eq 0 ] || printf 'link\n%s\n' "${at%/}/$c"
-            n=$((n + 1))
-            # More links than a kernel follows lead nowhere.
-            [ "$n" -le 40 ] || return 0
-            t=$(readlink "${at%/}/$c") || return 0
-            case "$t" in /*) at=/ ;; esac
-            todo="$t${todo:+/$todo}"
-        elif [ -e "${at%/}/$c" ]; then
-            at="${at%/}/$c"
-        else
-            printf 'end\n%s\n' "${at%/}/$c${todo:+/$todo}"
-            return 0
-        fi
-    done
-    printf 'end\n%s\n' "$at"
-}
-
 # What the state directory's own entries lead to, where one is a link: three
 # lines for each place on the way (link_trail), the entry's name first. A
 # login kept on scratch space, by a home with a quota, is a link here, and
@@ -1996,7 +1959,7 @@ apptainer_login_claim() {
 }
 
 apptainer_delete_profile() {
-    local name=${1:-} yes=${2:-} dir reply claim=0 led home kept
+    local name=${1:-} yes=${2:-} dir reply claim=0 led home kept other
     [ -n "$name" ] || ldie "--sandbox-delete-profile needs a name"
     if [ "$name" = default ]; then
         lwarn "the default login is not a profile, and is not deleted this way"
@@ -2049,6 +2012,9 @@ apptainer_delete_profile() {
         kept=$(unset CDPATH; cd -- "$(apptainer_state_dir)" 2>/dev/null && pwd -P) || kept=$(apptainer_state_dir)
         if path_within "$home" "$led" || path_within "$kept" "$led"; then
             ldie "could not delete $dir: it is a link to $led, which is no login's directory"
+        fi
+        if other=$(kept_beside "$(apptainer_state_dir)" "$led" "$AGENT-profile-$name"); then
+            ldie "could not delete $dir: it is a link to $led, and $other is kept in the same place"
         fi
         chmod -R u+rwX "$led" 2>/dev/null || true
         rm -rf "${led:?}" 2>/dev/null || true
