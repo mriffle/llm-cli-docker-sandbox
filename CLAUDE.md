@@ -289,7 +289,7 @@ beside the one in the bash file:
 | `gpu_probe`, `gpu_args`, `nest_probe`, `nest_resolve`, `nest_args` | `Invoke-GpuProbe`, `Get-GpuArgs`, `Invoke-NestProbe`, `Resolve-NestArgs`, `Get-NestArgs` |
 | `runtime_refusal`, `doctor`, `do_upgrade`, `update_check`, `launcher_main` | `Get-RuntimeRefusal`, `Show-Doctor`, `Invoke-Upgrade`, `Test-SandboxUpdate`, `Invoke-LauncherMain` |
 | `codex_src_dir` (`codex-sandbox`) | `Get-CodexSrcDir` (`codex-sandbox.ps1`) |
-| installer: `remembered_dir`, `shadowing_launcher`, `manifest_write`, `install_asset`, `build_image`, `do_install`, `do_check`, `do_uninstall` | `Get-InstallDir`, `Get-OtherLauncher`, `Write-Manifest`, `Install-Asset`, `Invoke-Build`, `Install-Sandbox`, `Invoke-Check`, `Invoke-Uninstall` |
+| installer: `remembered_dir`, `shadowing_launcher`, `manifest_write`, `install_asset`, `build_image`, `do_install`, `do_check`, `do_uninstall`, `docker_state`, `purge_no_docker`, `purge_unrecorded`, `purge_delete` | `Get-InstallDir`, `Get-OtherLauncher`, `Write-Manifest`, `Install-Asset`, `Invoke-Build`, `Install-Sandbox`, `Invoke-Check`, `Invoke-Uninstall`, `Get-DockerState`, `Stop-PurgeWithoutDocker`, `Invoke-PurgeUnrecorded`, `Remove-PurgeVolumes` |
 
 ## Bugs worth not reintroducing
 
@@ -1257,6 +1257,23 @@ beside the one in the bash file:
   "Delete them?" of nothing, and then deleted what a login's link led to
   without its ever having been named. Such lines go through `warn_more`,
   and in PowerShell straight to the error stream, not through `Say`.
+- **A purge that did not reach the logins must not read as one that did.**
+  With Docker stopped, `--uninstall --purge` listed the volumes, passed over
+  each as "not there", removed the install's record and ended 0; the next one
+  said "not installed", and the credentials had nothing left that named them.
+  "No such volume" and "no Docker" are the same exit status from
+  `docker volume inspect`: ask `docker_state` before believing the first. A
+  purge whose install is Docker's stops before anything is removed, and one
+  with no record finds logins by their names. In a test
+  `FAKE_DOCKER_INFO_RC` fails `docker info` alone and the stand-in goes on
+  deleting volumes: a Docker that is not there is `stopped_docker`
+  (`tests/helper.bash`).
+- **A throwaway `HOME` does not cover Docker's volumes.** They are named for
+  the user, and a purge looks in Docker whichever runtime is set up. The
+  real-Apptainer tier purged under the developer's own name with the real
+  docker on `PATH`: on a machine with a real install it would have deleted
+  their logins. A test that purges with a real docker sets
+  `SANDBOX_FAKE_USER` (`tests/unit/docs.bats` looks).
 - **A link that cannot be followed is not a plain directory, and not
   nothing.** `led_to` answers nothing for it, and `rm -rf` of the name then
   takes the link and leaves the login, "removed". A session can close its

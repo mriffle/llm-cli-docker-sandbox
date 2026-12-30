@@ -17,7 +17,7 @@
 > are right**; each design section in §5 ends with an "As built" part for
 > that reason. Review after review followed the build (§8.5 to §8.11 and
 > on), and the owner's condition for the merge was a clean run of a fresh
-> reviewer on the code as merged. His decisions are D1 to D51 in §2.2.
+> reviewer on the code as merged. His decisions are D1 to D54 in §2.2.
 >
 > **Status, 2026-12-18 (repository at v1.8.0).** The §7 spike has been run and
 > its results are in §3.1. The make-or-break question passed: both agents work
@@ -410,7 +410,7 @@ decision owed: GPU passthrough (§5.6) and login profiles (§5.3).
 
 | D40 | **On Windows, a `docker`, `git` or `gh` that is a batch file is refused**, by the launchers and by the installer, naming the file. Decided 2026-12-26. | Owner's decision ("refuse a batch-file docker, git or gh"), over only documenting it. The audit of §8.8 ran it: with a `docker.cmd` on `PATH`, a git name planted in a project ran a command on the host under PowerShell 7.6, because cmd.exe takes a batch file's arguments apart by rules that 7.3's escaping does not cover. It is the hole D38 exists to close, by another door. The implementer's, not his: help and the version are not held up; doctor is refused like a launch, since it hands `gh` the remote's host; the installer refuses an install and only reports under `-Check`, and `-Uninstall` goes on, since nothing the installer passes comes from a project; an alias is followed to what it names, and a PowerShell function of that name passes. |
 | D41 | **The rules that the launcher and the installer both carry are written once**, in a file the build splices into both, before the release and not after it. Decided 2026-12-27. | Owner's decision ("I want the shared-include refactor done now"), asked after the sixth review's reading of the code as code (§8.10), which found the same rule kept in two places by hand to be what most of §8.9's rounds had tripped over, and had put the cure after the release. He also asked for that review ("I'm concerned about scar tissue left behind in the code from all these rounds of incremental fixes"), said to fix what it and the review of round 5's fixes found and to "proceed with the fix and review cycle until clean", and set the condition for a merge: "Before we merge this into main, we need a clean code review subagent run." Which rules are made one, under which names, and that the two other structural findings of that review (doctor deciding again what a launch decides; one way of starting a container) wait until after the release, are the implementer's (§2.3). |
-| D42 | **`--uninstall --purge` after the sandbox has already been uninstalled stays as it is for v1.9.0**: it finds no record of an install and does nothing, and a purge with Docker out of reach leaves the volumes. The README says so and gives the commands to remove what is left by hand. Decided 2026-12-27. | Owner's decision ("option A, but document somewhere we'll find it that we need to follow up on this"), over making the purge look for leftover logins without a record, which is new code that deletes. v1.8.1's behaviour. The follow-up is the first entry of §12. |
+| D42 | **`--uninstall --purge` after the sandbox has already been uninstalled stays as it is for v1.9.0**: it finds no record of an install and does nothing, and a purge with Docker out of reach leaves the volumes. The README says so and gives the commands to remove what is left by hand. Decided 2026-12-27. | Owner's decision ("option A, but document somewhere we'll find it that we need to follow up on this"), over making the purge look for leftover logins without a record, which is new code that deletes. v1.8.1's behaviour. The follow-up is the first entry of §12. (**Followed up on 2026-12-29: D54.**) |
 | D43 | **A remote whose URL names an account (`https://work@host/...`) is asked for that account's credential**, as git asks, in both launchers. Decided 2026-12-27. | Owner's decision ("Yes, Option B"), over leaving it and documenting the other way of naming an account. v1.8.1 dropped the name and asked for the host alone, so a store with two accounts answered with whichever it had first, and a session could be handed the other account's token with nothing said. The name in the URL comes before one a setting names, as in git; a password after it is not part of it; it is decoded as git decodes it; and one with a control character in it is no name. Those four are the implementer's. |
 | D44 | **A capital in a Windows account name stays in the names of that user's volumes**, and is made small only in the image's name, where Docker refuses it. Decided 2026-12-27. | Owner's decision ("Option A"), over making both small, which would stop finding the volumes, and with them the logins, of anybody whose name has a capital. |
 | D45 | **A machine whose Apptainer gives a container no process or IPC namespace of its own is refused**: by the installer, at every launch and by doctor (§8.9 round 2). Decided 2026-12-27. | Owner's decision ("Option A"), over a warning, and over a refusal with a setting to go ahead. On such a site a session is among the user's own processes, which is most of the wall gone. His own cluster gives both namespaces. |
@@ -420,6 +420,9 @@ decision owed: GPU passthrough (§5.6) and login profiles (§5.3).
 | D49 | **With `--sandbox-git --sandbox-tmux`, a token in `GH_TOKEN` or `GITHUB_TOKEN` is still read from the tmux server's environment in v1.9.0**, as in v1.8.1, and the README says so. Carrying the launching shell's token into the pane is wanted and is put off. Decided 2026-12-27. | Owner's decision ("Yes, A for now, but definitely note we will want to do B later"). B is a private file that the pane's launch reads and removes; a token cannot go on the pane's command line (§10). Second entry of §12. |
 | D50 | **The smaller fixes that a v1.8.1 user can notice are kept** (§5.10): doctor's one line when `SANDBOX_NO_GIT` is set; the warning after a home directory has moved; arguments from cmd.exe arriving whole; the purge's list shown under `--quiet`; what is done with a relative `--prefix` or `--src-dir` that v1.8.1 recorded; a `SANDBOX_RUNTIME` that names no runtime stopping the launch. Decided 2026-12-27. | Owner's decision ("Option A", keep all). |
 | D51 | **Four refusals under the Apptainer runtime are kept**: a launch whose container is not under its system-call filter; a session's request for a listener on a filter of its own; a session directory on a filesystem that gives no file locks; a relative `SANDBOX_SESSION_DIR`. Decided 2026-12-27. | Owner's decision ("Option A", keep all four), over a warning in place of any of them. |
+| D52 | **The PowerShell installer goes on refusing one of its own options given as `-Prefix` or `-SrcDir`** (§8.13), as v1.9.0 does. Decided 2026-12-29. | Owner's decision ("Keep the refusal"), over taking the word for the option it names and over removing the refusal. It had been built in the ninth round without asking him. |
+| D53 | **The Apptainer launcher goes on refusing to keep a session's own files where the logins are**, by `SANDBOX_SESSION_DIR`, by `TMPDIR` or through a login's link (§8.13), as v1.9.0 does. Decided 2026-12-29. | Owner's decision ("Keep the refusal"), over a warning and over removing the refusal. Also built in the ninth round without asking him. |
+| D54 | **`--uninstall --purge` of an install that is Docker's stops before anything is removed when Docker cannot be reached**, and ends with an error. Decided 2026-12-29, with the follow-up of D42. | Owner's decision ("Option A"), over removing the rest and keeping the record, and over removing everything with a warning. What was put to him: such a purge listed the volumes, deleted none, said nothing of it, forgot the install and ended as a success; and the cost, that a purge which "succeeded" with Docker stopped now fails. Plain `--uninstall` still needs no Docker. The details are the implementer's (§2.3). |
 
 ### 2.3 Settled by the implementer, not by the owner
 
@@ -1179,7 +1182,8 @@ implementer's:
     Apptainer; and closing the lifeline before the proxy is waited for
     changes only how long a launch takes to end (0.4 s against 2.4 s).
 - **In the ninth round (§8.13).** On the same footing, and the first is a
-  refusal the owner has not been asked about beforehand:
+  refusal the owner had not been asked about beforehand (he has kept it
+  since, D52, and the third, D53):
   - **The PowerShell installer refuses `-Prefix` or `-SrcDir` with one of
     its own options for a value**: a dash and any beginning of an option's
     name, or a word with two dashes. Exit 64, nothing installed, with the
@@ -2884,6 +2888,19 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
   - The PowerShell launcher's `--sandbox-help` and the PowerShell
     installer's `-Help` each describe one more option, and
     `--sandbox-runtime` is no longer passed to the agent as an argument.
+
+- **After v1.9.0, the purge (D54, §12)**, in both installers:
+  - **`--uninstall --purge` with Docker stopped or gone removes nothing and
+    ends 11 or 10.** v1.8.1 removed the launcher, the Dockerfile and the
+    record, left the volumes without a word and ended 0.
+  - **`--uninstall --purge` with no install on record** lists this user's
+    volumes that are there, asks, and deletes them. v1.8.1 said "Nothing to
+    do." `--yes` answers the question here as it does elsewhere. With none
+    there it says "No login was found. Nothing to do."; with a Docker that
+    does not answer it ends 11.
+  - Docker going away between the list and the deleting is said, for each
+    volume.
+  - The installer's `--help` and `-Help` have one line more.
 
 **Rules that keep it so:**
 1. **The installer never turns to Apptainer** (D15, §5.3). No flag means
@@ -5620,15 +5637,30 @@ separately"; reviewed the same day, below):
   - Left: with no working `stat` on `PATH`, `own_dir` says a directory is
     not the user's when it could not ask. Nobody knows of such a machine.
 
+- **`--uninstall --purge` with no record, and with no Docker** (item 1 below;
+  D42, D54), in both installers. A purge with no install on record finds
+  this user's logins by their names, lists them, asks and deletes; one of an
+  install that is Docker's stops before anything is removed when Docker
+  cannot be reached. §5.10 has what a Docker user can notice. **The
+  implementer's details, told to the owner and not objected to**: with no
+  record only what is there is listed, and only logins are touched, not a
+  launcher or an image; with no record and a Docker that does not answer,
+  what is under Apptainer is dealt with and the run ends 11; with no
+  `docker` at all it says that no volumes were looked for, and ends 0; the
+  list does not call them leftovers, since Windows and WSL can share a
+  Docker, and says so there. **And not told beforehand**: an install that is
+  Apptainer's alone goes on without Docker as it did, with a warning when a
+  `docker` is there and does not answer. No independent review yet.
+  - Found on the way, in the tests: the real-Apptainer tier purged under the
+    name of whoever ran it, with the real docker on `PATH`. Since `b09987c`
+    such a purge deletes Docker's volumes too, so on a machine with a real
+    install that tier would have deleted its logins. It has a user of its
+    own now, and a unit test looks for that.
+
 **The owner asked for these to be followed up:**
 
-1. **`--uninstall --purge` when no record of an install is left** (D42). It
-   should find this user's leftover logins by their names (the volumes
-   `<agent>-config-<user>`, `<agent>-local-<user>`,
-   `<agent>-profile-<name>-<user>`; the directories under
-   `agent-sandbox/apptainer/`), list them, ask and delete; and a purge that
-   cannot reach Docker should stop and keep the record, not forget the
-   install and leave the volumes. Until then the README has the commands.
+1. ~~**`--uninstall --purge` when no record of an install is left** (D42).~~
+   Done, above.
 2. **A token in `GH_TOKEN` or `GITHUB_TOKEN` carried into a tmux pane from
    the shell that launched it** (D49; "definitely"). Through a file only
    the user can read, which the pane's launch reads and removes: never on

@@ -1477,6 +1477,81 @@ ps_profile_setup() {
     [ -z "$(docker volume ls -q | grep profile)" ] || fail_with "left behind: $(docker volume ls -q)"
 }
 
+@test "ps: -Uninstall -Purge after a plain -Uninstall finds the logins by their names, and deletes this user's alone" {
+    ps_install claude
+    assert_success
+    docker volume create claude-profile-work-testuser >/dev/null
+    docker volume create claude-profile-home-testuser >/dev/null
+    docker volume create claude-profile-a-work-testuser >/dev/null
+    docker volume create claude-config-someoneelse >/dev/null
+    docker volume create codex-config-testuser >/dev/null
+    ps_install claude -Uninstall
+    assert_success
+    assert_file_missing "$MANIFEST"
+    # Unanswered, nothing goes, and with -Quiet it is still said what would.
+    run "$PWSH" -NoProfile -File "$REPO_ROOT/install/claude.ps1" -Uninstall -Purge -Quiet < /dev/null
+    assert_success
+    assert_output_contains '    claude-config-testuser'
+    assert_output_contains 'WSL can share this Docker'
+    refute_docker_ran 'volume rm'
+    ps_install claude -Uninstall -Purge -Yes
+    assert_success
+    assert_output_contains 'warning: -Purge will delete these volumes, your Claude Code login included:'
+    [ "$(docker volume ls -q | sort | tr '\n' ' ')" = "claude-config-someoneelse claude-profile-a-work-testuser codex-config-testuser " ] \
+        || fail_with "what is left: $(docker volume ls -q)"
+    ps_install claude -Uninstall -Purge -Yes
+    assert_success
+    assert_output_contains 'No login was found. Nothing to do.'
+    # Only what is there is named.
+    docker volume create claude-local-testuser >/dev/null
+    ps_install claude -Uninstall -Purge -Yes
+    assert_output_contains '    claude-local-testuser'
+    refute_output_contains 'claude-config-testuser'
+}
+
+@test "ps: -Purge that cannot reach Docker removes nothing, and the same command works afterwards" {
+    ps_install claude
+    assert_success
+    PATH="$(stopped_docker)" ps_install claude -Uninstall -Purge -Yes -Quiet
+    assert_status 11
+    assert_output_contains 'error: -Purge cannot reach Docker, and your Claude Code login'
+    assert_output_contains 'Cannot connect to the Docker daemon'
+    assert_output_contains 'Nothing was removed.'
+    assert_output_contains '-Uninstall without -Purge removes the rest'
+    refute_output_contains 'will delete'
+    assert_file_exists "$MANIFEST"
+    assert_file_exists "$LAUNCHER"
+    assert_file_exists "$DF"
+    PATH="$(path_without docker)" ps_install claude -Uninstall -Purge -Yes
+    assert_status 10
+    assert_output_contains 'There is no `docker` on PATH.'
+    assert_file_exists "$MANIFEST"
+    # Without -Purge no docker is needed, as before.
+    PATH="$(stopped_docker)" ps_install claude -Uninstall
+    assert_success
+    assert_file_missing "$MANIFEST"
+    # No record now, and Docker still away: no success either.
+    PATH="$(stopped_docker)" ps_install claude -Uninstall -Purge -Yes
+    assert_status 11
+    assert_output_contains 'error: Docker does not answer, so no login was looked for in its volumes.'
+    refute_output_contains 'Nothing to do'
+    PATH="$(path_without docker)" ps_install claude -Uninstall -Purge -Yes
+    assert_success
+    assert_output_contains 'There is no `docker` on PATH, so no login was looked for'
+    docker volume inspect claude-config-testuser >/dev/null || fail_with "the login went, and the test proves nothing"
+    ps_install claude -Uninstall -Purge -Yes
+    assert_success
+    [ -z "$(docker volume ls -q)" ] || fail_with "left: $(docker volume ls -q)"
+}
+
+@test "ps: -Purge says so when Docker goes away between the list and the deleting" {
+    ps_install claude
+    assert_success
+    PATH="$(stopped_docker 'volume ls')" ps_install claude -Uninstall -Purge -Yes
+    assert_output_contains 'warning: could not remove volume claude-config-testuser: Docker does not answer any more'
+    refute_output_contains 'removed volume'
+}
+
 # --- what every Claude login shares ----------------------------------------
 # The mount strings must be the shell launcher's own: a profile used from WSL
 # and from PowerShell is one login with one memory.

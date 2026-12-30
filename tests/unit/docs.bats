@@ -860,3 +860,16 @@ host=other.invalid'
         | grep -vF 'if (-not (Test-ExitClosesWindow)) { exit $Code }' || true)
     [ -z "$bad" ] || fail_with "a bare exit: $bad"
 }
+
+@test "no test that runs with the real docker purges under the name of whoever runs it" {
+    # --uninstall --purge finds logins by the user's name, with no record of
+    # an install too. A throwaway HOME does not cover that: volumes are not in
+    # it.
+    local f n=0
+    for f in "$REPO_ROOT"/tests/e2e/*.bats "$REPO_ROOT"/tests/e2e-apptainer/*.bats; do
+        grep -q -- '--purge' "$f" || continue
+        n=$((n + 1))
+        grep -q '^    export SANDBOX_FAKE_USER="' "$f" || fail_with "$f purges, and sets no user of its own"
+    done
+    [ "$n" -ge 3 ] || fail_with "looked at $n files; the test proves nothing"
+}

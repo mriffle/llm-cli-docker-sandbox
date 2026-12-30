@@ -44,6 +44,10 @@ e2e_env() {
     export SANDBOX_APPTAINER_TMPDIR="$E2E_TMP/build"
     export SANDBOX_SESSION_DIR="$E2E_TMP/sess"
     export SANDBOX_NO_UPDATE_CHECK=1 NO_COLOR=1
+    # A purge looks in Docker as well, whichever runtime is set up, and the
+    # real docker is on PATH: under the user's own name it would find, and
+    # delete, the logins of whoever runs this.
+    export SANDBOX_FAKE_USER="e2eapptainer$(id -u)"
     export SANDBOX_RUNTIME=apptainer
     export GIT_CONFIG_GLOBAL="$E2E_HOME/.gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
     unset XDG_CONFIG_HOME GH_TOKEN GITHUB_TOKEN SANDBOX_PROFILE SANDBOX_GIT SANDBOX_NO_GIT
