@@ -1772,6 +1772,203 @@ runtime is named:
         || fail_with "differs from v1.8.1: $(diff <(printf '%s\n' "$old") <(printf '%s\n' "$output"))"
 }
 
+# --- a purge with no record of an install, and one that cannot reach Docker --
+
+@test "--uninstall --purge after a plain --uninstall finds the logins by their names, and deletes this user's alone" {
+    run_install claude
+    assert_success
+    docker volume create claude-profile-work-testuser > /dev/null
+    docker volume create claude-profile-a-work-testuser > /dev/null
+    docker volume create claude-config-someoneelse > /dev/null
+    docker volume create codex-config-testuser > /dev/null
+    run_install claude --uninstall
+    assert_success
+    assert_file_missing "$(MANIFEST)"
+    docker_volume_exists claude-config-testuser || fail_with "the plain uninstall did not keep the login; the test proves nothing"
+    run_install claude --uninstall --purge --yes
+    assert_success
+    assert_output_contains "warning: --purge will delete these volumes, your Claude Code login included:"
+    assert_output_contains '    claude-config-testuser'
+    assert_output_contains '    claude-local-testuser'
+    assert_output_contains '    claude-profile-work-testuser'
+    local vol
+    for vol in claude-config-testuser claude-local-testuser claude-profile-work-testuser; do
+        ! docker_volume_exists "$vol" || fail_with "$vol is still there"
+    done
+    for vol in claude-profile-a-work-testuser claude-config-someoneelse codex-config-testuser; do
+        docker_volume_exists "$vol" || fail_with "$vol is not this purge's to delete, and is gone"
+        refute_output_contains "$vol"
+    done
+    # And then there is nothing, and it says so.
+    run_install claude --uninstall --purge --yes
+    assert_success
+    assert_output_contains 'No login was found. Nothing to do.'
+    refute_output_contains 'will delete'
+}
+
+@test "a purge with no record names only what is there" {
+    docker volume create claude-config-testuser > /dev/null
+    run_install claude --uninstall --purge --yes
+    assert_success
+    assert_output_contains '    claude-config-testuser'
+    refute_output_contains 'claude-local-testuser'
+    refute_output_contains 'under Apptainer'
+}
+
+@test "a purge with no record touches nothing but logins" {
+    # With no record, whose these are cannot be told.
+    run_install claude
+    assert_success
+    rm "$(MANIFEST)"
+    : > "$FAKE_DOCKER_LOG"
+    run_install claude --uninstall --purge --yes
+    assert_success
+    ! docker_volume_exists claude-config-testuser || fail_with "the login is still there"
+    assert_file_exists "$(LAUNCHER)"
+    assert_file_exists "$(DF)"
+    refute_docker_ran 'image rm'
+}
+
+@test "a purge with no record asks, and unanswered it deletes nothing; asked again it still finds them" {
+    # A record that goes with a question answered no would leave no way back.
+    run_install claude
+    assert_success
+    run no_terminal bash "$(installer claude)" --uninstall --purge
+    assert_output_contains 'Volumes kept.'
+    assert_file_missing "$(MANIFEST)"
+    run no_terminal bash "$(installer claude)" --uninstall --purge --quiet
+    assert_success
+    assert_output_contains 'Delete them?'
+    assert_output_contains '    claude-config-testuser'
+    run no_terminal bash "$(installer claude)" --uninstall --purge
+    assert_output_contains 'Nothing was deleted.'
+    docker_volume_exists claude-config-testuser || fail_with "the login went with the question unanswered"
+    run_install claude --uninstall --purge --yes
+    ! docker_volume_exists claude-config-testuser || fail_with "the login is still there"
+}
+
+@test "a purge with no record deletes login directories under Apptainer, through a link too, and without a docker says volumes were not looked for" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    mkdir -p "$TESTDIR/scratch/login"
+    echo secret > "$TESTDIR/scratch/login/.credentials.json"
+    rm -rf "$(STATE)/claude-config"
+    ln -s "$TESTDIR/scratch/login" "$(STATE)/claude-config"
+    local far; far=$(cd "$TESTDIR/scratch/login" && pwd -P)
+    FAKE_APPTAINER=1 run_install claude --uninstall
+    assert_success
+    [ -f "$far/.credentials.json" ] || fail_with "the plain uninstall did not keep the login; the test proves nothing"
+    PATH="$(path_without docker)" run bash "$(installer claude)" --uninstall --purge --yes
+    assert_success
+    assert_output_contains "--purge will delete these directories, your Claude Code login under Apptainer included:"
+    assert_output_contains "    $(STATE)/claude-config, a link to $far, which is deleted with it"
+    assert_output_contains 'There is no `docker` on PATH, so no login was looked for in Docker'"'"'s volumes.'
+    [ ! -e "$far" ] || fail_with "the login is still at the far end of the link"
+    [ ! -e "$(STATE)/claude-shared" ] || fail_with "what the logins share is still there"
+}
+
+@test "a purge with no record and a Docker that does not answer says so, and is no success" {
+    FAKE_APPTAINER=1 run_install claude --runtime all
+    assert_success
+    FAKE_APPTAINER=1 run_install claude --uninstall
+    assert_success
+    PATH="$(stopped_docker)" run bash "$(installer claude)" --uninstall --purge --yes
+    assert_status 11
+    assert_output_contains 'error: Docker does not answer, so no login was looked for in its volumes.'
+    assert_output_contains 'Start Docker and run the same command again.'
+    # What could be reached is deleted all the same.
+    [ ! -e "$(STATE)/claude-config" ] || fail_with "the login under Apptainer is still there"
+    # With nothing else to delete, "nothing to do" would be a guess.
+    PATH="$(stopped_docker)" run bash "$(installer claude)" --uninstall --purge --yes
+    assert_status 11
+    refute_output_contains 'Nothing to do'
+    # And the same command finishes it once Docker is back.
+    run_install claude --uninstall --purge --yes
+    assert_success
+    ! docker_volume_exists claude-config-testuser || fail_with "the login is still there"
+}
+
+@test "--purge of a Docker install that cannot reach Docker removes nothing, and the same command works afterwards" {
+    # It listed the volumes, deleted none, said nothing of it, removed the
+    # record and ended 0: a purge that read as one that had worked.
+    local agent rec
+    for agent in claude codex; do
+        run_install "$agent"
+        assert_success
+        rec=$(cat "$(MANIFEST "$agent")")
+        PATH="$(stopped_docker)" run bash "$(installer "$agent")" --uninstall --purge --yes --quiet
+        assert_status 11
+        assert_output_contains 'error: --purge cannot reach Docker, and your'
+        assert_output_contains 'Cannot connect to the Docker daemon'
+        assert_output_contains 'Nothing was removed.'
+        assert_output_contains '--uninstall without --purge removes the rest'
+        refute_output_contains 'will delete'
+        [ "$(cat "$(MANIFEST "$agent")")" = "$rec" ] || fail_with "$agent: the record changed"
+        assert_file_exists "$HOME/.local/bin/$agent-sandbox"
+        assert_file_exists "$HOME/$agent-sandbox/Dockerfile"
+        PATH="$(path_without docker)" run bash "$(installer "$agent")" --uninstall --purge --yes
+        assert_status 10
+        assert_output_contains 'There is no `docker` on PATH.'
+        assert_file_exists "$(MANIFEST "$agent")"
+        run_install "$agent" --uninstall --purge --yes
+        assert_success
+        ! docker_volume_exists "$agent-config-testuser" || fail_with "$agent: the login is still there"
+        assert_file_missing "$(MANIFEST "$agent")"
+    done
+}
+
+@test "--purge of an install under both runtimes that cannot reach Docker leaves Apptainer's logins too" {
+    FAKE_APPTAINER=1 run_install claude --runtime all
+    assert_success
+    PATH="$(stopped_docker)" run bash "$(installer claude)" --uninstall --purge --yes
+    assert_status 11
+    assert_file_exists "$(SIF)"
+    [ -d "$(STATE)/claude-config" ] || fail_with "Apptainer's login went"
+    assert_file_exists "$(MANIFEST)"
+}
+
+@test "a plain --uninstall needs no Docker, as before" {
+    run_install claude
+    assert_success
+    PATH="$(stopped_docker)" run bash "$(installer claude)" --uninstall
+    assert_success
+    assert_file_missing "$(MANIFEST)"
+    assert_file_missing "$(LAUNCHER)"
+}
+
+@test "--purge of an install that is Apptainer's alone does not need Docker, and says when it could not look there" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    PATH="$(stopped_docker)" FAKE_APPTAINER=1 run bash "$(installer claude)" --uninstall --purge --yes
+    assert_success
+    assert_output_contains 'warning: Docker does not answer, so a login that an earlier install left in its volumes was not looked for'
+    [ ! -e "$(STATE)/claude-config" ] || fail_with "the login is still there"
+    assert_file_missing "$(MANIFEST)"
+    # With no docker at all there is nothing to say.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    PATH="$(path_without docker)" FAKE_APPTAINER=1 run bash "$(installer claude)" --uninstall --purge --yes
+    assert_success
+    refute_output_contains 'Docker does not answer'
+}
+
+@test "--purge says so when Docker goes away between the list and the deleting" {
+    run_install claude
+    assert_success
+    PATH="$(stopped_docker 'volume ls')" run bash "$(installer claude)" --uninstall --purge --yes
+    assert_output_contains 'warning: could not remove volume claude-config-testuser: Docker does not answer any more'
+    refute_output_contains 'removed volume'
+    docker_volume_exists claude-config-testuser || fail_with "the test proves nothing"
+}
+
+@test "a purge with no record under WSL says that Windows can be using the same volumes" {
+    docker volume create claude-config-testuser > /dev/null
+    run no_terminal bash "$(installer claude)" --uninstall --purge
+    refute_output_contains 'Windows can share this Docker'
+    SANDBOX_PROC_VERSION="$REPO_ROOT/tests/fixtures/procversion-wsl" run no_terminal bash "$(installer claude)" --uninstall --purge
+    assert_output_contains 'Windows can share this Docker'
+}
+
 @test "codex: --uninstall takes Codex away through a link, where its directory is one" {
     FAKE_APPTAINER=1 run_install codex --runtime apptainer
     assert_success

@@ -672,6 +672,7 @@ ${C_BOLD}Options${C_RESET}
   --force          Reinstall/rebuild even when everything looks current
   --uninstall      Remove the launcher, Dockerfile and image (volumes/auth survive)
   --purge          With --uninstall, also delete the named volumes (destroys auth)
+                   (after an --uninstall that kept them, too)
   --prefix DIR     Directory for the launcher script (default: \$HOME/.local/bin)
   --src-dir DIR    Directory for the Dockerfile (default: $SRC_DIR_DEFAULT)
   --no-build       Install files but skip the docker build
@@ -2255,8 +2256,187 @@ remove_through() {
     [ ! -e "$path" ] && [ ! -L "$path" ]
 }
 
+# Whether Docker answers: 0 when it does, 2 when there is no docker here, 3
+# when it does not answer. docker_check's numbers without its words, which are
+# about installing.
+docker_state() {
+    have docker || return 2
+    docker info >/dev/null 2>&1 || return 3
+}
+
+# This user's volumes that are there, the login profiles' included, by their
+# names alone. Only for a Docker that answers.
+volumes_here() {
+    local vol
+    for vol in $VOLUME_BASENAMES; do
+        ! volume_exists "$vol-$(sandbox_user)" || printf '%s\n' "$vol-$(sandbox_user)"
+    done
+    profile_volumes
+}
+
+# What a purge is about to delete: names of volumes, and of directories under
+# apptainer_state_dir. The callers fill the first, purge_find_dirs the second.
+PURGE_VOLS=''
+PURGE_DIRS=''
+
+# Under Apptainer a login is a directory. Names only, not paths: a home
+# directory may have a space in it.
+purge_find_dirs() {
+    local dir state
+    state=$(apptainer_state_dir)
+    PURGE_DIRS=''
+    for dir in $VOLUME_BASENAMES $STORE_BASENAMES $(profile_dirs); do
+        # A link too, wherever it leads: one that cannot be followed is
+        # no directory to `-d`, and must not be passed over without a word.
+        if [ -d "$state/$dir" ] || [ -L "$state/$dir" ]; then PURGE_DIRS="$PURGE_DIRS $dir"; fi
+    done
+    # And a profile whose link cannot be followed, which the list of
+    # profiles, going by directories, does not have.
+    for dir in "$state/$AGENT-profile-"*; do
+        [ -L "$dir" ] || continue
+        [ ! -d "$dir" ] || continue
+        dir=${dir##*/}
+        case "$dir" in *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*) continue ;; esac
+        PURGE_DIRS="$PURGE_DIRS $dir"
+    done
+}
+
+# The two lists, as they are shown before the question. Not through `say`,
+# which --quiet shuts: the question would be asked without the list, and what
+# a link leads to deleted without ever having been named.
+purge_show_vols() {
+    local vol
+    for vol in $PURGE_VOLS; do warn_more "    $vol"; done
+}
+
+purge_show_dirs() {
+    local dir state led
+    state=$(apptainer_state_dir)
+    for dir in $PURGE_DIRS; do
+        led=$(led_to "$state/$dir")
+        if link_unread "$state/$dir"; then
+            warn_more "    $state/$dir, a link that cannot be followed from here, which is left as it is"
+        elif [ -n "$led" ] && no_login_dir "$led"; then
+            warn_more "    $state/$dir, a link to $led, which is no login and is left as it is"
+        elif [ -n "$led" ]; then
+            warn_more "    $state/$dir, a link to $led, which is deleted with it"
+        else
+            warn_more "    $state/$dir"
+        fi
+    done
+}
+
+# Delete what the two lists name. Only after the question.
+purge_delete() {
+    local vol dir state busy led
+    state=$(apptainer_state_dir)
+    for vol in $PURGE_VOLS; do
+        if ! volume_exists "$vol"; then
+            # Not there; or Docker went away while the question was open.
+            docker_state || warn "could not remove volume $vol: Docker does not answer any more"
+            continue
+        fi
+        if docker volume rm "$vol" >/dev/null 2>&1; then
+            ok "removed volume $vol"
+        else
+            warn "could not remove volume $vol"
+        fi
+    done
+    # A login that a session is running under stays, as a volume does
+    # that a container has mounted; and with it what every session of
+    # this agent uses.
+    busy=''
+    for dir in $PURGE_DIRS; do
+        if apptainer_login_in_use "$dir"; then busy="$busy $dir"; fi
+    done
+    [ -z "$busy" ] || busy="$busy $AGENT-local $STORE_BASENAMES"
+    for dir in $PURGE_DIRS; do
+        case " $busy " in *" $dir "*)
+            warn "could not remove $state/$dir — a session is still running"
+            continue ;;
+        esac
+        if link_unread "$state/$dir"; then
+            warn "left $state/$dir as it is: it is a link that cannot be followed from here — what it leads to is still there"
+            continue
+        fi
+        led=$(led_to "$state/$dir")
+        if remove_through "$state/$dir"; then
+            if [ -n "$led" ]; then ok "removed $state/$dir, and $led, which it was a link to"
+            else ok "removed $state/$dir"; fi
+        elif [ -n "$led" ]; then
+            warn "could not remove $led, which $state/$dir is a link to — it is still there"
+        else
+            warn "could not remove $state/$dir"
+        fi
+    done
+    if manifest_has_runtime apptainer || [ -n "$PURGE_DIRS" ]; then
+        # What the image builds downloaded, kept so that a rebuild
+        # does not fetch the base image again.
+        rm -rf "$(apptainer_cache_dir)"
+        rmdir "$state" 2>/dev/null || true
+    fi
+}
+
+# A purge that cannot reach the Docker the logins are in. $1 is docker_state's
+# answer. Said before anything is removed: a purge that takes the install away
+# and leaves the credentials reads as one that worked.
+purge_no_docker() {
+    local out
+    oops "--purge cannot reach Docker, and your $AGENT_NAME login is in Docker's volumes."
+    if [ "$1" -eq 2 ]; then
+        warn_more "There is no \`docker\` on PATH."
+    else
+        out=$(docker info 2>&1 >/dev/null | tail -n 3) || true
+        [ -z "$out" ] || warn_more "$out"
+    fi
+    warn_more "Nothing was removed."
+    remedy \
+        "Start Docker, and check with:  docker info" \
+        "Run the same command again" \
+        "If Docker is gone from this machine for good: --uninstall without --purge removes the rest"
+    exit $(($1 + 8))
+}
+
+# --uninstall --purge where no install is recorded: after an --uninstall that
+# kept the logins, say. They are found by their names, which are this user's
+# alone, and nothing but logins is touched: with no record, whose a launcher
+# or an image is cannot be told.
+purge_unrecorded() {
+    local docker_rc=0
+    say "$AGENT_NAME sandbox is not installed (no manifest at $(manifest_path))."
+    PURGE_VOLS=''
+    docker_state || docker_rc=$?
+    if [ "$docker_rc" -eq 0 ]; then PURGE_VOLS=$(volumes_here); fi
+    purge_find_dirs
+
+    if [ -n "$PURGE_VOLS" ]; then
+        warn "--purge will delete these volumes, your $AGENT_NAME login included:"
+        purge_show_vols
+        if is_wsl; then
+            warn_more "  (Windows can share this Docker: a sandbox there, under the same user name, uses them too)"
+        fi
+    fi
+    if [ -n "$PURGE_DIRS" ]; then
+        warn "--purge will delete these directories, your $AGENT_NAME login under Apptainer included:"
+        purge_show_dirs
+    fi
+    if [ -n "$PURGE_VOLS$PURGE_DIRS" ]; then
+        if confirm "Delete them?"; then purge_delete; else say "Nothing was deleted."; fi
+    elif [ "$docker_rc" -ne 3 ]; then
+        say "No login was found. Nothing to do."
+    fi
+
+    # What could not be looked at is said, or "nothing to do" would be a guess.
+    case "$docker_rc" in
+        2)  say "There is no \`docker\` on PATH, so no login was looked for in Docker's volumes." ;;
+        3)  oops "Docker does not answer, so no login was looked for in its volumes."
+            warn_more "Start Docker and run the same command again."
+            exit $((docker_rc + 8)) ;;
+    esac
+}
+
 do_uninstall() {
-    local vol launcher dockerfile purge_vols purge_dirs dir state busy led docker_left
+    local vol launcher dockerfile docker_left docker_rc
 
     # --uninstall removes the sandbox under every runtime it was set up for.
     # Someone who names one expects only that one to go, and with --purge
@@ -2271,9 +2451,16 @@ do_uninstall() {
     fi
 
     if ! is_installed; then
+        if [ -n "${PURGE:-}" ]; then purge_unrecorded; return 0; fi
         say "$AGENT_NAME sandbox is not installed (no manifest at $(manifest_path))."
         say "Nothing to do."
         return 0
+    fi
+
+    if [ -n "${PURGE:-}" ] && manifest_has_runtime docker; then
+        docker_rc=0
+        docker_state || docker_rc=$?
+        [ "$docker_rc" -eq 0 ] || purge_no_docker "$docker_rc"
     fi
 
     step "Removing the $AGENT_NAME sandbox"
@@ -2325,110 +2512,38 @@ do_uninstall() {
         # Every login goes, the --sandbox-profile ones included: a credential
         # left behind in a volume nothing lists any more is the worst outcome.
         #
-        # Under both runtimes, whichever the manifest names. The other one's
+        # Under both runtimes, whichever the manifest names: the other one's
         # logins are still there when it was uninstalled without --purge and
-        # this one set up afterwards: the manifest that knew of them went
-        # with that uninstall, and nothing would ever name them again.
-        purge_vols=''; purge_dirs=''
-        state=$(apptainer_state_dir)
+        # this one set up afterwards.
+        PURGE_VOLS=''
         if manifest_has_runtime docker; then
-            for vol in $VOLUME_BASENAMES; do purge_vols="$purge_vols $vol-$(sandbox_user)"; done
-            if have docker && docker info >/dev/null 2>&1; then
-                for vol in $(profile_volumes); do purge_vols="$purge_vols $vol"; done
-            fi
+            for vol in $VOLUME_BASENAMES; do PURGE_VOLS="$PURGE_VOLS $vol-$(sandbox_user)"; done
+            PURGE_VOLS="$PURGE_VOLS $(profile_volumes)"
             warn "--purge will delete these volumes, including your $AGENT_NAME login:"
-            for vol in $purge_vols; do warn_more "    $vol"; done
-        elif have docker && docker info >/dev/null 2>&1; then
+            purge_show_vols
+        else
             # Docker is not set up here now. Only what is there is named.
-            for vol in $VOLUME_BASENAMES; do
-                ! volume_exists "$vol-$(sandbox_user)" || purge_vols="$purge_vols $vol-$(sandbox_user)"
-            done
-            for vol in $(profile_volumes); do purge_vols="$purge_vols $vol"; done
-            if [ -n "$purge_vols" ]; then
+            docker_rc=0
+            docker_state || docker_rc=$?
+            if [ "$docker_rc" -eq 0 ]; then PURGE_VOLS=$(volumes_here); fi
+            if [ -n "$PURGE_VOLS" ]; then
                 warn "--purge will delete these volumes too, left by an earlier install under Docker, your $AGENT_NAME login there included:"
-                for vol in $purge_vols; do warn_more "    $vol"; done
+                purge_show_vols
+            elif [ "$docker_rc" -eq 3 ]; then
+                warn "Docker does not answer, so a login that an earlier install left in its volumes was not looked for"
             fi
         fi
-        # Under Apptainer a login is a directory. Names only, not paths: a
-        # home directory may have a space in it.
-        for dir in $VOLUME_BASENAMES $STORE_BASENAMES $(profile_dirs); do
-            # A link too, wherever it leads: one that cannot be followed is
-            # no directory to `-d`, and must not be passed over without a word.
-            if [ -d "$state/$dir" ] || [ -L "$state/$dir" ]; then purge_dirs="$purge_dirs $dir"; fi
-        done
-        # And a profile whose link cannot be followed, which the list of
-        # profiles, going by directories, does not have.
-        for dir in "$state/$AGENT-profile-"*; do
-            [ -L "$dir" ] || continue
-            [ ! -d "$dir" ] || continue
-            dir=${dir##*/}
-            case "$dir" in *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*) continue ;; esac
-            purge_dirs="$purge_dirs $dir"
-        done
-        if [ -n "$purge_dirs" ]; then
+        purge_find_dirs
+        if [ -n "$PURGE_DIRS" ]; then
             if manifest_has_runtime apptainer; then
                 warn "--purge will delete these directories, including your $AGENT_NAME login under Apptainer:"
             else
                 warn "--purge will delete these directories too, left by an earlier install under Apptainer, your $AGENT_NAME login there included:"
             fi
-            for dir in $purge_dirs; do
-                led=$(led_to "$state/$dir")
-                # Not through `say`, which --quiet shuts: the question
-                # would be asked without the list, and what a link leads to
-                # deleted without ever having been named.
-                if link_unread "$state/$dir"; then
-                    warn_more "    $state/$dir, a link that cannot be followed from here, which is left as it is"
-                elif [ -n "$led" ] && no_login_dir "$led"; then
-                    warn_more "    $state/$dir, a link to $led, which is no login and is left as it is"
-                elif [ -n "$led" ]; then
-                    warn_more "    $state/$dir, a link to $led, which is deleted with it"
-                else
-                    warn_more "    $state/$dir"
-                fi
-            done
+            purge_show_dirs
         fi
         if confirm "Delete them?"; then
-            for vol in $purge_vols; do
-                volume_exists "$vol" || continue
-                if docker volume rm "$vol" >/dev/null 2>&1; then
-                    ok "removed volume $vol"
-                else
-                    warn "could not remove volume $vol"
-                fi
-            done
-            # A login that a session is running under stays, as a volume does
-            # that a container has mounted; and with it what every session of
-            # this agent uses.
-            busy=''
-            for dir in $purge_dirs; do
-                if apptainer_login_in_use "$dir"; then busy="$busy $dir"; fi
-            done
-            [ -z "$busy" ] || busy="$busy $AGENT-local $STORE_BASENAMES"
-            for dir in $purge_dirs; do
-                case " $busy " in *" $dir "*)
-                    warn "could not remove $state/$dir — a session is still running"
-                    continue ;;
-                esac
-                if link_unread "$state/$dir"; then
-                    warn "left $state/$dir as it is: it is a link that cannot be followed from here — what it leads to is still there"
-                    continue
-                fi
-                led=$(led_to "$state/$dir")
-                if remove_through "$state/$dir"; then
-                    if [ -n "$led" ]; then ok "removed $state/$dir, and $led, which it was a link to"
-                    else ok "removed $state/$dir"; fi
-                elif [ -n "$led" ]; then
-                    warn "could not remove $led, which $state/$dir is a link to — it is still there"
-                else
-                    warn "could not remove $state/$dir"
-                fi
-            done
-            if manifest_has_runtime apptainer || [ -n "$purge_dirs" ]; then
-                # What the image builds downloaded, kept so that a rebuild
-                # does not fetch the base image again.
-                rm -rf "$(apptainer_cache_dir)"
-                rmdir "$state" 2>/dev/null || true
-            fi
+            purge_delete
         elif manifest_has_runtime docker; then
             say "Volumes kept."
         else

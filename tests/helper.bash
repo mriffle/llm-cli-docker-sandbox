@@ -202,6 +202,31 @@ path_without() {
     printf '%s' "$dir"
 }
 
+# A PATH on which docker answers nothing, as the client of a daemon that is not
+# running does. FAKE_DOCKER_INFO_RC fails `docker info` alone, and the stand-in
+# goes on deleting volumes: a test that something was left where it is, because
+# docker could not be reached, needs this. With an argument docker answers
+# until it is asked something that begins with it, and never again.
+stopped_docker() {
+    local dir="$TESTDIR/stopped-docker"
+    mkdir -p "$dir"
+    rm -f "$dir/gone"
+    {
+        printf '#!/bin/sh\nuntil=%s\n' "'${1:-}'"
+        printf 'gone=%s\nreal=%s\n' "'$dir/gone'" "'$REPO_ROOT/tests/fixtures/fakebin/docker'"
+        cat <<'SH'
+if [ -n "$until" ] && [ ! -e "$gone" ]; then
+    case "$*" in "$until"*) : > "$gone" ;; esac
+    exec "$real" "$@"
+fi
+echo 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2
+exit 1
+SH
+    } > "$dir/docker"
+    chmod +x "$dir/docker"
+    printf '%s:%s' "$dir" "$PATH"
+}
+
 apptainer_log() { cat "$FAKE_APPTAINER_LOG"; }
 
 assert_apptainer_ran() {

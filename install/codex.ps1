@@ -968,6 +968,7 @@ Options
   -Force         Reinstall/rebuild even when everything looks current
   -Uninstall     Remove the launcher, Dockerfile and image (volumes/auth survive)
   -Purge         With -Uninstall, also delete the named volumes (destroys auth)
+                 (after an -Uninstall that kept them, too)
   -Prefix DIR    Directory for the launcher (default: <home>\bin;
                  remembered on later runs)
   -SrcDir DIR    Directory for the Dockerfile (default: <home>\$script:Agent-sandbox;
@@ -1123,10 +1124,95 @@ function Invoke-Check {
     return $rc
 }
 
+# Whether Docker answers: 0 when it does, else the code the installer ends
+# with for a docker that is missing or silent.
+function Get-DockerState {
+    if (-not (Test-HaveCommand 'docker')) { return $script:ExitMissingDocker }
+    & docker info 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $script:ExitDockerUnreachable }
+    return 0
+}
+
+# The volumes a purge is about to delete, as they are shown before the
+# question. Not through Say, which -Quiet shuts: the question must not be
+# asked of nothing, nor the volumes go unnamed with -Yes.
+function Show-PurgeVolumes {
+    param([string[]]$Volumes)
+    foreach ($vol in $Volumes) { [Console]::Error.WriteLine("    $vol") }
+}
+
+# Delete them. Only after the question.
+function Remove-PurgeVolumes {
+    param([string[]]$Volumes)
+    foreach ($vol in $Volumes) {
+        if (-not (Test-DockerVolume $vol)) {
+            # Not there; or Docker went away while the question was open.
+            if ((Get-DockerState) -ne 0) { Warn "could not remove volume ${vol}: Docker does not answer any more" }
+            continue
+        }
+        & docker volume rm $vol 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) { Ok "removed volume $vol" } else { Warn "could not remove volume $vol" }
+    }
+}
+
+# A purge that cannot reach the Docker the logins are in. $State is
+# Get-DockerState's answer. Said before anything is removed: a purge that
+# takes the install away and leaves the credentials reads as one that worked.
+function Stop-PurgeWithoutDocker {
+    param([int]$State)
+    Oops "-Purge cannot reach Docker, and your $script:AgentName login is in Docker's volumes."
+    if ($State -eq $script:ExitMissingDocker) {
+        [Console]::Error.WriteLine('There is no `docker` on PATH.')
+    } else {
+        $info = (& docker info 2>&1 | Out-String)
+        [Console]::Error.WriteLine((($info.Trim() -split "`n" | Select-Object -Last 3) -join "`n"))
+    }
+    [Console]::Error.WriteLine('Nothing was removed.')
+    Remedy @(
+        'Start Docker Desktop, and check with:  docker info',
+        'Run the same command again',
+        'If Docker is gone from this machine for good: -Uninstall without -Purge removes the rest'
+    )
+    Stop-Installer $State
+}
+
+# -Uninstall -Purge where no install is recorded: after an -Uninstall that
+# kept the logins, say. They are found by their names, which are this user's
+# alone, and nothing but logins is touched: with no record, whose a launcher
+# or an image is cannot be told.
+function Invoke-PurgeUnrecorded {
+    Say "$script:AgentName sandbox is not installed."
+    $state = Get-DockerState
+    if ($state -eq $script:ExitMissingDocker) {
+        Say "There is no ``docker`` on PATH, so no login was looked for in Docker's volumes."
+        return
+    }
+    if ($state -ne 0) {
+        Oops "Docker does not answer, so no login was looked for in its volumes."
+        [Console]::Error.WriteLine('Start Docker Desktop and run the same command again.')
+        Stop-Installer $state
+    }
+    $purgeVols = @($script:VolumeBasenames | ForEach-Object { "$_-$(Get-VolumeUser)" } | Where-Object { Test-DockerVolume $_ })
+    $purgeVols += @(Get-ProfileVolumes)
+    if ($purgeVols.Count -eq 0) {
+        Say 'No login was found. Nothing to do.'
+        return
+    }
+    Warn "-Purge will delete these volumes, your $script:AgentName login included:"
+    Show-PurgeVolumes $purgeVols
+    [Console]::Error.WriteLine('  (WSL can share this Docker: a sandbox there, under the same user name, uses them too)')
+    if (Confirm-Action 'Delete them?') { Remove-PurgeVolumes $purgeVols } else { Say 'Nothing was deleted.' }
+}
+
 function Invoke-Uninstall {
     if (-not (Test-Installed)) {
+        if ($script:Purge) { Invoke-PurgeUnrecorded; return }
         Say "$script:AgentName sandbox is not installed. Nothing to do."
         return
+    }
+    if ($script:Purge) {
+        $state = Get-DockerState
+        if ($state -ne 0) { Stop-PurgeWithoutDocker $state }
     }
     Step "Removing the $script:AgentName sandbox"
 
@@ -1155,18 +1241,10 @@ function Invoke-Uninstall {
         # Every login goes, the --sandbox-profile ones included: a credential
         # left behind in a volume nothing lists any more is the worst outcome.
         $purgeVols = @($script:VolumeBasenames | ForEach-Object { "$_-$(Get-VolumeUser)" })
-        if (Test-HaveCommand 'docker') { $purgeVols += @(Get-ProfileVolumes) }
+        $purgeVols += @(Get-ProfileVolumes)
         Warn "-Purge will delete these volumes, including your $script:AgentName login:"
-        # Not through Say, which -Quiet shuts: the question must not be asked
-        # of nothing, nor the volumes go unnamed with -Yes.
-        foreach ($vol in $purgeVols) { [Console]::Error.WriteLine("    $vol") }
-        if (Confirm-Action 'Delete them?') {
-            foreach ($vol in $purgeVols) {
-                if (-not (Test-DockerVolume $vol)) { continue }
-                & docker volume rm $vol 2>&1 | Out-Null
-                if ($LASTEXITCODE -eq 0) { Ok "removed volume $vol" } else { Warn "could not remove volume $vol" }
-            }
-        } else { Say 'Volumes kept.' }
+        Show-PurgeVolumes $purgeVols
+        if (Confirm-Action 'Delete them?') { Remove-PurgeVolumes $purgeVols } else { Say 'Volumes kept.' }
     } else {
         Info 'volumes kept (your login survives); pass -Purge to delete them'
     }

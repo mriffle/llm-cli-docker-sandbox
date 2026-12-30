@@ -697,12 +697,16 @@ curl -fsSL .../install/claude.sh | bash -s -- --uninstall --purge   # also delet
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.ps1))) -Check
 ```
 
-**Ask for `--purge` in the same run as the `--uninstall`, and with Docker running.** The installer finds your logins through the record of the install, and a plain `--uninstall` removes that record: a `--uninstall --purge` afterwards says "not installed" and does nothing, and the logins are still there. A purge made while Docker cannot be reached leaves the volumes behind the same way. What is left can be listed and removed by hand:
+**You can change your mind later.** After a plain `--uninstall`, or a question you answered no, `--uninstall --purge` finds the logins that are still there by their names, lists them and asks. With no install on record it deletes logins and nothing else.
+
+**A purge needs Docker running** when the sandbox was set up for Docker, because that is where the logins are. If Docker can't be reached it removes nothing, says so and ends with an error (10 when there is no `docker`, 11 when it doesn't answer): start Docker and run the same command again. A plain `--uninstall` doesn't need Docker. With no install on record, a Docker that doesn't answer is an error too, since nobody can say what is in it; login directories under Apptainer are still listed and deleted. On a machine that runs both Windows and WSL, the two can share one Docker, and with the same user name on both sides they share these volumes: a purge on one side deletes the other's login.
+
+To look for yourself, or to remove a login by hand:
 
 ```bash
-docker volume ls -q | grep -E "^(claude|codex)-(config|local|profile-[a-z0-9_]+)-$USER\$"   # logins left under Docker
+docker volume ls -q | grep -E "^(claude|codex)-(config|local|profile-[a-z0-9_]+)-$USER\$"   # logins under Docker
 docker volume rm claude-config-$USER claude-local-$USER                                      # each name the first line listed
-ls -l ~/.local/share/agent-sandbox/apptainer/                                               # logins left under Apptainer
+ls -l ~/.local/share/agent-sandbox/apptainer/                                               # logins under Apptainer
 rm -rf ~/.local/share/agent-sandbox/apptainer/claude-config                                 # each directory you want gone
 ```
 

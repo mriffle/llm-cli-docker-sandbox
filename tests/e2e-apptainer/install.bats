@@ -46,6 +46,10 @@ setup_file() {
     export XDG_CACHE_HOME="$E2E_HOME/.cache"
     export SANDBOX_APPTAINER_TMPDIR="$E2E_TMP/build"
     export SANDBOX_NO_UPDATE_CHECK=1 NO_COLOR=1
+    # A purge looks in Docker as well, whichever runtime is set up, and the
+    # real docker is on PATH: under the user's own name it would find, and
+    # delete, the logins of whoever runs this.
+    export SANDBOX_FAKE_USER="e2eapptainer$(id -u)"
     unset XDG_CONFIG_HOME SANDBOX_RUNTIME
 
     # Both images, once, for the whole file. Codex's under a umask that
@@ -72,6 +76,7 @@ setup() {
     export XDG_CACHE_HOME="$E2E_HOME/.cache"
     export SANDBOX_APPTAINER_TMPDIR="$E2E_TMP/build"
     export SANDBOX_NO_UPDATE_CHECK=1 NO_COLOR=1
+    export SANDBOX_FAKE_USER="e2eapptainer$(id -u)"
     unset XDG_CONFIG_HOME SANDBOX_RUNTIME
     STATE="$XDG_DATA_HOME/agent-sandbox/apptainer"
     CLAUDE_SIF="$STATE/claude.sif"
