@@ -451,25 +451,302 @@ container_env_lacks() {
     container_env_has "SANDBOX_GIT_TOKEN=s3cret"
 }
 
-@test "tmux: GH_TOKEN in a pane is the tmux server's, not the launching shell's" {
-    # As in v1.8.1, and as the README says: the launch that reads the token
-    # runs inside the pane. A token is not a setting the launcher writes into
-    # the pane's command line, where `ps` would show it.
+# A TMPDIR of this test's own that a token may be written in, whatever the
+# umask of whoever runs the suite.
+own_tmpdir() { mkdir -p "$TESTDIR/t"; chmod 700 "$TESTDIR/t"; export TMPDIR="$TESTDIR/t"; }
+
+# What is left of the files a token is handed over in, wherever they may be.
+token_files() { find "$TESTDIR" -name 'agent-sandbox-git.*' 2>/dev/null; }
+
+@test "tmux: the token a pane forwards is the launching shell's, and never the tmux server's" {
     export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git
     export FAKE_GIT_CRED_USER=ada FAKE_GIT_CRED_PASS=from-the-helper
-    rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"
-    : > "$FAKE_TMUX_LOG"; : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_ENV"
+    own_tmpdir
+    GH_TOKEN=the-callers pane_launch 'GH_TOKEN=the-servers GITHUB_TOKEN=the-servers-too' --sandbox-git
+    container_env_has "SANDBOX_GIT_TOKEN=the-callers"
+    # The other name, where the server has the one that comes first.
+    GITHUB_TOKEN=the-callers-too pane_launch 'GH_TOKEN=the-servers' --sandbox-git
+    container_env_has "SANDBOX_GIT_TOKEN=the-callers-too"
+    # Both, and the first wins, as outside tmux.
+    GH_TOKEN=first GITHUB_TOKEN=second pane_launch '' --sandbox-git
+    container_env_has "SANDBOX_GIT_TOKEN=first"
+    # By the variable as by the flag.
+    SANDBOX_GIT=1 GH_TOKEN=the-callers pane_launch 'GH_TOKEN=the-servers'
+    container_env_has "SANDBOX_GIT_TOKEN=the-callers"
+    # A shell that has none: the server's is not used in its place.
+    pane_launch 'GH_TOKEN=the-servers GITHUB_TOKEN=the-servers-too' --sandbox-git
+    container_env_has "SANDBOX_GIT_TOKEN=from-the-helper"
+    [ -z "$(token_files)" ] || fail_with "left behind: $(token_files)"
+}
+
+@test "tmux: the token is the launching shell's with --sandbox-git after --sandbox-tmux as well" {
+    # The words after --sandbox-tmux are the pane's launch to read, and it
+    # takes flags of the launcher's from the front of them.
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git
+    export FAKE_GIT_CRED_USER=ada FAKE_GIT_CRED_PASS=from-the-helper
+    export FAKE_TMUX_SERVER_ENV='GH_TOKEN=the-servers'
+    mkdir -p "$TESTDIR/data"
+    own_tmpdir
     cd "$PROJECT"
-    GH_TOKEN=the-callers GITHUB_TOKEN=the-callers-too FAKE_TMUX_SERVER_ENV='' run bash "$LAUNCH" --sandbox-git --sandbox-tmux-detached
+    GH_TOKEN=the-callers run bash "$LAUNCH" --sandbox-tmux-detached --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=the-callers"
+    rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"; : > "$FAKE_DOCKER_ENV"
+    GH_TOKEN=the-callers run bash "$LAUNCH" --sandbox-tmux --sandbox-ro "$TESTDIR/data" --sandbox-git --resume
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=the-callers"
+    rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"; : > "$FAKE_DOCKER_ENV"
+    run bash "$LAUNCH" --sandbox-tmux-detached --sandbox-git
     assert_success
     container_env_has "SANDBOX_GIT_TOKEN=from-the-helper"
-    ! grep -q 'the-callers' "$FAKE_TMUX_LOG" || fail_with "the token is in tmux's command line"
-    # The server's own is what the pane has.
-    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_ENV"
-    rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"
-    GH_TOKEN=the-callers FAKE_TMUX_SERVER_ENV='GH_TOKEN=the-servers' run bash "$LAUNCH" --sandbox-git --sandbox-tmux-detached
-    assert_success
-    container_env_has "SANDBOX_GIT_TOKEN=the-servers"
+    [ -z "$(token_files)" ] || fail_with "left behind: $(token_files)"
+}
+
+@test "tmux: GitHub Enterprise's tokens, which gh reads, are the launching shell's too" {
+    export FAKE_GIT_ORIGIN=https://git.example.com/ada/looms.git
+    export FAKE_GH_TOKEN=from-gh
+    GH_ENTERPRISE_TOKEN=the-callers pane_launch 'GH_ENTERPRISE_TOKEN=the-servers' --sandbox-git
+    container_env_has "SANDBOX_GIT_TOKEN=the-callers"
+    GITHUB_ENTERPRISE_TOKEN=the-callers-too pane_launch 'GH_ENTERPRISE_TOKEN=the-servers' --sandbox-git
+    container_env_has "SANDBOX_GIT_TOKEN=the-callers-too"
+    pane_launch 'GH_ENTERPRISE_TOKEN=the-servers GITHUB_ENTERPRISE_TOKEN=the-servers-too' --sandbox-git
+    container_env_has "SANDBOX_GIT_TOKEN=from-gh"
+}
+
+@test "tmux: a token is on no command line, and its file is for its owner alone and gone once read" {
+    # A tmux that looks at the file before it runs the pane, as somebody else
+    # on the machine might.
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git
+    local token='ghp_s3cret$HOME`id`"q'\'' z'
+    mkdir -p "$TESTDIR/look"
+    own_tmpdir
+    cat > "$TESTDIR/look/tmux" <<SH
+#!/usr/bin/env bash
+case "\$1" in new-session)
+    for f in "$TESTDIR"/t/agent-sandbox-git.*; do
+        { ls -l "\$f" | cut -c1-10; cat "\$f" | tr '\\0' '\\n'; } >> "$TESTDIR/seen"
+    done ;;
+esac
+exec "$REPO_ROOT/tests/fixtures/fakebin/tmux" "\$@"
+SH
+    chmod +x "$TESTDIR/look/tmux"
+    umask 000
+    GH_TOKEN="$token" PATH="$TESTDIR/look:$PATH" pane_launch '' --sandbox-git
+    [ "$(cat "$TESTDIR/seen")" = "-rw-------
+GH_TOKEN=$token
+." ] || fail_with "the file was: $(cat "$TESTDIR/seen")"
+    container_env_has "SANDBOX_GIT_TOKEN=$token"
+    ! grep -q 's3cret' "$FAKE_TMUX_LOG" || fail_with "the token is in tmux's command line"
+    ! grep -q 's3cret' "$FAKE_DOCKER_ARGV" || fail_with "the token is in docker's command line"
+    [ -z "$(token_files)" ] || fail_with "left behind: $(token_files)"
+}
+
+@test "tmux: a token's file is in the user's runtime directory where there is one, else in TMPDIR" {
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git
+    mkdir -p "$TESTDIR/run"
+    chmod 700 "$TESTDIR/run"
+    own_tmpdir
+    local run tmp
+    run=$(cd "$TESTDIR/run" && pwd -P)
+    tmp=$(cd "$TMPDIR" && pwd -P)
+    GH_TOKEN=tok XDG_RUNTIME_DIR="$TESTDIR/run" pane_launch '' --sandbox-git
+    tmux_log_has "SANDBOX_TMUX_TOKENS=$run/agent-sandbox-git."
+    container_env_has "SANDBOX_GIT_TOKEN=tok"
+    # One that is not there, another user's say, is passed over.
+    GH_TOKEN=tok XDG_RUNTIME_DIR="$TESTDIR/nowhere" pane_launch '' --sandbox-git
+    tmux_log_has "SANDBOX_TMUX_TOKENS=$tmp/agent-sandbox-git."
+    container_env_has "SANDBOX_GIT_TOKEN=tok"
+    # And so is one where another user could put a file of theirs in its
+    # place: one that others may write, without the sticky bit.
+    local mode
+    for mode in 777 770 702 720; do
+        chmod "$mode" "$TESTDIR/run"
+        GH_TOKEN=tok XDG_RUNTIME_DIR="$TESTDIR/run" pane_launch '' --sandbox-git
+        tmux_log_has "SANDBOX_TMUX_TOKENS=$tmp/agent-sandbox-git."
+        container_env_has "SANDBOX_GIT_TOKEN=tok"
+    done
+    for mode in 1777 755; do
+        chmod "$mode" "$TESTDIR/run"
+        GH_TOKEN=tok XDG_RUNTIME_DIR="$TESTDIR/run" pane_launch '' --sandbox-git
+        tmux_log_has "SANDBOX_TMUX_TOKENS=$run/agent-sandbox-git."
+    done
+    # Or one that is in such a directory, and could be moved away whole, by a
+    # link to it too.
+    mkdir -p "$TESTDIR/open/run"
+    chmod 700 "$TESTDIR/open/run"
+    chmod 777 "$TESTDIR/open"
+    ln -s "$TESTDIR/open/run" "$TESTDIR/link"
+    local dir
+    for dir in "$TESTDIR/open/run" "$TESTDIR/link"; do
+        GH_TOKEN=tok XDG_RUNTIME_DIR="$dir" pane_launch '' --sandbox-git
+        tmux_log_has "SANDBOX_TMUX_TOKENS=$tmp/agent-sandbox-git."
+        container_env_has "SANDBOX_GIT_TOKEN=tok"
+    done
+    # A safe one is used by the name its links lead to: nobody can turn those
+    # round in between.
+    chmod 755 "$TESTDIR/open"
+    GH_TOKEN=tok XDG_RUNTIME_DIR="$TESTDIR/link" pane_launch '' --sandbox-git
+    tmux_log_has "SANDBOX_TMUX_TOKENS=$(cd "$TESTDIR/open/run" && pwd -P)/agent-sandbox-git."
+}
+
+@test "tmux: a token's file is not made in a directory that is another user's, the sticky bit or not" {
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git
+    mkdir -p "$TESTDIR/theirs/run" "$TESTDIR/st"
+    chmod 1777 "$TESTDIR/theirs"
+    chmod 700 "$TESTDIR/theirs/run"
+    own_tmpdir
+    # Nobody but root can give a directory away: a stat that says so.
+    local tmp theirs real
+    tmp=$(cd "$TMPDIR" && pwd -P)
+    theirs=$(cd "$TESTDIR/theirs" && pwd -P)
+    real=$(command -v stat)
+    cat > "$TESTDIR/st/stat" <<SH
+#!/bin/sh
+case "\$*" in *"%u $theirs") echo 54321; exit 0 ;; esac
+exec "$real" "\$@"
+SH
+    chmod +x "$TESTDIR/st/stat"
+    local dir
+    for dir in "$theirs" "$theirs/run"; do
+        GH_TOKEN=tok XDG_RUNTIME_DIR="$dir" PATH="$TESTDIR/st:$PATH" pane_launch '' --sandbox-git
+        tmux_log_has "SANDBOX_TMUX_TOKENS=$tmp/agent-sandbox-git."
+        # And without that stat it is taken, or this proves nothing.
+        GH_TOKEN=tok XDG_RUNTIME_DIR="$dir" pane_launch '' --sandbox-git
+        tmux_log_has "SANDBOX_TMUX_TOKENS=$dir/agent-sandbox-git."
+    done
+}
+
+@test "tmux: a token that cannot be written in one directory goes in the next, and leaves nothing in the first" {
+    [ -e /dev/full ] || skip "no /dev/full to fail a write with"
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git
+    mkdir -p "$TESTDIR/full" "$TESTDIR/mk"
+    chmod 700 "$TESTDIR/full"
+    own_tmpdir
+    local full tmp real
+    full=$(cd "$TESTDIR/full" && pwd -P)
+    tmp=$(cd "$TMPDIR" && pwd -P)
+    real=$(command -v mktemp)
+    # A mktemp whose file in that directory takes no byte.
+    cat > "$TESTDIR/mk/mktemp" <<SH
+#!/bin/sh
+case "\$1" in "$full"/*) ln -s /dev/full "$full/agent-sandbox-git.full" && echo "$full/agent-sandbox-git.full"; \${SHUT:+chmod 500 "$full"}; exit 0 ;; esac
+exec "$real" "\$@"
+SH
+    chmod +x "$TESTDIR/mk/mktemp"
+    GH_TOKEN=tok XDG_RUNTIME_DIR="$full" PATH="$TESTDIR/mk:$PATH" pane_launch '' --sandbox-git
+    tmux_log_has "SANDBOX_TMUX_TOKENS=$tmp/agent-sandbox-git."
+    container_env_has "SANDBOX_GIT_TOKEN=tok"
+    [ -z "$(ls "$full")" ] || fail_with "left behind: $(ls "$full")"
+    # Where that file cannot be taken away either, nothing goes on.
+    [ "$(id -u)" -ne 0 ] || skip "root removes everything"
+    rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"; : > "$FAKE_TMUX_LOG"
+    GH_TOKEN=tok SHUT=1 XDG_RUNTIME_DIR="$full" PATH="$TESTDIR/mk:$PATH" run bash "$LAUNCH" --sandbox-git --sandbox-tmux-detached
+    chmod 700 "$full"
+    assert_failure
+    assert_output_contains "cannot remove $full/agent-sandbox-git.full"
+    refute_tmux_log 'new-session'
+}
+
+@test "tmux: no token is handed over to a launch that will not read one" {
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git
+    GH_TOKEN=tok pane_launch ''
+    refute_tmux_log 'TOKEN'
+    container_env_lacks SANDBOX_GIT_TOKEN
+    # The same word further on is the agent's.
+    cd "$PROJECT"
+    local words
+    for words in '-p --sandbox-git' '--sandbox-ro --sandbox-git' '--sandbox-gpu --resume --sandbox-git'; do
+        rm -rf "$FAKE_TMUX_STATE"; mkdir -p "$FAKE_TMUX_STATE"; : > "$FAKE_TMUX_LOG"
+        # shellcheck disable=SC2086  # words
+        GH_TOKEN=tok FAKE_TMUX_SERVER_ENV='' run bash "$LAUNCH" --sandbox-tmux-detached $words
+        assert_success
+        tmux_log_has 'new-session'
+        refute_tmux_log 'TOKEN'
+    done
+    GH_TOKEN=tok SANDBOX_NO_GIT=1 pane_launch '' --sandbox-git
+    refute_tmux_log 'TOKEN'
+    container_env_lacks SANDBOX_GIT_TOKEN
+}
+
+@test "tmux: a session that does not come to read its token leaves no file" {
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git
+    mkdir -p "$TESTDIR/bad"
+    own_tmpdir
+    # tmux makes no session.
+    printf '#!/bin/sh\ncase "$1" in new-session) exit 1 ;; has-session) exit 1 ;; esac\nexit 0\n' > "$TESTDIR/bad/tmux"
+    chmod +x "$TESTDIR/bad/tmux"
+    cd "$PROJECT"
+    GH_TOKEN=tok PATH="$TESTDIR/bad:$PATH" run bash "$LAUNCH" --sandbox-git --sandbox-tmux-detached
+    assert_failure
+    assert_output_contains 'could not create the tmux session'
+    [ -z "$(token_files)" ] || fail_with "left behind: $(token_files)"
+    # The pane's launch is refused before it asks for a credential.
+    printf 'GH_TOKEN=tok\0.\0' > "$TESTDIR/t/agent-sandbox-git.refused"
+    SANDBOX_IN_TMUX=1 SANDBOX_TMUX_TOKENS="$TESTDIR/t/agent-sandbox-git.refused" SANDBOX_GPU=1 SANDBOX_NO_GPU=1 run bash "$LAUNCH"
+    assert_failure
+    assert_output_contains 'are both set'
+    [ -z "$(token_files)" ] || fail_with "left behind: $(token_files)"
+    # And the pane's own shell removes it when the launcher cannot start.
+    local cmd
+    local tmp; tmp=$(cd "$TMPDIR" && pwd -P)
+    GH_TOKEN=tok pane_launch '' --sandbox-git
+    printf 'GH_TOKEN=tok\0' > "$TESTDIR/t/agent-sandbox-git.left"
+    cmd=$(sed -n 's/^tmux new-session .* \(SANDBOX_IN_TMUX=1 .*\)$/\1/p' "$FAKE_TMUX_LOG" \
+        | sed -e "s#$tmp/agent-sandbox-git\.[A-Za-z0-9]*#$TESTDIR/t/agent-sandbox-git.left#g" -e "s#$LAUNCH#/nowhere/launcher#")
+    case "$cmd" in *'/nowhere/launcher'*'agent-sandbox-git.left'*) ;; *) fail_with "the test did not find the pane's command: $cmd" ;; esac
+    sh -c "$cmd" < /dev/null > /dev/null 2>&1 || true
+    [ -z "$(token_files)" ] || fail_with "left behind: $(token_files)"
+}
+
+@test "tmux: a pane whose token is gone or cut short stops, and does not take another's" {
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git
+    export FAKE_GIT_CRED_USER=ada FAKE_GIT_CRED_PASS=from-the-helper
+    cd "$PROJECT"
+    SANDBOX_IN_TMUX=1 SANDBOX_GIT=1 SANDBOX_TMUX_TOKENS="$TESTDIR/gone" run bash "$LAUNCH"
+    assert_failure
+    assert_output_contains 'could not be read: it is handed over once'
+    refute_docker_ran 'docker run'
+    # Nor one that is not whole: a full disk or a quota on a network
+    # filesystem can say so only after the writing is over.
+    local part
+    for part in '' 'GH_TOK' 'GH_TOKEN=tok' 'GH_TOKEN=tok\0'; do
+        # shellcheck disable=SC2059  # the \0 is printf's to read
+        printf "$part" > "$TESTDIR/part"
+        SANDBOX_IN_TMUX=1 SANDBOX_GIT=1 SANDBOX_TMUX_TOKENS="$TESTDIR/part" run bash "$LAUNCH"
+        assert_failure
+        assert_output_contains 'could not be read'
+        [ ! -e "$TESTDIR/part" ] || fail_with "the file is still there"
+    done
+    refute_docker_ran 'docker run'
+}
+
+@test "tmux: a pane that cannot remove the file its token came in stops, and leaves no token in it" {
+    [ "$(id -u)" -ne 0 ] || skip "root removes everything"
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git
+    mkdir -p "$TESTDIR/shut"
+    printf 'GH_TOKEN=tok\0.\0' > "$TESTDIR/shut/file"
+    chmod 500 "$TESTDIR/shut"
+    cd "$PROJECT"
+    SANDBOX_IN_TMUX=1 SANDBOX_GIT=1 SANDBOX_TMUX_TOKENS="$TESTDIR/shut/file" run bash "$LAUNCH"
+    chmod 700 "$TESTDIR/shut"
+    assert_failure
+    assert_output_contains "cannot remove $TESTDIR/shut/file"
+    refute_output_contains 'still in it'
+    [ ! -s "$TESTDIR/shut/file" ] || fail_with "the token is still in the file"
+    refute_docker_ran 'docker run'
+}
+
+@test "tmux: a token that no file can be written for stops the launch, and starts no session" {
+    [ "$(id -u)" -ne 0 ] || skip "root writes everywhere"
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git
+    mkdir -p "$TESTDIR/no"
+    printf '#!/bin/sh\nexit 1\n' > "$TESTDIR/no/mktemp"
+    chmod +x "$TESTDIR/no/mktemp"
+    cd "$PROJECT"
+    GH_TOKEN=tok PATH="$TESTDIR/no:$PATH" run bash "$LAUNCH" --sandbox-git --sandbox-tmux-detached
+    assert_failure
+    assert_output_contains 'cannot hand your git token to the tmux session'
+    refute_tmux_log 'new-session'
 }
 
 @test "tmux: a server started under SANDBOX_APPTAINER=1 does not loosen later sessions" {

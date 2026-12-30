@@ -24,6 +24,7 @@ excused() {
         SANDBOX_IN_TMUX) ;;                # set by the launcher itself, for the pane
         SANDBOX_PWD) ;;                    # a tmux session variable, not the process environment
         SANDBOX_GIT_USER*|SANDBOX_GIT_TOKEN*) ;;  # resolved inside the pane; a secret never goes on a command line
+        SANDBOX_TMUX_TOKENS) ;;            # the file a pane reads its tokens from, written out beside the list
         SANDBOX_FAKE_*) ;;                 # test seams
         SANDBOX_NETWORK) ;;                # given to an Apptainer session, to say what its network is; never read
         SANDBOX_FILE_END) ;;               # not a variable: the end of a here-document in the image's definition

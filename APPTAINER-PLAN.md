@@ -417,7 +417,7 @@ decision owed: GPU passthrough (§5.6) and login profiles (§5.3).
 | D46 | **A launch at a terminal on a machine with no `setsid` is refused** (§8.6, §8.9). Decided 2026-12-27. | Owner's decision ("Option A"), over a warning: the same footing as the refusal without `script`, which he approved after the second review. |
 | D47 | **Three fixes that a v1.8.1 user can notice are kept** (§5.10): a link to a file given to `--sandbox-ro`/`--sandbox-rw` is judged and mounted as the file it leads to; `--prefix` and `--src-dir` are remembered by later runs; a project on a Windows network share is mounted at its own path. Decided 2026-12-27. | Owner's decision ("Option A", keep all three). |
 | D48 | **All Claude logins go on sharing one copy of Claude Code** (`claude-local`), writable in every session. Decided 2026-12-27. | Owner's decision ("Option A"), over a copy for each login. So a profile is a guard against mistakes and no wall between accounts, under both runtimes, as since v1.8.0; the README says so. He was asked whether the other way should go on the list in §12 and did not say: it is not on it. |
-| D49 | **With `--sandbox-git --sandbox-tmux`, a token in `GH_TOKEN` or `GITHUB_TOKEN` is still read from the tmux server's environment in v1.9.0**, as in v1.8.1, and the README says so. Carrying the launching shell's token into the pane is wanted and is put off. Decided 2026-12-27. | Owner's decision ("Yes, A for now, but definitely note we will want to do B later"). B is a private file that the pane's launch reads and removes; a token cannot go on the pane's command line (§10). Second entry of §12. |
+| D49 | **With `--sandbox-git --sandbox-tmux`, a token in `GH_TOKEN` or `GITHUB_TOKEN` is still read from the tmux server's environment in v1.9.0**, as in v1.8.1, and the README says so. Carrying the launching shell's token into the pane is wanted and is put off. Decided 2026-12-27. (**Done after v1.9.0, on 2026-12-29: §12.**) | Owner's decision ("Yes, A for now, but definitely note we will want to do B later"). B is a private file that the pane's launch reads and removes; a token cannot go on the pane's command line (§10). Second entry of §12. |
 | D50 | **The smaller fixes that a v1.8.1 user can notice are kept** (§5.10): doctor's one line when `SANDBOX_NO_GIT` is set; the warning after a home directory has moved; arguments from cmd.exe arriving whole; the purge's list shown under `--quiet`; what is done with a relative `--prefix` or `--src-dir` that v1.8.1 recorded; a `SANDBOX_RUNTIME` that names no runtime stopping the launch. Decided 2026-12-27. | Owner's decision ("Option A", keep all). |
 | D51 | **Four refusals under the Apptainer runtime are kept**: a launch whose container is not under its system-call filter; a session's request for a listener on a filter of its own; a session directory on a filesystem that gives no file locks; a relative `SANDBOX_SESSION_DIR`. Decided 2026-12-27. | Owner's decision ("Option A", keep all four), over a warning in place of any of them. |
 | D52 | **The PowerShell installer goes on refusing one of its own options given as `-Prefix` or `-SrcDir`** (§8.13), as v1.9.0 does. Decided 2026-12-29. | Owner's decision ("Keep the refusal"), over taking the word for the option it names and over removing the refusal. It had been built in the ninth round without asking him. |
@@ -2901,6 +2901,15 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
   - Docker going away between the list and the deleting is said, for each
     volume.
   - The installer's `--help` and `-Help` have one line more.
+- **After v1.9.0, the token in a tmux pane (D49, §12)**: with
+  `--sandbox-git --sandbox-tmux` a session is given the `GH_TOKEN` or
+  `GITHUB_TOKEN` of the shell it was launched from. v1.8.1 gave it the tmux
+  server's. **Somebody who has the token only in the tmux server's
+  environment sees a change**: it is not used any more, and `gh` or the git
+  credential helper is asked. The pane's command line has four names more,
+  empty, and with a token the name of a file. `respawn-pane` of a session
+  that was handed a token stops with a message. Without `--sandbox-git`
+  nothing changes.
 
 **Rules that keep it so:**
 1. **The installer never turns to Apptainer** (D15, §5.3). No flag means
@@ -5657,14 +5666,26 @@ separately"; reviewed the same day, below):
     install that tier would have deleted its logins. It has a user of its
     own now, and a unit test looks for that.
 
+- **The launching shell's git token in a tmux pane** (item 2 below; D49), on
+  the owner's word ("Fix the git token tmux bug"). With `--sandbox-git` the
+  token goes through a file only the user can read, which the pane's launch
+  reads and removes. **The implementer's details**: a shell that has no token
+  hands over none, and the tmux server's is not used in its place;
+  `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN`, which `gh` reads, go
+  the same way; the file is in `$XDG_RUNTIME_DIR`, else `$TMPDIR`, else
+  `/tmp`, and in none where another user could put a file in its place; a
+  token that cannot be written to a file stops the launch, and so does a file
+  that is gone, cut short or cannot be removed, since what answered in its
+  place could be another account's, and a token must not be left behind. Without `--sandbox-git` the pane's command line is what it was.
+- **CI's `lint-and-test` job may take 60 minutes**, not 45, on the owner's
+  word: a slow runner was cut off with one test to go.
+
 **The owner asked for these to be followed up:**
 
 1. ~~**`--uninstall --purge` when no record of an install is left** (D42).~~
    Done, above.
-2. **A token in `GH_TOKEN` or `GITHUB_TOKEN` carried into a tmux pane from
-   the shell that launched it** (D49; "definitely"). Through a file only
-   the user can read, which the pane's launch reads and removes: never on
-   the pane's command line. Today the pane has the tmux server's token.
+2. ~~**A token in `GH_TOKEN` or `GITHUB_TOKEN` carried into a tmux pane from
+   the shell that launched it** (D49; "definitely").~~ Done, above.
 
 **Found by the review of the code as code (§8.10), and waiting:**
 

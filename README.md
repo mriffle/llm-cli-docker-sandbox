@@ -93,7 +93,7 @@ This starts (or re-attaches to) a tmux session named for the current project and
 
 The session is set up by this command, flags and `SANDBOX_*` variables alike, and by nothing else. tmux itself would give the session whatever environment its server was started with, perhaps by an earlier launch in another project; the launcher overrides that, so `--sandbox-docker` or `SANDBOX_GIT=1` on one launch never carries over to the next. Re-attaching to a session that is already running changes nothing about it.
 
-One thing here is not the launcher's to set, and was not in v1.8.1 either: a token in `GH_TOKEN` or `GITHUB_TOKEN`. With `--sandbox-git` it is read by the launch that runs inside the tmux session, and that launch has the tmux server's environment, not your shell's (a token is not something to write into a command line, where `ps` shows it). So a token exported only in the shell you start from is not seen, and one the tmux server was started with is used by every session it holds. Either start the tmux server from a shell that has the variable you mean, or none; or do without the variable and let `gh` or your git credential helper answer, which are asked the same way inside tmux as outside it.
+With `--sandbox-git`, that goes for a token in `GH_TOKEN` or `GITHUB_TOKEN` too (and `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN`, which `gh` reads for a GitHub Enterprise host): the session gets the one in the shell you start from, and never the one the tmux server was started with. With none in your shell, `gh` and your git credential helper are asked, as outside tmux. A token is not something to write into a command line, where `ps` shows it, so it is handed over in a file that only you can read, in `$XDG_RUNTIME_DIR` where you have one, else in `$TMPDIR` or `/tmp` (one where another user could put a file in its place is passed over); the session's launch reads it and removes it before anything else. It is handed over once: tmux's `respawn-pane` cannot start such a session again, and says so.
 
 Everything else you pass is handed to the agent untouched. The launcher recognises a few flags of its own, **only in first position**:
 
@@ -753,7 +753,7 @@ Nothing outside these paths is touched, except two small files under `~/.cache/a
 | `~/.local` | `claude-local-$USER` volume | auto-updated Claude binary — permanent |
 | `~/.codex` | `codex-config-$USER` volume | auth, `config.toml`, state DB — permanent |
 | `~/.codex`, under `--sandbox-profile NAME` | `codex-profile-NAME-$USER` volume | the same, for that login only — permanent |
-| git identity (and, with `--sandbox-git`, a credential) | environment only | that session — never written to a volume or a file |
+| git identity (and, with `--sandbox-git`, a credential) | environment only | that session — never written to a volume or a file (but for a token on its way into a [tmux](#daily-use) session: a file of your own, removed as it is read) |
 | `/var/run/docker.sock`, only with `--sandbox-docker` | bind mount of the host socket | that session — see [Docker inside the sandbox](#docker-inside-the-sandbox) |
 | each `--sandbox-ro` path, at its own path | read-only bind mount | that session — the agent can read it, never write it |
 | each `--sandbox-rw` path, at its own path | bind mount | its changes are permanent, like the project's |

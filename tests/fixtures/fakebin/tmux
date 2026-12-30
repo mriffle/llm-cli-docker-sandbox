@@ -50,10 +50,9 @@ new-session)
                 case "$v" in
                     SANDBOX_FAKE_*|SANDBOX_OS_RELEASE|SANDBOX_PROC_VERSION) ;;
                     SANDBOX_*|CODEX_SANDBOX_*|DOCKER_HOST|DOCKER_CONTEXT|DOCKER_CONFIG) unset "$v" ;;
-                    # Not settings of the launcher's, and not forwarded by it
-                    # (a token is not written into a pane's command line): a
-                    # pane has the server's, and the README says so.
-                    GH_TOKEN|GITHUB_TOKEN) unset "$v" ;;
+                    # Not on the pane's command line: the launcher hands
+                    # these over through a file.
+                    GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN) unset "$v" ;;
                 esac
             done
             for v in $FAKE_TMUX_SERVER_ENV; do export "${v?}"; done
