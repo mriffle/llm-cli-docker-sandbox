@@ -2665,6 +2665,25 @@ EOF
     grep -q "SANDBOX_RUNTIME=apptainer SANDBOX_HOST_SERVICES=1 SANDBOX_SESSION_DIR=" "$FAKE_TMUX_LOG"
 }
 
+@test "tmux: a git token reaches an Apptainer session from the launching shell, and nothing else that is started" {
+    export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git"
+    export FAKE_TMUX_SERVER_ENV='GH_TOKEN=the-servers'
+    GH_TOKEN=the-callers launch --sandbox-runtime=apptainer --sandbox-git --sandbox-tmux-detached
+    assert_success
+    session_env_has 'SANDBOX_GIT_TOKEN=the-callers'
+    ! grep -q 'the-callers' "$FAKE_APPTAINER_ARGV" "$FAKE_TMUX_LOG" || fail_with "the token is on a command line"
+    local f n; n=$(session_n)
+    # Nor has either container's apptainer the variable itself.
+    for f in "$TESTDIR/fullenv.$n" "$TESTDIR/fullenv.$(proxy_n)"; do
+        grep -qx PATH "$f" || fail_with "the record of names is not one"
+        ! grep -qx 'GH_TOKEN' "$f" || fail_with "apptainer was started with GH_TOKEN itself: $f"
+    done
+    for f in "$TESTDIR"/env.*; do
+        [ "$f" != "$TESTDIR/env.$n" ] || continue
+        ! grep -q 'the-callers' "$f" || fail_with "another container was given the token: $f"
+    done
+}
+
 @test "tmux: the pane finds apptainer where the launch found it, whatever PATH the tmux server was started with" {
     # `module load apptainer` after the server was started: the launch found
     # it, said "started", and the pane's own launch failed for want of it.

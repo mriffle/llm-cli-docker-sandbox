@@ -9612,6 +9612,113 @@ tmux_env_prefix() {
     [ "$RUNTIME" != apptainer ] || printf ' PATH=%q' "$PATH"
 }
 
+# The tokens --sandbox-git takes from the environment: the first two are read
+# here (git_resolve_cred), and all four by `gh auth token`, the last two for a
+# GitHub Enterprise host. They reach the pane like the settings above, from
+# this shell and not from the tmux server's, but not by the same road: what is
+# on a command line can be read by everybody on the machine. So they go
+# through a file that only this user can read, which the pane's launch reads
+# and removes, and the command line has the file's name.
+TMUX_TOKENS=(GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN)
+
+# The directory $1 by its physical name, where a file made in it stays the file
+# it was made as: nothing when another user could put one of theirs in its
+# place, between the making and the writing or the writing and the reading.
+# They could where they own the directory or may write in it, and just as well
+# where that is so of one it is in, by moving the whole away. The sticky bit
+# keeps everybody to their own files (/tmp), except the directory's owner. Root
+# is trusted: it can read the token anyway.
+file_safe_dir() {
+    local safe dir owner
+    safe=$(unset CDPATH; cd -- "$1" 2>/dev/null && pwd -P) || return 1
+    safe=$(one_root "$safe")
+    dir=$safe
+    while :; do
+        owner=$(stat -L -c '%u' "$dir" 2>/dev/null || stat -L -f '%u' "$dir" 2>/dev/null) || return 1
+        [ "$owner" = 0 ] || [ "$owner" = "$(id -u)" ] || return 1
+        if [ ! -k "$dir" ]; then
+            # No write for the group or for the others.
+            case "$(path_mode "$dir")" in *[0145][0145]) ;; *) return 1 ;; esac
+        fi
+        [ "$dir" != / ] || break
+        dir=${dir%/*}
+        dir=${dir:-/}
+    done
+    printf '%s' "$safe"
+}
+
+# Take the file $1 away, and the token in it. Where it cannot be removed it is
+# emptied, and the answer is 1: nobody goes on from there as if it were gone.
+tmux_tokens_drop() {
+    rm -f "$1" 2>/dev/null || true
+    [ -e "$1" ] || [ -L "$1" ] || return 0
+    ( : > "$1" ) 2>/dev/null || true
+    lwarn "cannot remove $1, which your git token was handed over in"
+    [ ! -s "$1" ] || lwarn "  your token is still in it: remove it yourself"
+    return 1
+}
+
+# Write the tokens this shell has into such a file, and print its name;
+# nothing when it has none. The user's own directory in memory first, where
+# there is one, so that a token need not touch a disk. Each is one record that
+# ends in a NUL, the one character that cannot be in it, and a full stop is the
+# last: a file without it was cut short, which a full disk or a quota may do
+# after every write has been answered with success.
+tmux_tokens_put() {
+    local name dir file='' any=''
+    for name in "${TMUX_TOKENS[@]}"; do [ -z "${!name:-}" ] || any=1; done
+    [ -n "$any" ] || return 0
+    for dir in "${XDG_RUNTIME_DIR:-}" "${TMPDIR:-}" /tmp; do
+        case "$dir" in /*) ;; *) continue ;; esac
+        dir=$(file_safe_dir "$dir") || continue
+        # mktemp makes it readable by its owner alone, whatever the umask.
+        file=$(mktemp "${dir%/}/agent-sandbox-git.XXXXXXXX" 2>/dev/null) || { file=''; continue; }
+        if ( for name in "${TMUX_TOKENS[@]}"; do
+                 [ -z "${!name:-}" ] || printf '%s=%s\0' "$name" "${!name}" || exit 1
+             done; printf '.\0' ) 2>/dev/null > "$file"
+        then
+            printf '%s' "$file"
+            return 0
+        fi
+        tmux_tokens_drop "$file" || return 1
+    done
+    return 1
+}
+
+# The other end, in the pane: the tokens become this launch's environment, as
+# they were in the shell that asked for the session. With the file gone (the
+# pane's command run a second time) or not whole the launch stops: whatever
+# answered in the token's place could be another account's.
+tmux_tokens_take() {
+    local file=${SANDBOX_TMUX_TOKENS:-} rec name whole=''
+    unset SANDBOX_TMUX_TOKENS
+    { [ -n "$file" ] && [ -n "${SANDBOX_IN_TMUX:-}" ]; } || return 0
+    if [ -r "$file" ]; then
+        while IFS= read -r -d '' rec; do
+            [ "$rec" != . ] || whole=1
+            for name in "${TMUX_TOKENS[@]}"; do
+                [ "${rec%%=*}" != "$name" ] || export "$name=${rec#*=}"
+            done
+        done < "$file"
+    fi
+    tmux_tokens_drop "$file" || exit 1
+    if [ -z "$whole" ]; then
+        lwarn "the git token this tmux session was started with could not be read: it is handed over once"
+        ldie "  start the session again from a shell that has it"
+    fi
+}
+
+# Whether the pane's launch will look for a git credential, given the words
+# that go to it. --sandbox-git may stand behind --sandbox-tmux too, where this
+# launch has not read it. They are read here as the pane's launch will read
+# them, in a shell of their own: the same word further on is the agent's, and
+# a launch with that one is not to differ from one without. What is wrong with
+# them is the pane's launch to say.
+tmux_wants_git() {
+    [ -z "${SANDBOX_NO_GIT:-}" ] || return 1
+    ( take_flags "$@"; [ -n "${SANDBOX_GIT:-}" ] ) 2>/dev/null
+}
+
 tmux_launch() {
     local mode=$1; shift
     have tmux || ldie "tmux is not installed (try: sudo apt-get install tmux, or brew install tmux)"
@@ -9624,7 +9731,7 @@ tmux_launch() {
         return $?
     fi
 
-    local session self cmd
+    local session self cmd tokens='' settings
     session=$(tmux_session_for_pwd)
 
     if tmux has-session -t "=$session" 2>/dev/null; then
@@ -9651,10 +9758,22 @@ tmux_launch() {
     # --sandbox-git, --sandbox-docker and the other switches were consumed too.
     # They travel as environment, with everything else the session's launch
     # reads: see tmux_env_prefix for why none of it may be left to tmux.
-    cmd="SANDBOX_IN_TMUX=1$(tmux_env_prefix) $cmd; ec=\$?; if [ \$ec -ne 0 ]; then printf 'exited with status %s — press Enter to close\\n' \"\$ec\"; read -r _; fi"
+    settings=$(tmux_env_prefix)
+    # Only where a token is going to be read. Written out empty first: one
+    # that this shell has not got is not to be the tmux server's either.
+    if tmux_wants_git "$@"; then
+        settings="$settings$(printf ' %s=' "${TMUX_TOKENS[@]}")"
+        tokens=$(tmux_tokens_put) || ldie "cannot hand your git token to the tmux session: no file that only you can write can be made in ${TMPDIR:-/tmp} or /tmp"
+        [ -z "$tokens" ] || settings="$settings SANDBOX_TMUX_TOKENS=$(printf '%q' "$tokens")"
+    fi
+    # The file is the pane's launch to remove. The second rm is for one that
+    # ended before it came to that.
+    cmd="SANDBOX_IN_TMUX=1$settings $cmd; ec=\$?; ${tokens:+rm -f $(printf '%q' "$tokens"); }if [ \$ec -ne 0 ]; then printf 'exited with status %s — press Enter to close\\n' \"\$ec\"; read -r _; fi"
 
-    tmux new-session -d -s "$session" -c "$PWD" "$cmd" \
-        || ldie "could not create the tmux session $session"
+    if ! tmux new-session -d -s "$session" -c "$PWD" "$cmd"; then
+        [ -z "$tokens" ] || tmux_tokens_drop "$tokens" || true
+        ldie "could not create the tmux session $session"
+    fi
     tmux set-environment -t "=$session" SANDBOX_PWD "$PWD" 2>/dev/null || true
 
     if [ "$mode" = "detach" ]; then
@@ -10218,11 +10337,11 @@ Environment:
 USAGE
 }
 
-launcher_main() {
-    local reason
-    IMAGE="$IMAGE_BASENAME-$(sandbox_user)"
-    SANDBOX_PROFILE=${SANDBOX_PROFILE:-}
-    SANDBOX_RUNTIME=${SANDBOX_RUNTIME:-}
+# The launcher's own flags at the front of the command line, into the settings
+# they stand for. FLAGS_TAKEN is how many words that was.
+FLAGS_TAKEN=0
+take_flags() {
+    local given=$#
     # Consumed before the dispatch below, so they compose in any order:
     # `--sandbox-docker --sandbox-git --sandbox-tmux` works. The loop stops at
     # the first argument that is not one of them, so a flag still only counts
@@ -10258,6 +10377,18 @@ launcher_main() {
             *) break ;;
         esac
     done
+    FLAGS_TAKEN=$((given - $#))
+}
+
+launcher_main() {
+    local reason
+    # First, so that the file is gone whatever this launch comes to.
+    tmux_tokens_take
+    IMAGE="$IMAGE_BASENAME-$(sandbox_user)"
+    SANDBOX_PROFILE=${SANDBOX_PROFILE:-}
+    SANDBOX_RUNTIME=${SANDBOX_RUNTIME:-}
+    take_flags "$@"
+    shift "$FLAGS_TAKEN"
     # "default" names the login that has no name, so that the flag can undo a
     # SANDBOX_PROFILE exported in the environment.
     [ "$SANDBOX_PROFILE" != default ] || SANDBOX_PROFILE=''

@@ -553,6 +553,21 @@ beside the one in the bash file:
   now runs it, when `FAKE_TMUX_SERVER_ENV` is set, in the environment a real
   pane would have: the caller's settings removed, the server's applied. Assert
   on what the session was given, not on the text of the command.
+  A token (`TMUX_TOKENS`: `GH_TOKEN`, `GITHUB_TOKEN` and `gh`'s two for an
+  Enterprise host) had the same fault until after v1.9.0, and cannot take the
+  same road: a command line is everybody's to read. With `--sandbox-git` the
+  pane's command line has the names, empty, so that the server's are never
+  used, and the name of a file that only the user can read;
+  `tmux_tokens_put` writes it, in a directory where nobody else can put
+  another in its place (`file_safe_dir` asks that of every directory down to
+  it, as ssh does), and `tmux_tokens_take`, the first thing
+  `launcher_main` does, reads and removes it. A file that is gone stops the
+  launch: what would answer in the token's place may be another account's.
+  And `--sandbox-git` may stand behind `--sandbox-tmux`, where only the
+  pane's launch reads it: the launch outside has to look for it there
+  (`tmux_wants_git`), or that order gets the server's token. It looks with
+  the parser the pane will use (`take_flags`), not for the word: further on
+  the same word is the agent's.
 - **`( body ) || exit 1` does not stop a `set -e` body.** A subshell on the
   left of `||` runs with `-e` ignored, whatever the body sets, so
   `( set -e; false; echo reached ) || exit 1` prints `reached` and exits 0.

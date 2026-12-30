@@ -52,7 +52,7 @@ common_setup() {
     export GIT_TERMINAL_PROMPT=0
     unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
     unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
-    unset GH_TOKEN GITHUB_TOKEN
+    unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
     # The fake git on PATH answers from these; tests that want an identity or a
     # credential set them explicitly.
     unset FAKE_GIT_NAME FAKE_GIT_EMAIL FAKE_GIT_ORIGIN

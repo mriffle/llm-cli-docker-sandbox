@@ -166,12 +166,21 @@ doctors_git_off() {
 
 # --- tmux ------------------------------------------------------------------
 
+# With --sandbox-git the four names a token can have as well, empty: a pane is
+# not to take the tmux server's. This shell has none to hand over.
+panes_git_tokens() {
+    panes_runtime_settings \
+        | sed '/^tmux new-session /s/ GH_TOKEN= GITHUB_TOKEN= GH_ENTERPRISE_TOKEN= GITHUB_ENTERPRISE_TOKEN= / /'
+}
+
 @test "differences: a tmux pane is handed three more settings, empty, and the session is v1.8.1's" {
     mkdir -p "$TESTDIR/data one"
     export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL="ada@example.com"
     export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
     export FAKE_TMUX_SERVER_ENV='SANDBOX_DOCKER=1 SANDBOX_NO_GIT=1 SANDBOX_PROFILE=stale'
-    same_except panes_runtime_settings claude --sandbox-git --sandbox-ro "$TESTDIR/data one" --sandbox-tmux-detached --resume "a b"
+    same_except panes_git_tokens claude --sandbox-git --sandbox-ro "$TESTDIR/data one" --sandbox-tmux-detached --resume "a b"
+    grep -q '^tmux new-session .* GH_TOKEN= GITHUB_TOKEN= GH_ENTERPRISE_TOKEN= GITHUB_ENTERPRISE_TOKEN= ' "$FAKE_TMUX_LOG" \
+        || fail_with "the pane is left to the tmux server's tokens"
     # The pane ran, and what it asked of docker was among what was compared.
     assert_session
     grep -q 'new-session -d -s claude-my-project ' "$FAKE_TMUX_LOG" || fail_with "the session is not named as v1.8.1 named it"
@@ -180,6 +189,14 @@ doctors_git_off() {
     unset FAKE_TMUX_SERVER_ENV
     same_except panes_runtime_settings claude --sandbox-tmux-detached
     FAKE_CODEX_VERSION=9.9.9 FAKE_TMUX_SERVER_ENV='' same_except panes_runtime_settings codex --sandbox-tmux-detached
+}
+
+@test "differences: a tmux launch that does not ask for git is v1.8.1's with a token in the environment too" {
+    export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" GH_TOKEN=ghp_parity_token FAKE_TMUX_SERVER_ENV=''
+    same_except panes_runtime_settings claude --sandbox-tmux-detached
+    # The flag's name where it is a word for the agent.
+    same_except panes_runtime_settings claude --sandbox-tmux-detached -p --sandbox-git
+    assert_session
 }
 
 @test "differences: a tmux server started by an Apptainer launch does not make the next plain launch one" {

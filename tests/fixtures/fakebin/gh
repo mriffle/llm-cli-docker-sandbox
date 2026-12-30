@@ -6,10 +6,18 @@
 #
 # Driven by:
 #   FAKE_GH_TOKEN   token `gh auth token` returns (unset = not logged in)
+# As the real one does, it answers for a host that is not github.com from
+# GH_ENTERPRISE_TOKEN, then GITHUB_ENTERPRISE_TOKEN, before its own store; an
+# empty one is none.
 set -u
 
 case "${1:-} ${2:-}" in
     "auth token")
+        if [ "${3:-}" = --hostname ] && [ "${4:-}" != github.com ] \
+            && [ -n "${GH_ENTERPRISE_TOKEN:-${GITHUB_ENTERPRISE_TOKEN:-}}" ]; then
+            printf '%s\n' "${GH_ENTERPRISE_TOKEN:-${GITHUB_ENTERPRISE_TOKEN:-}}"
+            exit 0
+        fi
         [ -n "${FAKE_GH_TOKEN:-}" ] || {
             printf 'gh: not logged in\n' >&2
             exit 1
