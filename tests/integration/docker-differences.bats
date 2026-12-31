@@ -7,13 +7,15 @@
 # difference it is here for named, required to be present, and taken out
 # before the comparison.
 #
-# There are four here:
+# There are five here:
 #   --sandbox-help          describes two more flags and three more variables
 #   --sandbox-doctor        says one line about the Apptainer runtime, on Linux
 #   a tmux session's pane   is handed three more settings, each of them empty
 #   doctor, SANDBOX_NO_GIT  says git is switched off, where it listed an identity
 #                           and a credential that the launch would not pass
-# And a fifth that needs the real git, and is in tests/unit/launcher-lists.bats:
+#   --sandbox-git           gives the session a github.com token once more, as
+#                           GH_TOKEN, which logs in gh; doctor says so in a line
+# And a sixth that needs the real git, and is in tests/unit/launcher-lists.bats:
 #   --sandbox-git, doctor   run no credential helper that the project itself names
 # and say that they passed one over, which is at the end of launcher.bats.
 
@@ -43,6 +45,35 @@ panes_runtime_settings() {
     sed "s/ DOCKER_CONFIG='' SANDBOX_RUNTIME='' SANDBOX_HOST_SERVICES='' SANDBOX_SESSION_DIR='' / DOCKER_CONFIG='' /"
 }
 
+# The login gh reads: one more name on docker's command line, and its value in
+# the container's environment.
+# Exactly one of each, and the token that git was given: a filter that names
+# several differences would otherwise pass with this one missing.
+gh_login() {
+    awk '
+        held && $0 == "GH_TOKEN" && !arg { arg = 1; held = 0; next }
+        held { print "-e"; held = 0 }
+        /^=== / { section = $0 }
+        section == "=== docker argv ===" && $0 == "-e" { held = 1; next }
+        # In each of these fixtures github.com is the first credential.
+        section == "=== container environment ===" && /^SANDBOX_GIT_TOKEN=./ {
+            expected = "GH_TOKEN=" substr($0, length("SANDBOX_GIT_TOKEN=") + 1)
+        }
+        section == "=== container environment ===" && expected && $0 == expected && !env_seen {
+            env_seen = 1; next
+        }
+        { print }
+        END { if (!arg || !env_seen) print "missing gh login in docker arguments or environment" }'
+}
+
+# What doctor says of it, directly after the credential it is.
+doctors_gh_line() {
+    awk '
+        prev ~ /^  git credential      available for github\.com/ && $0 == "  gh                  logged in to github.com by the same flag" { prev = $0; next }
+        { print; prev = $0 }'
+}
+doctors_two_lines() { doctors_apptainer_line | doctors_gh_line; }
+
 # --- help ------------------------------------------------------------------
 
 help_of() {
@@ -64,6 +95,9 @@ help_of() {
   --sandbox-runtime NAME [args...]   run under docker (the default) or apptainer (see below)
   --sandbox-host-services [args...]  under Apptainer, let the session reach this machine's
                                      own addresses (see below)
+For github.com the same token also logs in gh, the GitHub CLI in the image, so
+the agent can open pull requests, read issues and CI logs, and do anything
+else on GitHub that the token allows.
 --sandbox-runtime apptainer (or --sandbox-runtime=apptainer) runs the session
 under Apptainer and not Docker, for a Linux machine where Docker is not
 allowed. It has to be set up first, by the installer's --runtime apptainer.
@@ -105,12 +139,15 @@ ADDED
     mkdir -p "$TESTDIR/data one"
     export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
     stage docker volume create claude-profile-work-testuser >/dev/null
+    # With a github.com credential, the line about gh too.
     FAKE_DOCKER_GPUS='NVIDIA A' FAKE_DOCKER_APPARMOR=1 FAKE_DOCKER_LEGACY_PROJECTS=1 \
-        same_except doctors_apptainer_line claude --sandbox-profile work --sandbox-ro "$TESTDIR/data one" --sandbox-rw /usr --sandbox-doctor
-    FAKE_DOCKER_API_VERSION=1.44 same_except doctors_apptainer_line claude --sandbox-doctor
-    same_except doctors_apptainer_line codex --sandbox-doctor
+        same_except doctors_two_lines claude --sandbox-profile work --sandbox-ro "$TESTDIR/data one" --sandbox-rw /usr --sandbox-doctor
+    grep -q '^  gh                  logged in to github.com by the same flag$' "$TESTDIR/new.record" \
+        || fail_with "doctor does not say that gh is logged in"
+    FAKE_DOCKER_API_VERSION=1.44 same_except doctors_two_lines claude --sandbox-doctor
+    same_except doctors_two_lines codex --sandbox-doctor
     unset SANDBOX_NO_UPDATE_CHECK
-    FAKE_UPSTREAM_VERSION=99.0.0 same_except doctors_apptainer_line claude --sandbox-doctor
+    FAKE_UPSTREAM_VERSION=99.0.0 same_except doctors_two_lines claude --sandbox-doctor
 }
 
 # With SANDBOX_NO_GIT set, the one line doctor says of git now, put back to
@@ -164,12 +201,46 @@ doctors_git_off() {
     FAKE_DOCKER_INFO_RC=1 same claude --sandbox-doctor
 }
 
+# --- gh --------------------------------------------------------------------
+
+@test "differences: --sandbox-git logs in gh with the token it forwards for github.com, and is otherwise v1.8.1's" {
+    export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL="ada@example.com"
+    export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
+    same_except gh_login claude --sandbox-git
+    assert_session
+    container_env_has "SANDBOX_GIT_TOKEN=ghp_parity_token"
+    container_env_has "GH_TOKEN=ghp_parity_token"
+    SANDBOX_GIT=1 same_except gh_login claude
+    same_except gh_login codex --sandbox-git
+    # Everything at once.
+    mkdir -p "$TESTDIR/data one" "$TESTDIR/data two"
+    export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_DOCKER_GPUS='NVIDIA A'
+    same_except gh_login claude --sandbox-git --sandbox-docker --sandbox-apptainer --sandbox-profile work \
+        --sandbox-ro "$TESTDIR/data one" --sandbox-rw "$TESTDIR/data two" --resume "a b"
+    assert_session
+    same_except gh_login claude --sandbox-rw "$TESTDIR/data two" --sandbox-profile=work --sandbox-apptainer \
+        --sandbox-ro "$TESTDIR/data one" --sandbox-docker --sandbox-git
+}
+
+@test "differences: above clones of two hosts gh is given github.com's token, and the rest is v1.8.1's" {
+    fake_clone "$PROJECT/one" "https://github.com/ada/one.git"
+    fake_clone "$PROJECT/two" "https://gitlab.com/ada/two.git"
+    fake_clone "$PROJECT/three" "git@example.com:ada/three.git"
+    printf 'github.com ada gh-secret\ngitlab.com lovelace gl-secret\n' > "$TESTDIR/creds"
+    export FAKE_GIT_CRED_STORE="$TESTDIR/creds" FAKE_GIT_NAME="Ada Lovelace"
+    same_except gh_login claude --sandbox-git
+    assert_session
+    container_env_has "SANDBOX_GIT_TOKEN_2=gl-secret"
+    container_env_has "GH_TOKEN=gh-secret"
+}
+
 # --- tmux ------------------------------------------------------------------
 
 # With --sandbox-git the four names a token can have as well, empty: a pane is
-# not to take the tmux server's. This shell has none to hand over.
+# not to take the tmux server's. This shell has none to hand over. And the
+# session in the pane has gh's login.
 panes_git_tokens() {
-    panes_runtime_settings \
+    panes_runtime_settings | gh_login \
         | sed '/^tmux new-session /s/ GH_TOKEN= GITHUB_TOKEN= GH_ENTERPRISE_TOKEN= GITHUB_ENTERPRISE_TOKEN= / /'
 }
 

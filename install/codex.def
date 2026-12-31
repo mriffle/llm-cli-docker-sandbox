@@ -81,6 +81,20 @@ From: node:24-slim
     )
     [ $? -eq 0 ] || exit 1
 
+    # GitHub CLI; see the Claude Dockerfile note. Above Codex, so that a Codex
+    # release does not fetch it again.
+    ( mkdir -p -m 755 /etc/apt/keyrings \
+    && curl -fsSL --retry 3 --retry-connrefused https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+        -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && chmod 644 /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+        > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update --error-on=any && apt-get install -y --no-install-recommends gh \
+    && rm -rf /var/lib/apt/lists/*
+    )
+    [ $? -eq 0 ] || exit 1
+    export GH_TELEMETRY="false" GH_NO_UPDATE_NOTIFIER="1"
+
     # Codex autonomy, for every login. The container is the security boundary, so
     # Codex's own OS-level sandbox is off and approvals are disabled. Codex reads
     # this as a layer below ~/.codex/config.toml, so the config volume can still
@@ -946,6 +960,8 @@ SANDBOX_FILE_END
 %environment
     export RUSTUP_HOME="/usr/local/rustup"
     export CARGO_HOME="/home/agent/.cargo"
+    export GH_TELEMETRY="false"
+    export GH_NO_UPDATE_NOTIFIER="1"
     export NPM_CONFIG_PREFIX="/home/agent/.npm-global"
     export PATH="/home/agent/.npm-global/bin:/opt/agent-sandbox/codex/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH"
 

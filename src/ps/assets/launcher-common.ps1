@@ -680,6 +680,7 @@ function Get-GitEnvArgs {
             }
         }
         $c = 0
+        $ghToken = ''
         foreach ($gitHost in $gitHosts) {
             $cred = Get-GitCredential $gitHost
             if ($cred.Count -ne 2 -and $script:GitTooOld) { Write-GitTooOldNote $gitHost; continue }
@@ -700,6 +701,7 @@ function Get-GitEnvArgs {
             Set-GitSecret "SANDBOX_GIT_USER$sfx" $cred[0]
             Set-GitSecret "SANDBOX_GIT_TOKEN$sfx" $cred[1]
             $envArgs += @('-e', "SANDBOX_GIT_USER$sfx", '-e', "SANDBOX_GIT_TOKEN$sfx")
+            if ($gitHost -eq 'github.com') { $ghToken = $cred[1] }
             $envArgs += @('-e', "GIT_CONFIG_KEY_$n=credential.https://$gitHost.helper",
                           '-e', "GIT_CONFIG_VALUE_$n=$(Get-GitCredHelper $sfx)")
             $n++
@@ -710,6 +712,14 @@ function Get-GitEnvArgs {
             # The credential is the user's own helper's answer, which may be
             # another account's than the repository's helper gave.
             Write-GitRepoHelperNote $gitHost
+        }
+        # The same token under the name gh reads, for github.com alone; see
+        # git_session_env in the shell launcher. After the last host has been
+        # asked about, because the host's own gh reads GH_TOKEN too, and would
+        # answer with it for a *.ghe.com host.
+        if ($ghToken) {
+            Set-GitSecret 'GH_TOKEN' $ghToken
+            $envArgs += @('-e', 'GH_TOKEN')
         }
     }
 
@@ -1505,7 +1515,8 @@ function Show-Doctor {
         }
         $below = if ($script:GitHostsBelow) { ' (a repository below this directory)' } else { '' }
         foreach ($gitHost in $gitHosts) {
-            if ((Get-GitCredential $gitHost).Count -eq 2) {
+            $found = (Get-GitCredential $gitHost).Count -eq 2
+            if ($found) {
                 Write-Host "  git credential      available for $gitHost$below — forward with --sandbox-git"
             } elseif ($script:GitTooOld) {
                 Write-Host "  git credential      not asked for $gitHost${below}: this git ($($script:GitTooOld)) cannot say which"
@@ -1520,6 +1531,9 @@ function Show-Doctor {
                 $it = if ($passed.Count -gt 1) { 'them' } else { 'it' }
                 Write-Host "                      the $(Get-GitPassedOverText $passed) not used:"
                 Write-Host "                      a session can change $it. Set $it in your global git config"
+            }
+            if ($found -and $gitHost -eq 'github.com') {
+                Write-Host "  gh                  logged in to github.com by the same flag"
             }
         }
     }
@@ -1613,6 +1627,9 @@ so it can push. That credential is scoped to that one host, but within it the
 token's own permissions apply — prefer a fine-grained one. Started in a
 directory that is not a repository, it looks at the repositories directly
 below instead, and forwards one credential for each host they push to.
+For github.com the same token also logs in gh, the GitHub CLI in the image, so
+the agent can open pull requests, read issues and CI logs, and do anything
+else on GitHub that the token allows.
 
 An NVIDIA GPU is passed through automatically when Windows has the NVIDIA
 driver and Docker Desktop (on its WSL 2 backend) can hand the GPU over; the

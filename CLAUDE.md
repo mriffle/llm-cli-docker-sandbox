@@ -373,6 +373,18 @@ beside the one in the bash file:
   request on a line of its own. Look for the control character before
   `$( )` has had the text: it drops a line break at the end, and `work%0A`
   was the name `work`.
+- **`apt-get update` succeeds with a repository it could not reach.** It warns
+  and exits 0, and the install that follows takes the package from wherever
+  else has the name: with GitHub's repository out of reach, `gh` was Debian's,
+  from 2023, in an image that then stays cached. `--error-on=any` in any step
+  that adds a repository.
+- **`gh` asks no git helper, and `GH_HOST` is for one kind of session only.**
+  A session that can push has a `gh` that says nobody is logged in, unless it
+  has `GH_TOKEN` as well. It gets that for github.com alone: with `GH_HOST`
+  set, as an Enterprise host needs, `gh` refuses in every github.com clone.
+  And the host's own `gh` reads `GH_TOKEN` for `*.ghe.com` hosts too, so the
+  PowerShell launcher, whose process environment is what docker reads, sets
+  it only after the last host has been asked about.
 - **The launch directory is not always a repository.** `--sandbox-git` read
   `remote.origin.url` where it was started and nowhere else, so from a
   directory holding several clones it found no host and forwarded nothing: the

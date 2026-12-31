@@ -192,6 +192,18 @@ zombies_left() {
     assert_success
 }
 
+@test "e2e: gh is in the image, logged in to nothing, and by GH_TOKEN alone" {
+    run docker run --rm "$CLAUDE_IMAGE" gh pr list -R cli/cli
+    [ "$status" -ne 0 ] || fail_with "gh is logged in with no token"
+    assert_output_contains 'gh auth login'
+    # A token that is none: what is asked is whether gh takes it from there,
+    # and it is asked of gh itself, with no network.
+    run docker run --rm --network none -e GH_TOKEN=not-a-token "$CLAUDE_IMAGE" sh -c 'gh auth token; echo "telemetry=$GH_TELEMETRY"'
+    assert_success
+    assert_output_contains 'not-a-token'
+    assert_output_contains 'telemetry=false'
+}
+
 @test "e2e: the docker CLI is in the image, and inert without a socket" {
     run docker run --rm "$CLAUDE_IMAGE" sh -c 'docker --version && docker buildx version && docker compose version'
     assert_success
@@ -284,6 +296,8 @@ zombies_left() {
 
 @test "e2e: codex runs inside its image and its volume is agent-owned" {
     run docker run --rm "$CODEX_IMAGE" codex --version
+    assert_success
+    run docker run --rm "$CODEX_IMAGE" gh --version
     assert_success
     run docker run --rm --user 0:0 -v "codex-config-$E2E_USER:/cfg" "$CODEX_IMAGE" stat -c %u /cfg/config.toml
     [ "$output" = "$(id -u)" ]

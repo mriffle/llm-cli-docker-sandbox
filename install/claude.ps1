@@ -1272,7 +1272,8 @@ function Invoke-Uninstall {
 
 $AssetDockerfile = @'
 # Sandbox image for running Claude Code with --dangerously-skip-permissions.
-# Philosophy: sandbox skeleton plus everyday toolchains (C, Python, Rust).
+# Philosophy: sandbox skeleton plus everyday toolchains (C, Python, Rust) and
+# the GitHub CLI.
 # Anything else a project needs gets installed into that project's own
 # directory (./.jdk, ./.bin, etc.) — resist adding it here.
 #
@@ -1365,6 +1366,27 @@ RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
         rm -rf /tmp/apptainer.deb /var/lib/apt/lists/*; \
         : > /etc/subuid; : > /etc/subgid; \
     fi
+
+# GitHub CLI, for pull requests, issues and CI logs. From GitHub's own signed
+# apt repository: Debian's is years behind, and is what apt would install,
+# without a word, where GitHub's cannot be reached: hence --error-on.
+#
+# Not logged in by itself: it takes its login from GH_TOKEN, which the
+# launcher sets with --sandbox-git and at no other time. It reports its usage
+# to GitHub unless told not to, and looks for a newer version of itself that
+# nobody could install here, so both are off.
+#
+# Below the toolchains and above the agent, so that adding it reinstalls
+# neither Rust nor Apptainer.
+RUN mkdir -p -m 755 /etc/apt/keyrings \
+    && curl -fsSL --retry 3 --retry-connrefused https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+        -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && chmod 644 /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+        > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update --error-on=any && apt-get install -y --no-install-recommends gh \
+    && rm -rf /var/lib/apt/lists/*
+ENV GH_TELEMETRY=false GH_NO_UPDATE_NOTIFIER=1
 
 # Cargo runtime writes (registry cache, `cargo install`) go to writable
 # (ephemeral) home; the toolchain itself stays read-only in the image.
@@ -2261,6 +2283,7 @@ function Get-GitEnvArgs {
             }
         }
         $c = 0
+        $ghToken = ''
         foreach ($gitHost in $gitHosts) {
             $cred = Get-GitCredential $gitHost
             if ($cred.Count -ne 2 -and $script:GitTooOld) { Write-GitTooOldNote $gitHost; continue }
@@ -2281,6 +2304,7 @@ function Get-GitEnvArgs {
             Set-GitSecret "SANDBOX_GIT_USER$sfx" $cred[0]
             Set-GitSecret "SANDBOX_GIT_TOKEN$sfx" $cred[1]
             $envArgs += @('-e', "SANDBOX_GIT_USER$sfx", '-e', "SANDBOX_GIT_TOKEN$sfx")
+            if ($gitHost -eq 'github.com') { $ghToken = $cred[1] }
             $envArgs += @('-e', "GIT_CONFIG_KEY_$n=credential.https://$gitHost.helper",
                           '-e', "GIT_CONFIG_VALUE_$n=$(Get-GitCredHelper $sfx)")
             $n++
@@ -2291,6 +2315,14 @@ function Get-GitEnvArgs {
             # The credential is the user's own helper's answer, which may be
             # another account's than the repository's helper gave.
             Write-GitRepoHelperNote $gitHost
+        }
+        # The same token under the name gh reads, for github.com alone; see
+        # git_session_env in the shell launcher. After the last host has been
+        # asked about, because the host's own gh reads GH_TOKEN too, and would
+        # answer with it for a *.ghe.com host.
+        if ($ghToken) {
+            Set-GitSecret 'GH_TOKEN' $ghToken
+            $envArgs += @('-e', 'GH_TOKEN')
         }
     }
 
@@ -3452,7 +3484,8 @@ function Show-Doctor {
         }
         $below = if ($script:GitHostsBelow) { ' (a repository below this directory)' } else { '' }
         foreach ($gitHost in $gitHosts) {
-            if ((Get-GitCredential $gitHost).Count -eq 2) {
+            $found = (Get-GitCredential $gitHost).Count -eq 2
+            if ($found) {
                 Write-Host "  git credential      available for $gitHost$below — forward with --sandbox-git"
             } elseif ($script:GitTooOld) {
                 Write-Host "  git credential      not asked for $gitHost${below}: this git ($($script:GitTooOld)) cannot say which"
@@ -3467,6 +3500,9 @@ function Show-Doctor {
                 $it = if ($passed.Count -gt 1) { 'them' } else { 'it' }
                 Write-Host "                      the $(Get-GitPassedOverText $passed) not used:"
                 Write-Host "                      a session can change $it. Set $it in your global git config"
+            }
+            if ($found -and $gitHost -eq 'github.com') {
+                Write-Host "  gh                  logged in to github.com by the same flag"
             }
         }
     }
@@ -3560,6 +3596,9 @@ so it can push. That credential is scoped to that one host, but within it the
 token's own permissions apply — prefer a fine-grained one. Started in a
 directory that is not a repository, it looks at the repositories directly
 below instead, and forwards one credential for each host they push to.
+For github.com the same token also logs in gh, the GitHub CLI in the image, so
+the agent can open pull requests, read issues and CI logs, and do anything
+else on GitHub that the token allows.
 
 An NVIDIA GPU is passed through automatically when Windows has the NVIDIA
 driver and Docker Desktop (on its WSL 2 backend) can hand the GPU over; the

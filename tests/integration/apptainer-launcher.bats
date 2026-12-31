@@ -722,6 +722,7 @@ $(mount_arg /sys/fs/cgroup /sys/fs/cgroup ro)" ] || fail_with "got: $(grep 'dest
     assert_success
     # Byte for byte, with what a shell would have expanded still in it.
     session_env_has 'SANDBOX_GIT_TOKEN=ghp_s3cret$`x'
+    session_env_has 'GH_TOKEN=ghp_s3cret$`x'
     session_env_has 'SANDBOX_GIT_USER=x-access-token'
     # shellcheck disable=SC2016  # the helper's own text, expanded in the session
     session_env_has 'GIT_CONFIG_VALUE_1=!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER" "$SANDBOX_GIT_TOKEN"; }; f'

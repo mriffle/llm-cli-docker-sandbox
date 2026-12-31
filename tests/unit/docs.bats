@@ -160,6 +160,17 @@ dockerfiles_differ() {
         || fail_with "MANUAL.md declares CODEX_VERSION more than once"
 }
 
+@test "the README says what logs gh in, and what that allows" {
+    # The images have gh, the launchers hand it a token: a user has to be told
+    # both that it works and that merging a pull request is part of it.
+    assert_file_contains "$REPO_ROOT/README.md" '**`gh` is logged in by the same flag.**'
+    assert_file_contains "$REPO_ROOT/README.md" 'merging a pull request'
+    assert_file_contains "$REPO_ROOT/README.md" 'Other tools read `GH_TOKEN` too.'
+    assert_file_contains "$REPO_ROOT/README.md" 'GH_ENTERPRISE_TOKEN="$SANDBOX_GIT_TOKEN" gh pr list'
+    # With two hosts that variable may be github.com's token.
+    assert_file_contains "$REPO_ROOT/README.md" '`SANDBOX_GIT_TOKEN_2` the second'
+}
+
 @test "a step that only MANUAL.md's Dockerfile has, or only the shipped one, fails the comparison" {
     # The check checked: on a manual altered each way, it must say so.
     local agent heading

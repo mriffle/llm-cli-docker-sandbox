@@ -19,7 +19,7 @@ Design principles:
 
 - **Docker is the sandbox.** No reliance on agent self-restraint or agent-internal sandboxing.
 - **Log in once.** Auth tokens persist in per-user named volumes across sessions and rebuilds.
-- **Minimal images.** The image is a sandbox skeleton plus everyday toolchains (C, Python, Rust). Anything else a project needs gets installed into that project's own directory (`./.jdk`, `./.bin`, `./.venv`) — resist adding it to the image.
+- **Minimal images.** The image is a sandbox skeleton plus everyday toolchains (C, Python, Rust) and the GitHub CLI. Anything else a project needs gets installed into that project's own directory (`./.jdk`, `./.bin`, `./.venv`) — resist adding it to the image.
 - **Per-user everything.** Volume and container names are namespaced by `$USER` so multiple users on a shared rootful Docker daemon don't collide.
 
 ## What you'll create
@@ -99,7 +99,8 @@ Create the directory and Dockerfile — `mkdir -p ~/claude-sandbox`, then save t
 
 ```dockerfile
 # Sandbox image for running Claude Code with --dangerously-skip-permissions.
-# Philosophy: sandbox skeleton plus everyday toolchains (C, Python, Rust).
+# Philosophy: sandbox skeleton plus everyday toolchains (C, Python, Rust) and
+# the GitHub CLI.
 # Anything else a project needs gets installed into that project's own
 # directory (./.jdk, ./.bin, etc.) — resist adding it here.
 #
@@ -184,6 +185,24 @@ RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
         rm -rf /tmp/apptainer.deb /var/lib/apt/lists/*; \
         : > /etc/subuid; : > /etc/subgid; \
     fi
+
+# GitHub CLI, for pull requests, issues and CI logs. From GitHub's own signed
+# apt repository: Debian's is years behind, and is what apt would install,
+# without a word, where GitHub's cannot be reached: hence --error-on.
+#
+# Not logged in by itself: it takes its login from GH_TOKEN (see "To let the
+# agent push", below). It reports its usage to GitHub unless told not to, and
+# looks for a newer version of itself that nobody could install here, so both
+# are off.
+RUN mkdir -p -m 755 /etc/apt/keyrings \
+    && curl -fsSL --retry 3 --retry-connrefused https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+        -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && chmod 644 /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+        > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update --error-on=any && apt-get install -y --no-install-recommends gh \
+    && rm -rf /var/lib/apt/lists/*
+ENV GH_TELEMETRY=false GH_NO_UPDATE_NOTIFIER=1
 
 # Cargo runtime writes (registry cache, `cargo install`) go to writable
 # (ephemeral) home; the toolchain itself stays read-only in the image.
@@ -322,6 +341,8 @@ Notes:
   #   -e SANDBOX_GIT_USER -e SANDBOX_GIT_TOKEN \
   #   -e "GIT_CONFIG_KEY_2=credential.https://$host.helper" \
   #   -e 'GIT_CONFIG_VALUE_2=!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER" "$SANDBOX_GIT_TOKEN"; }; f'
+  # For github.com, to log in gh with the same token as well:
+  #   export GH_TOKEN="$p"      and      -e GH_TOKEN
   ```
 
   `-C /` matters: git runs whatever the repository it is started in names as a credential helper, and the project's `.git/config` is a file the agent can write. Asked from the project, git would run a command an earlier session had left there, on your machine and as you. The answer is read a line at a time and never handed to `eval`, for the same reason: the account's name does come from the project's configuration, a helper may hand back the name it was given, and a name is whatever the agent wrote there. `GIT_TERMINAL_PROMPT=0` matters too — without it a missing credential makes git prompt on the terminal instead of declining. Pass the two variables by name, as shown, never as `-e "SANDBOX_GIT_TOKEN=$p"`: docker copies a bare `-e NAME` from its own environment, whereas a value on the command line sits in the attached docker process's argv for the whole session, where any user on the machine can read it with `ps`. The helper key is scoped to one host, so the credential is never offered to another; within that host, the token's own permissions apply. For a second host, repeat the block with its own pair of variables and its own key: `SANDBOX_GIT_USER_2` / `SANDBOX_GIT_TOKEN_2`, named in that host's helper in place of the plain pair, so that neither helper can hand out the other's token. The installed launcher does all of this behind `--sandbox-git`, including the second host: started in a directory that is not a repository, it takes the hosts from the repositories directly below. It also does three things this recipe leaves to you. It reads the account out of a remote's URL that names one (`https://work@github.com/...`), which git puts before `credential.username`. It forwards nothing for a repository that has cleared the list of helpers (`helper =` with nothing after it in its `.git/config`): asked from `/`, git no longer sees that the repository said so, and this recipe hands over what your own helper answers. And it hands git the settings of your own that depend on where the project is: a helper or an account that your configuration chooses for this project with `includeIf "gitdir:..."` is not in force when git is asked from `/`, so this recipe gets the answer of your unconditional settings, which may be another account's.
@@ -507,6 +528,18 @@ RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
         rm -rf /tmp/apptainer.deb /var/lib/apt/lists/*; \
         : > /etc/subuid; : > /etc/subgid; \
     fi
+
+# GitHub CLI; see the Claude Dockerfile note. Above Codex, so that a Codex
+# release does not fetch it again.
+RUN mkdir -p -m 755 /etc/apt/keyrings \
+    && curl -fsSL --retry 3 --retry-connrefused https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+        -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && chmod 644 /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+        > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update --error-on=any && apt-get install -y --no-install-recommends gh \
+    && rm -rf /var/lib/apt/lists/*
+ENV GH_TELEMETRY=false GH_NO_UPDATE_NOTIFIER=1
 
 # Codex autonomy, for every login. The container is the security boundary, so
 # Codex's own OS-level sandbox is off and approvals are disabled. Codex reads

@@ -17,7 +17,7 @@
 > are right**; each design section in §5 ends with an "As built" part for
 > that reason. Review after review followed the build (§8.5 to §8.11 and
 > on), and the owner's condition for the merge was a clean run of a fresh
-> reviewer on the code as merged. His decisions are D1 to D54 in §2.2.
+> reviewer on the code as merged. His decisions are D1 to D57 in §2.2.
 >
 > **Status, 2026-12-18 (repository at v1.8.0).** The §7 spike has been run and
 > its results are in §3.1. The make-or-break question passed: both agents work
@@ -425,6 +425,9 @@ decision owed: GPU passthrough (§5.6) and login profiles (§5.3).
 | D52 | **The PowerShell installer goes on refusing one of its own options given as `-Prefix` or `-SrcDir`** (§8.13), as v1.9.0 does. Decided 2026-12-29. | Owner's decision ("Keep the refusal"), over taking the word for the option it names and over removing the refusal. It had been built in the ninth round without asking him. |
 | D53 | **The Apptainer launcher goes on refusing to keep a session's own files where the logins are**, by `SANDBOX_SESSION_DIR`, by `TMPDIR` or through a login's link (§8.13), as v1.9.0 does. Decided 2026-12-29. | Owner's decision ("Keep the refusal"), over a warning and over removing the refusal. Also built in the ninth round without asking him. |
 | D54 | **`--uninstall --purge` of an install that is Docker's stops before anything is removed when Docker cannot be reached**, and ends with an error. Decided 2026-12-29, with the follow-up of D42. | Owner's decision ("Option A"), over removing the rest and keeping the record, and over removing everything with a warning. What was put to him: such a purge listed the volumes, deleted none, said nothing of it, forgot the install and ended as a success; and the cost, that a purge which "succeeded" with Docker stopped now fails. Plain `--uninstall` still needs no Docker. The details are the implementer's (§2.3). |
+| D55 | **The GitHub CLI (`gh`) is in both images, always**, under both runtimes. Decided 2026-12-31. | Owner's decision ("Option A"), over an install option like `--with-apptainer`. What was put to him: 41 MB on an image of 1.74 GB for everybody, against an option to build, remember across upgrades and document in both installers, and `--sandbox-git` users who find no `gh` and have to install again. |
+| D56 | **`--sandbox-git` logs `gh` in**; there is no flag for it. Decided 2026-12-31. | Owner's decision ("Option A"), over a flag of its own. The token is in such a session already, so a second flag would look like a protection and be none. Put to him with it: the agent will merge and comment more readily when it is one command, and other tools read `GH_TOKEN` too, a release script for one. The README says both. |
+| D57 | **For github.com only.** For a GitHub Enterprise host the agent can push, as before, and `gh` is not logged in; the README shows how to run it by hand. Decided 2026-12-31. | Owner's decision ("Option A"), over setting it up where the session's only host is one that the user's own `gh` is logged in to, and over every combination. There is no Enterprise server to test on, and nobody is known to be waiting. Either can be added later without undoing this. |
 
 ### 2.3 Settled by the implementer, not by the owner
 
@@ -2914,6 +2917,16 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
   empty, and with a token the name of a file. `respawn-pane` of a session
   that was handed a token stops with a message. Without `--sandbox-git`
   nothing changes.
+- **After v1.9.1, `gh` (D55 to D57, §12)**, in both launchers:
+  - **Both images have `gh`**, about 41 MB more. The upgrade fetches it
+    (15 MB), and Claude Code or Codex again, once; the apt, Rust and
+    Apptainer layers come from cache.
+  - **A `--sandbox-git` session whose credential is for github.com also has
+    the token as `GH_TOKEN`.** `gh` reads it there, and so does anything else
+    that looks for that name.
+  - `--sandbox-doctor` has one line more where such a credential is found,
+    and `--sandbox-help` three.
+  - `GH_TELEMETRY` and `GH_NO_UPDATE_NOTIFIER` are set in the image.
 
 **Rules that keep it so:**
 1. **The installer never turns to Apptainer** (D15, §5.3). No flag means
@@ -2933,6 +2946,10 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
    only. With one release (D24) a later change no longer costs users a
    second rebuild, but it would undo what M0's tests established about the
    Docker image, so it is still not done casually.
+   **Changed once since, on purpose**: the step that installs `gh` (D55), for
+   both formats. It is below the toolchains and the optional Apptainer step
+   and above the agent, so that it reruns none of them and a Codex release
+   does not rerun it (rule 7).
 9. **The launcher does not depend on the image's layout** beyond the mount
    points it already names (`/home/agent/.claude`, `.local`, `.codex`). The
    installer writes the new launcher *before* it builds (`do_install`), so
@@ -5697,6 +5714,26 @@ separately"; reviewed the same day, below):
   token that cannot be written to a file stops the launch, and so does a file
   that is gone, cut short or cannot be removed, since what answered in its
   place could be another account's, and a token must not be left behind. Without `--sandbox-git` the pane's command line is what it was.
+- **A working `gh` in the sandbox** (after v1.9.1, 2026-12-31; D55 to D57).
+  Built fresh; an attempt from August was not used, because it put the token
+  on docker's command line. **Measured with gh 2.108.0**, with a made-up
+  token: `GH_TOKEN` alone is a login for github.com, with no file; in a clone
+  from an Enterprise host `gh` does nothing without `GH_HOST`, whatever token
+  it has; with `GH_HOST` set, it does nothing in a github.com clone; and a
+  `hosts.yml` that names both hosts, with no token in it, serves both, which
+  is where to start if Enterprise is ever wanted. It works through the
+  egress proxy. **The implementer's details**: from GitHub's apt repository
+  and not a pinned release, so a build has the current one and there is no
+  number to keep; its usage reports to GitHub and its look for a newer
+  version are off; doctor's line; no check that an image has `gh`, so a new
+  launcher on an image whose rebuild failed says it is logged in where there
+  is none.
+  Reviewed twice by Astra (2026-12-31). **Left, as too rare for code**: a
+  remote written with capitals (`https://GitHub.com/...`) can push, and the
+  bash launcher does not log `gh` in for it, as it does not take `GH_TOKEN`
+  for it either; and `gh` told to talk to a `*.ghe.com` host reads
+  `GH_TOKEN` too, so in a session that also has github.com it sends that
+  token there.
 - **CI's `lint-and-test` job may take 60 minutes**, not 45, on the owner's
   word: a slow runner was cut off with one test to go.
 
