@@ -2,7 +2,7 @@
 # builds for Docker, for a machine where Docker is not allowed. (Where Docker
 # is set up too, that Dockerfile is beside this file.)
 #
-# Managed by the agent-sandbox installer (v1.9.0). Re-running the
+# Managed by the agent-sandbox installer (v1.9.1). Re-running the
 # installer rewrites this file; local edits are backed up first, and are never
 # built by it: it builds this file as it shipped. To build one you have
 # changed, keep your copy and run the command below yourself.

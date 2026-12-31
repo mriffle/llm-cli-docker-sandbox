@@ -2,7 +2,7 @@
 #
 #  THIS FILE IS GENERATED — do not edit it directly.
 #  Source: src/, assembled by tools/build.sh. Edit there and rebuild.
-#  Version 1.9.0
+#  Version 1.9.1
 #
 #
 # Claude Code sandbox installer.
@@ -13,7 +13,7 @@
 # image, and the named volumes that hold your login. Re-run it to upgrade.
 set -euo pipefail
 
-INSTALLER_VERSION="1.9.0"
+INSTALLER_VERSION="1.9.1"
 RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
 REPO_URL="https://github.com/mriffle/llm-cli-docker-sandbox"
 
@@ -4978,7 +4978,7 @@ cat <<'__SANDBOX_ASSET_EOF__'
 # Anything else a project needs gets installed into that project's own
 # directory (./.jdk, ./.bin, etc.) — resist adding it here.
 #
-# Managed by the agent-sandbox installer (v1.9.0). Re-running the
+# Managed by the agent-sandbox installer (v1.9.1). Re-running the
 # installer rewrites this file; local edits are backed up first, but the
 # supported way to customise is to keep your own copy elsewhere and build
 # with --src-dir.
@@ -5159,7 +5159,7 @@ cat <<'__SANDBOX_ASSET_EOF__'
 #!/usr/bin/env bash
 # claude-sandbox — run Claude Code sandboxed in the current directory.
 #
-# Installed by the agent-sandbox installer (v1.9.0):
+# Installed by the agent-sandbox installer (v1.9.1):
 #   curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/claude.sh | bash
 # Edits here are backed up, not preserved, when you upgrade.
 #
@@ -5177,7 +5177,7 @@ LAUNCHER_NAME=claude-sandbox
 AGENT_API_HOST=api.anthropic.com
 
 # --- shared launcher machinery (generated; see https://github.com/mriffle/llm-cli-docker-sandbox) ----------------
-SANDBOX_VERSION="1.9.0"
+SANDBOX_VERSION="1.9.1"
 RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
 REPO_URL="https://github.com/mriffle/llm-cli-docker-sandbox"
 
@@ -10753,7 +10753,7 @@ cat <<'__SANDBOX_ASSET_EOF__'
 # builds for Docker, for a machine where Docker is not allowed. (Where Docker
 # is set up too, that Dockerfile is beside this file.)
 #
-# Managed by the agent-sandbox installer (v1.9.0). Re-running the
+# Managed by the agent-sandbox installer (v1.9.1). Re-running the
 # installer rewrites this file; local edits are backed up first, and are never
 # built by it: it builds this file as it shipped. To build one you have
 # changed, keep your copy and run the command below yourself.

@@ -313,7 +313,9 @@
 > changed since the head the two reviewed.
 >
 > **v1.9.0 was merged and released on 2026-12-28.** What has been done since
-> is at the head of §12.
+> is at the head of §12, and is v1.9.1, from the owner's word of 2026-12-30
+> ("Yes, create that new release"). Both of his follow-ups are in it. The
+> images are v1.9.0's but for the version in their first lines.
 
 ---
 
