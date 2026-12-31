@@ -732,7 +732,14 @@ EOF
     export GH_TOKEN=not-a-token
     run "$LAUNCH" --sandbox-git
     assert_success
-    assert_output_contains 'gh: HTTP 401: Bad credentials (https://api.github.com/graphql)'
+    # Some of GitHub's own runners resolve this one name to 127.0.0.2, where a
+    # proxy of theirs listens (actions/runner-images#15583). That is the
+    # machine's loopback, and being refused is then the right answer.
+    if getent ahosts api.github.com | grep -q '^127\.'; then
+        assert_output_contains 'gh: Post "https://api.github.com/graphql": Forbidden'
+    else
+        assert_output_contains 'gh: HTTP 401: Bad credentials (https://api.github.com/graphql)'
+    fi
     assert_output_contains 'telemetry=false'
     run "$LAUNCH"
     assert_success
