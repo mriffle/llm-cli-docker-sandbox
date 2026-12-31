@@ -10,6 +10,9 @@
 # Namespaced with its own throwaway user. With the same UID and the same
 # Dockerfile, the builds here and in the other files share docker's cache.
 
+# These name a real install wherever HOME is: whoever runs this may have them.
+unset SANDBOX_STATE_DIR BIN_DIR SRC_DIR
+
 REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
 
 setup_file() {

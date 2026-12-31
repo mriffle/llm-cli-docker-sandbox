@@ -1955,10 +1955,167 @@ runtime is named:
 @test "--purge says so when Docker goes away between the list and the deleting" {
     run_install claude
     assert_success
-    PATH="$(stopped_docker 'volume ls')" run bash "$(installer claude)" --uninstall --purge --yes
-    assert_output_contains 'warning: could not remove volume claude-config-testuser: Docker does not answer any more'
-    refute_output_contains 'removed volume'
+    docker volume create claude-profile-work-testuser > /dev/null
+    local vol from
+    # Straight after the list, and later, when the image is to go.
+    for from in 'volume ls' 'image rm'; do
+        PATH="$(stopped_docker "$from")" run bash "$(installer claude)" --uninstall --purge --yes
+        # As v1.8.1 ends for a volume it could not remove.
+        assert_success
+        for vol in claude-config claude-local claude-profile-work; do
+            assert_output_contains "warning: could not remove volume $vol-testuser: Docker does not answer any more"
+        done
+        refute_output_contains 'removed volume'
+        run_install claude
+        assert_success
+    done
     docker_volume_exists claude-config-testuser || fail_with "the test proves nothing"
+}
+
+@test "a Docker that says it is there and lists no volumes is one that does not answer" {
+    # Asked first whether it was there and then for the list, one that went
+    # away in between ended the purge without a word, half done.
+    FAKE_APPTAINER=1 run_install claude --runtime all
+    assert_success
+    local rec; rec=$(cat "$(MANIFEST)")
+    PATH="$(hollow_docker)" run bash "$(installer claude)" --uninstall --purge --yes
+    assert_status 11
+    assert_output_contains 'Nothing was removed.'
+    [ "$(cat "$(MANIFEST)")" = "$rec" ] || fail_with "the record changed"
+    assert_file_exists "$(LAUNCHER)"
+    # With no record: what can be reached is dealt with, and it is said.
+    FAKE_APPTAINER=1 run_install claude --uninstall
+    assert_success
+    PATH="$(hollow_docker)" run bash "$(installer claude)" --uninstall --purge --yes
+    assert_status 11
+    assert_output_contains 'error: Docker does not answer, so no login was looked for in its volumes.'
+    [ ! -e "$(STATE)/claude-config" ] || fail_with "the login under Apptainer is still there"
+    # An install that is Apptainer's alone goes on.
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    PATH="$(hollow_docker)" FAKE_APPTAINER=1 run bash "$(installer claude)" --uninstall --purge --yes
+    assert_success
+    assert_output_contains 'warning: Docker does not answer, so a login that an earlier install left'
+    assert_file_missing "$(MANIFEST)"
+    [ ! -e "$(STATE)/claude-config" ] || fail_with "the login under Apptainer is still there"
+}
+
+@test "--purge does not take the other agent's login with the download cache, where the two are one directory" {
+    # The cache's directory is the state directory when XDG_CACHE_HOME is
+    # XDG_DATA_HOME, or SANDBOX_STATE_DIR is in the cache.
+    local how state
+    for how in one-xdg state-in-cache; do
+        case "$how" in
+            one-xdg) export XDG_CACHE_HOME="$XDG_DATA_HOME"; state="$XDG_DATA_HOME/agent-sandbox/apptainer" ;;
+            *) export XDG_CACHE_HOME="$HOME/.cache" SANDBOX_STATE_DIR="$HOME/.cache/agent-sandbox"; state="$SANDBOX_STATE_DIR/apptainer" ;;
+        esac
+        FAKE_APPTAINER=1 run_install claude --runtime apptainer
+        assert_success
+        FAKE_APPTAINER=1 run_install codex --runtime apptainer
+        assert_success
+        echo secret > "$state/codex-config/auth.json"
+        FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes
+        assert_success
+        [ -f "$state/codex-config/auth.json" ] || fail_with "$how: Codex's login went with Claude's purge"
+        [ -f "$state/codex.sif" ] || fail_with "$how: Codex's image went with Claude's purge"
+        [ ! -e "$state/claude-config" ] || fail_with "$how: Claude's login is still there"
+        assert_output_contains "warning: left the download cache, $state/cache: logins are kept in the same place"
+    done
+}
+
+# A docker of which `volume inspect` goes wrong, and nothing else does.
+moody_docker() {
+    mkdir -p "$TESTDIR/moody"
+    printf '#!/bin/sh\n[ "$1 $2" != "volume inspect" ] || exit 1\nexec "%s" "$@"\n' "$REPO_ROOT/tests/fixtures/fakebin/docker" > "$TESTDIR/moody/docker"
+    chmod +x "$TESTDIR/moody/docker"
+    printf '%s:%s' "$TESTDIR/moody" "$PATH"
+}
+
+@test "--purge passes over no login because one question of it went wrong" {
+    # `docker volume inspect` failed, the list of volumes did not: the login
+    # was skipped without a word, and the record removed. In v1.8.1 too.
+    run_install claude
+    assert_success
+    PATH="$(moody_docker)" run bash "$(installer claude)" --uninstall --purge --yes
+    assert_success
+    assert_output_contains 'removed volume claude-config-testuser'
+    ! docker_volume_exists claude-config-testuser || fail_with "the login is still there"
+    # One that Docker will not remove is said, and one that is not there is
+    # not: the install's own two are named without having been looked for.
+    run_install claude
+    assert_success
+    docker volume rm claude-local-testuser > /dev/null
+    FAKE_DOCKER_VOL_IN_USE=claude-config-testuser run_install claude --uninstall --purge --yes
+    assert_success
+    assert_output_contains 'warning: could not remove volume claude-config-testuser'
+    refute_output_contains 'could not remove volume claude-local-testuser'
+}
+
+# keep_at NAME DIR: the login NAME is a link to DIR from here on.
+keep_at() {
+    local at; at="$(STATE)/$1"
+    if [ -d "$at" ] && [ ! -L "$at" ]; then mv "$at" "$TESTDIR/was-$1-$RANDOM"; fi
+    mkdir -p "$2"
+    ln -sfn "$2" "$at"
+}
+
+@test "--purge leaves a login that the other agent's is kept in the same place as, and says which" {
+    # Both on scratch space, by links, the one inside the other, either way
+    # round, or both at one place.
+    local how mine other s
+    for how in inside around same; do
+        s="$TESTDIR/scratch-$how"
+        case "$how" in
+            inside) mine=$s/all; other=$s/all/codex ;;
+            around) mine=$s/all/claude; other=$s/all ;;
+            same)   mine=$s/all; other=$s/all ;;
+        esac
+        FAKE_APPTAINER=1 run_install claude --runtime apptainer
+        assert_success
+        FAKE_APPTAINER=1 run_install codex --runtime apptainer
+        assert_success
+        keep_at claude-config "$mine"
+        keep_at codex-config "$other"
+        echo secret > "$other/auth.json"
+        echo secret > "$mine/.credentials.json"
+        FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes
+        assert_success
+        assert_output_contains "    $(STATE)/claude-config, a link to $(cd "$mine" && pwd -P), which is left as it is: $(STATE)/codex-config is kept in the same place"
+        assert_output_contains "warning: left $(STATE)/claude-config as it is: $(STATE)/codex-config is kept in the same place"
+        refute_output_contains "removed $(STATE)/claude-config"
+        [ -f "$other/auth.json" ] || fail_with "$how: Codex's login went with Claude's purge"
+        [ ! -e "$(STATE)/claude-local" ] || fail_with "$how: what is Claude's alone was left"
+    done
+}
+
+@test "--purge sees the other agent's login in the same place when a session has closed its directory" {
+    [ "$(id -u)" -ne 0 ] || skip "root enters everything"
+    local all="$TESTDIR/scratch/all"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    assert_success
+    keep_at claude-config "$all"
+    keep_at codex-config "$all/codex"
+    echo secret > "$all/codex/auth.json"
+    chmod 000 "$all/codex"
+    FAKE_APPTAINER=1 run_install claude --uninstall --purge --yes
+    chmod 700 "$all/codex"
+    assert_success
+    assert_output_contains "warning: left $(STATE)/claude-config as it is: $(STATE)/codex-config is kept in the same place"
+    [ -f "$all/codex/auth.json" ] || fail_with "Codex's login went with Claude's purge"
+}
+
+@test "a purge with no record leaves the download cache" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    mkdir -p "$HOME/.cache/agent-sandbox/apptainer/cache/blob"
+    FAKE_APPTAINER=1 run_install claude --uninstall
+    assert_success
+    run_install claude --uninstall --purge --yes
+    assert_success
+    [ ! -e "$(STATE)/claude-config" ] || fail_with "the login is still there"
+    [ -d "$HOME/.cache/agent-sandbox/apptainer/cache/blob" ] || fail_with "the cache went, and was not named"
 }
 
 @test "a purge with no record under WSL says that Windows can be using the same volumes" {
@@ -1967,6 +2124,23 @@ runtime is named:
     refute_output_contains 'Windows can share this Docker'
     SANDBOX_PROC_VERSION="$REPO_ROOT/tests/fixtures/procversion-wsl" run no_terminal bash "$(installer claude)" --uninstall --purge
     assert_output_contains 'Windows can share this Docker'
+}
+
+@test "--purge lists the volumes as v1.8.1 did when one of the install's own is not there" {
+    local gone old
+    for gone in claude-config claude-local; do
+        bash "$(old_installer)" > /dev/null 2>&1
+        docker volume create claude-profile-work-testuser > /dev/null
+        docker volume rm "$gone-testuser" > /dev/null
+        run bash "$(old_installer)" --uninstall --purge --yes
+        old=$output
+        run_install claude
+        docker volume create claude-profile-work-testuser > /dev/null
+        docker volume rm "$gone-testuser" > /dev/null
+        run_install claude --uninstall --purge --yes
+        assert_success
+        [ "$output" = "$old" ] || fail_with "without $gone it differs from v1.8.1: $(diff <(printf '%s\n' "$old") <(printf '%s\n' "$output"))"
+    done
 }
 
 @test "codex: --uninstall takes Codex away through a link, where its directory is one" {

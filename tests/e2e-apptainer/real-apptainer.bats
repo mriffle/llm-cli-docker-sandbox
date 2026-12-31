@@ -19,6 +19,9 @@
 # anywhere else it skips. CI sets SANDBOX_E2E_REQUIRE_APPTAINER_RUNTIME=1,
 # which turns the skip into a failure.
 
+# These name a real install wherever HOME is: whoever runs this may have them.
+unset SANDBOX_STATE_DIR BIN_DIR SRC_DIR
+
 REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
 
 usable_apptainer() {

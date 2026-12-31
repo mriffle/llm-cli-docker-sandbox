@@ -2530,6 +2530,22 @@ EOF
     [ -f "$TESTDIR/scratch/work-login/.credentials.json" ] || fail_with "the login went"
 }
 
+@test "profile: a login that another is kept in the same place as is not deleted, and it says which" {
+    # Both by links, the profile's directory around the default login's: the
+    # default login went with the profile, unnamed.
+    local far="$TESTDIR/scratch/all"
+    mkdir -p "$far/default" "$STATE"
+    [ ! -d "$STATE/claude-config" ] || mv "$STATE/claude-config" "$TESTDIR/was"
+    ln -s "$far/default" "$STATE/claude-config"
+    ln -s "$far" "$STATE/claude-profile-work"
+    echo secret > "$far/default/.credentials.json"
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile work --yes
+    assert_failure
+    assert_output_contains 'claude-config is kept in the same place'
+    [ -f "$far/default/.credentials.json" ] || fail_with "the default login went with the profile"
+    [ -L "$STATE/claude-profile-work" ] || fail_with "the link went, and the login it led to is still there"
+}
+
 @test "profile: deleting one that is a link deletes the login it leads to, and says so first" {
     # A login kept elsewhere, by a link (a home with a quota). Removed by its
     # name, the link went, the profile was "deleted", and the account stayed

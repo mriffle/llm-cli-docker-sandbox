@@ -484,11 +484,17 @@ function Get-ImageLabel {
 # bob, claude-profile-a-work-bob is profile "a" of the user work-bob), and is
 # left alone. One name at a time, for the caller to collect.
 function Get-ProfileVolumes {
-    $prefix = "$script:Agent-profile-"
-    $suffix = "-$(Get-VolumeUser)"
     $out = (& docker volume ls -q 2>&1 | Out-String)
     if ($LASTEXITCODE -ne 0) { return }
-    foreach ($v in ($out -split "`n")) {
+    Select-ProfileVolumes ($out -split "`n")
+}
+
+# The same, out of a list of names.
+function Select-ProfileVolumes {
+    param([string[]]$Names)
+    $prefix = "$script:Agent-profile-"
+    $suffix = "-$(Get-VolumeUser)"
+    foreach ($v in $Names) {
         $v = "$v".Trim()
         if ($v.Length -le ($prefix.Length + $suffix.Length)) { continue }
         if (-not $v.StartsWith($prefix, [StringComparison]::Ordinal)) { continue }
@@ -1124,13 +1130,21 @@ function Invoke-Check {
     return $rc
 }
 
-# Whether Docker answers: 0 when it does, else the code the installer ends
-# with for a docker that is missing or silent.
-function Get-DockerState {
-    if (-not (Test-HaveCommand 'docker')) { return $script:ExitMissingDocker }
-    & docker info 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) { return $script:ExitDockerUnreachable }
-    return 0
+# This user's volumes that are there, the login profiles' included, by their
+# names alone. State is 0 when Docker said which there are, else the code the
+# installer ends with for a docker that is missing or silent.
+#
+# One question of Docker, whose answer is the list. Asked first whether it is
+# there and then for the list, a Docker that went away in between had no
+# volumes.
+function Find-PurgeVolumes {
+    if (-not (Test-HaveCommand 'docker')) { return @{ State = $script:ExitMissingDocker; Volumes = @() } }
+    $out = (& docker volume ls -q 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0) { return @{ State = $script:ExitDockerUnreachable; Volumes = @(); Said = $out } }
+    $all = @($out -split "`n" | ForEach-Object { "$_".Trim() })
+    $own = @($script:VolumeBasenames | ForEach-Object { "$_-$(Get-VolumeUser)" } | Where-Object { $all -ccontains $_ })
+    $own += @(Select-ProfileVolumes $all)
+    return @{ State = 0; Volumes = $own }
 }
 
 # The volumes a purge is about to delete, as they are shown before the
@@ -1145,27 +1159,28 @@ function Show-PurgeVolumes {
 function Remove-PurgeVolumes {
     param([string[]]$Volumes)
     foreach ($vol in $Volumes) {
-        if (-not (Test-DockerVolume $vol)) {
-            # Not there; or Docker went away while the question was open.
-            if ((Get-DockerState) -ne 0) { Warn "could not remove volume ${vol}: Docker does not answer any more" }
-            continue
-        }
         & docker volume rm $vol 2>&1 | Out-Null
-        if ($LASTEXITCODE -eq 0) { Ok "removed volume $vol" } else { Warn "could not remove volume $vol" }
+        if ($LASTEXITCODE -eq 0) { Ok "removed volume $vol"; continue }
+        # Not removed, or not there to begin with: the install's own two are
+        # named without having been looked for. Docker's list says which, and
+        # one that does not come is a Docker that went away in between. A
+        # login is not passed over because one question of it went wrong.
+        $out = (& docker volume ls -q 2>&1 | Out-String)
+        if ($LASTEXITCODE -ne 0) { Warn "could not remove volume ${vol}: Docker does not answer any more" }
+        elseif (@($out -split "`n" | ForEach-Object { "$_".Trim() }) -ccontains $vol) { Warn "could not remove volume $vol" }
     }
 }
 
-# A purge that cannot reach the Docker the logins are in. $State is
-# Get-DockerState's answer. Said before anything is removed: a purge that
+# A purge that cannot reach the Docker the logins are in. $Found is
+# Find-PurgeVolumes' answer. Said before anything is removed: a purge that
 # takes the install away and leaves the credentials reads as one that worked.
 function Stop-PurgeWithoutDocker {
-    param([int]$State)
+    param([hashtable]$Found)
     Oops "-Purge cannot reach Docker, and your $script:AgentName login is in Docker's volumes."
-    if ($State -eq $script:ExitMissingDocker) {
+    if ($Found.State -eq $script:ExitMissingDocker) {
         [Console]::Error.WriteLine('There is no `docker` on PATH.')
     } else {
-        $info = (& docker info 2>&1 | Out-String)
-        [Console]::Error.WriteLine((($info.Trim() -split "`n" | Select-Object -Last 3) -join "`n"))
+        [Console]::Error.WriteLine((($Found.Said.Trim() -split "`n" | Select-Object -Last 3) -join "`n"))
     }
     [Console]::Error.WriteLine('Nothing was removed.')
     Remedy @(
@@ -1173,7 +1188,7 @@ function Stop-PurgeWithoutDocker {
         'Run the same command again',
         'If Docker is gone from this machine for good: -Uninstall without -Purge removes the rest'
     )
-    Stop-Installer $State
+    Stop-Installer $Found.State
 }
 
 # -Uninstall -Purge where no install is recorded: after an -Uninstall that
@@ -1182,18 +1197,17 @@ function Stop-PurgeWithoutDocker {
 # or an image is cannot be told.
 function Invoke-PurgeUnrecorded {
     Say "$script:AgentName sandbox is not installed."
-    $state = Get-DockerState
-    if ($state -eq $script:ExitMissingDocker) {
+    $found = Find-PurgeVolumes
+    if ($found.State -eq $script:ExitMissingDocker) {
         Say "There is no ``docker`` on PATH, so no login was looked for in Docker's volumes."
         return
     }
-    if ($state -ne 0) {
+    if ($found.State -ne 0) {
         Oops "Docker does not answer, so no login was looked for in its volumes."
         [Console]::Error.WriteLine('Start Docker Desktop and run the same command again.')
-        Stop-Installer $state
+        Stop-Installer $found.State
     }
-    $purgeVols = @($script:VolumeBasenames | ForEach-Object { "$_-$(Get-VolumeUser)" } | Where-Object { Test-DockerVolume $_ })
-    $purgeVols += @(Get-ProfileVolumes)
+    $purgeVols = @($found.Volumes)
     if ($purgeVols.Count -eq 0) {
         Say 'No login was found. Nothing to do.'
         return
@@ -1210,9 +1224,11 @@ function Invoke-Uninstall {
         Say "$script:AgentName sandbox is not installed. Nothing to do."
         return
     }
+    # Found before anything is removed, so that a purge which cannot be done
+    # is refused while the install is whole.
     if ($script:Purge) {
-        $state = Get-DockerState
-        if ($state -ne 0) { Stop-PurgeWithoutDocker $state }
+        $found = Find-PurgeVolumes
+        if ($found.State -ne 0) { Stop-PurgeWithoutDocker $found }
     }
     Step "Removing the $script:AgentName sandbox"
 
@@ -1240,8 +1256,9 @@ function Invoke-Uninstall {
         Say ''
         # Every login goes, the --sandbox-profile ones included: a credential
         # left behind in a volume nothing lists any more is the worst outcome.
+        # The install's own two are named whether they are there or not.
         $purgeVols = @($script:VolumeBasenames | ForEach-Object { "$_-$(Get-VolumeUser)" })
-        $purgeVols += @(Get-ProfileVolumes)
+        $purgeVols += @($found.Volumes | Where-Object { $purgeVols -cnotcontains $_ })
         Warn "-Purge will delete these volumes, including your $script:AgentName login:"
         Show-PurgeVolumes $purgeVols
         if (Confirm-Action 'Delete them?') { Remove-PurgeVolumes $purgeVols } else { Say 'Volumes kept.' }

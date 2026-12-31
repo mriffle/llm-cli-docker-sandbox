@@ -14,6 +14,9 @@
 # nothing of a second runtime yet. The containers here are started by hand,
 # with the options the launcher is to use (APPTAINER-PLAN.md, section 5.6).
 
+# These name a real install wherever HOME is: whoever runs this may have them.
+unset SANDBOX_STATE_DIR BIN_DIR SRC_DIR
+
 REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
 
 usable_apptainer() {

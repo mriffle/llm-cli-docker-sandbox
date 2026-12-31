@@ -10,6 +10,8 @@ common_setup() {
     mkdir -p "$HOME"
     export XDG_DATA_HOME="$HOME/.local/share"
     export XDG_CACHE_HOME="$HOME/.cache"
+    # These name a real install wherever HOME is, and the tests purge.
+    unset SANDBOX_STATE_DIR BIN_DIR SRC_DIR
     export FAKE_DOCKER_STATE="$TESTDIR/dockerstate"
     export FAKE_DOCKER_LOG="$TESTDIR/docker.log"
     mkdir -p "$FAKE_DOCKER_STATE"
@@ -223,6 +225,16 @@ echo 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock.' >&2
 exit 1
 SH
     } > "$dir/docker"
+    chmod +x "$dir/docker"
+    printf '%s:%s' "$dir" "$PATH"
+}
+
+# A PATH on which docker says that it is there and answers nothing else: a
+# daemon that went away between two questions, or a socket that is half shut.
+hollow_docker() {
+    local dir="$TESTDIR/hollow-docker"
+    mkdir -p "$dir"
+    printf '#!/bin/sh\n[ "$1" != info ] || exit 0\necho "Cannot connect to the Docker daemon" >&2\nexit 1\n' > "$dir/docker"
     chmod +x "$dir/docker"
     printf '%s:%s' "$dir" "$PATH"
 }

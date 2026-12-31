@@ -5,6 +5,9 @@
 # Everything is namespaced with a throwaway user so it can never collide with
 # (or clean up) the images and volumes of whoever is running it.
 
+# These name a real install wherever HOME is: whoever runs this may have them.
+unset SANDBOX_STATE_DIR BIN_DIR SRC_DIR
+
 REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
 
 setup_file() {

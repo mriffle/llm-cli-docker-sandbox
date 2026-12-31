@@ -17,6 +17,9 @@
 # Namespaced with a throwaway user, like real-docker.bats, and a different one:
 # the two files never see each other's images or volumes.
 
+# These name a real install wherever HOME is: whoever runs this may have them.
+unset SANDBOX_STATE_DIR BIN_DIR SRC_DIR
+
 REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
 OLD="$REPO_ROOT/tests/fixtures/v1.8.1"
 

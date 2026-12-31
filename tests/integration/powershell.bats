@@ -1547,9 +1547,52 @@ ps_profile_setup() {
 @test "ps: -Purge says so when Docker goes away between the list and the deleting" {
     ps_install claude
     assert_success
+    docker volume create claude-profile-work-testuser >/dev/null
     PATH="$(stopped_docker 'volume ls')" ps_install claude -Uninstall -Purge -Yes
-    assert_output_contains 'warning: could not remove volume claude-config-testuser: Docker does not answer any more'
+    # As v1.8.1 ends for a volume it could not remove.
+    assert_success
+    local vol
+    for vol in claude-config claude-local claude-profile-work; do
+        assert_output_contains "warning: could not remove volume $vol-testuser: Docker does not answer any more"
+    done
     refute_output_contains 'removed volume'
+}
+
+@test "ps: -Purge passes over no login because one question of it went wrong" {
+    ps_install claude
+    assert_success
+    mkdir -p "$TESTDIR/moody"
+    printf '#!/bin/sh\n[ "$1 $2" != "volume inspect" ] || exit 1\nexec "%s" "$@"\n' "$REPO_ROOT/tests/fixtures/fakebin/docker" > "$TESTDIR/moody/docker"
+    chmod +x "$TESTDIR/moody/docker"
+    PATH="$TESTDIR/moody:$PATH" ps_install claude -Uninstall -Purge -Yes
+    assert_success
+    assert_output_contains 'removed volume claude-config-testuser'
+    [ -z "$(docker volume ls -q)" ] || fail_with "left: $(docker volume ls -q)"
+    ps_install claude
+    assert_success
+    docker volume rm claude-local-testuser >/dev/null
+    FAKE_DOCKER_VOL_IN_USE=claude-config-testuser ps_install claude -Uninstall -Purge -Yes
+    assert_success
+    assert_output_contains 'warning: could not remove volume claude-config-testuser'
+    refute_output_contains 'could not remove volume claude-local-testuser'
+}
+
+@test "ps: a Docker that says it is there and lists no volumes is one that does not answer" {
+    # "No login was found. Nothing to do.", with the logins still there.
+    ps_install claude
+    assert_success
+    PATH="$(hollow_docker)" ps_install claude -Uninstall -Purge -Yes
+    assert_status 11
+    assert_output_contains 'Cannot connect to the Docker daemon'
+    assert_output_contains 'Nothing was removed.'
+    assert_file_exists "$MANIFEST"
+    assert_file_exists "$LAUNCHER"
+    ps_install claude -Uninstall
+    assert_success
+    PATH="$(hollow_docker)" ps_install claude -Uninstall -Purge -Yes
+    assert_status 11
+    assert_output_contains 'error: Docker does not answer, so no login was looked for in its volumes.'
+    refute_output_contains 'Nothing to do'
 }
 
 # --- what every Claude login shares ----------------------------------------

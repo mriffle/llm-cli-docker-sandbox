@@ -2901,6 +2901,8 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
   - Docker going away between the list and the deleting is said, for each
     volume.
   - The installer's `--help` and `-Help` have one line more.
+  - A listed volume that Docker does not answer for is said to be left where
+    v1.8.1 said nothing. The exit status is v1.8.1's.
 - **After v1.9.0, the token in a tmux pane (D49, §12)**: with
   `--sandbox-git --sandbox-tmux` a session is given the `GH_TOKEN` or
   `GITHUB_TOKEN` of the shell it was launched from. v1.8.1 gave it the tmux
@@ -5659,7 +5661,23 @@ separately"; reviewed the same day, below):
   list does not call them leftovers, since Windows and WSL can share a
   Docker, and says so there. **And not told beforehand**: an install that is
   Apptainer's alone goes on without Docker as it did, with a warning when a
-  `docker` is there and does not answer. No independent review yet.
+  `docker` is there and does not answer.
+  - On 2026-12-30, after the merge: the download cache's removal leaves the
+    state directory alone where `XDG_CACHE_HOME` and `XDG_DATA_HOME` are one
+    place (v1.9.0 took the other agent's login with it there); Docker is
+    asked for the list of volumes once, before anything is removed, and a
+    list that fails is a Docker that does not answer; and a purge with no
+    record leaves the download cache, as it leaves everything else that is
+    no login. A volume is removed without being asked for first, and a
+    failure is judged by Docker's list: `volume inspect` going wrong once
+    passed over a login without a word, in v1.8.1 too. And a login that is a
+    link to a place where something else of the state directory is kept as
+    well, the other agent's login say, is left, and said to be
+    (`kept_beside`): it took the other with it. `--sandbox-delete-profile`
+    under Apptainer refuses the same, and the download cache is left where
+    logins are kept in one place with it. The owner's word on the rest:
+    "let's be careful about filling up the codebase with complexity to fix
+    very [rare] unlikely edge cases".
   - Found on the way, in the tests: the real-Apptainer tier purged under the
     name of whoever ran it, with the real docker on `PATH`. Since `b09987c`
     such a purge deletes Docker's volumes too, so on a machine with a real
