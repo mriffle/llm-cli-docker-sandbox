@@ -513,6 +513,23 @@ token_files() { find "$TESTDIR" -name 'agent-sandbox-git.*' 2>/dev/null; }
     container_env_has "SANDBOX_GIT_TOKEN=from-gh"
 }
 
+@test "tmux: two hosts receive both tokens from one launching shell" {
+    fake_clone "$PROJECT/one" https://github.com/ada/one.git
+    fake_clone "$PROJECT/two" https://git.example.org/ada/two.git
+    own_tmpdir
+    GH_TOKEN=public-caller GH_ENTERPRISE_TOKEN=enterprise-caller \
+        pane_launch 'GH_TOKEN=public-server GH_ENTERPRISE_TOKEN=enterprise-server' --sandbox-git
+    argv_has "GIT_CONFIG_KEY_0=credential.https://github.com.helper"
+    argv_has "GIT_CONFIG_KEY_1=credential.https://git.example.org.helper"
+    container_env_has "SANDBOX_GIT_TOKEN=public-caller"
+    container_env_has "SANDBOX_GIT_TOKEN_2=enterprise-caller"
+    # Each host's helper reads its own.
+    argv_has 'GIT_CONFIG_VALUE_0=!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER" "$SANDBOX_GIT_TOKEN"; }; f'
+    argv_has 'GIT_CONFIG_VALUE_1=!f(){ test "$1" = get && printf "username=%s\npassword=%s\n" "$SANDBOX_GIT_USER_2" "$SANDBOX_GIT_TOKEN_2"; }; f'
+    refute_tmux_log 'enterprise-caller'
+    argv_lacks 'enterprise-caller'
+}
+
 @test "tmux: a token is on no command line, and its file is for its owner alone and gone once read" {
     # A tmux that looks at the file before it runs the pane, as somebody else
     # on the machine might.
