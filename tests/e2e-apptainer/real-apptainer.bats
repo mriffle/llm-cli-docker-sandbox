@@ -721,6 +721,32 @@ EOF
     grep -qxF 'cred: password=ghp_s3cret$HOME`id`"q' "$BATS_TEST_TMPDIR/out" || fail_with "the token did not arrive byte for byte"
 }
 
+@test "given: gh is logged in with the forwarded token, and gets GitHub's own answer through the proxy" {
+    # As far as a test can go without an account: gh finds the project's
+    # remote and its login by itself, and the answer to a token that is none
+    # is GitHub's. Without --sandbox-git it asks nobody.
+    mkdir -p "$E2E_TMP/ghrepo"
+    cd "$E2E_TMP/ghrepo"
+    git init -q . && git remote add origin https://github.com/cli/cli.git
+    stand_in 'gh pr list 2>&1 < /dev/null | sed "s/^/gh: /"; echo "telemetry=$GH_TELEMETRY"'
+    export GH_TOKEN=not-a-token
+    run "$LAUNCH" --sandbox-git
+    assert_success
+    # Some of GitHub's own runners resolve this one name to 127.0.0.2, where a
+    # proxy of theirs listens (actions/runner-images#15583). That is the
+    # machine's loopback, and being refused is then the right answer.
+    if getent ahosts api.github.com | grep -q '^127\.'; then
+        assert_output_contains 'gh: Post "https://api.github.com/graphql": Forbidden'
+    else
+        assert_output_contains 'gh: HTTP 401: Bad credentials (https://api.github.com/graphql)'
+    fi
+    assert_output_contains 'telemetry=false'
+    run "$LAUNCH"
+    assert_success
+    assert_output_contains 'gh: To get started with GitHub CLI, please run:  gh auth login'
+    nothing_left
+}
+
 @test "given: with no setting, a session's home and /tmp are under TMPDIR on the host, and gone afterwards" {
     unset SANDBOX_SESSION_DIR
     mkdir -p "$E2E_TMP/job"

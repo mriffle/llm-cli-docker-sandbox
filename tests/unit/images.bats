@@ -106,6 +106,26 @@ shared root RUN four' ] || fail_with "the walk misread the fixture"
         || fail_with "the Codex install is not marked, or does not run as root"
 }
 
+@test "images: gh is installed for both formats, below the toolchains and above the agent, and reports nothing" {
+    local f gh
+    for f in "$CLAUDE_DF" "$CODEX_DF"; do
+        run walk "$f"
+        assert_success
+        # Its place decides what is rebuilt: Rust and Apptainer stay cached
+        # when it is added, and a Codex release does not fetch it again.
+        gh=$(printf '%s\n' "$output" | grep -n '^shared root RUN .*/etc/apt/keyrings' | cut -d: -f1)
+        [ -n "$gh" ] || fail_with "$f: no step both formats share installs gh"
+        [ "$(printf '%s\n' "$output" | grep -n -e 'RUN .*rustup' -e 'RUN .*WITH_APPTAINER' | tail -1 | cut -d: -f1)" -lt "$gh" ] \
+            || fail_with "$f: gh is installed before a toolchain"
+        [ "$(printf '%s\n' "$output" | grep -n -e 'RUN .*claude\.ai' -e 'ARG CODEX_VERSION' | head -1 | cut -d: -f1)" -gt "$gh" ] \
+            || fail_with "$f: gh is installed after the agent"
+        # With GitHub's index out of reach a plain update succeeds, and
+        # Debian's gh, years older, is installed in its place.
+        assert_file_contains "$f" 'apt-get update --error-on=any && apt-get install -y --no-install-recommends gh '
+        grep -qx 'ENV GH_TELEMETRY=false GH_NO_UPDATE_NOTIFIER=1' "$f" || fail_with "$f: gh's usage reports are not off"
+    done
+}
+
 @test "images: a session still runs as the agent, in /workspace" {
     local f
     for f in "$CLAUDE_DF" "$CODEX_DF"; do
@@ -661,11 +681,15 @@ EOF_DF
 @test "definitions: the session's environment is the Dockerfile's last word on each name" {
     [ "$(awk '/^%environment$/ { on = 1; next } /^%/ { on = 0 } on && NF' "$CLAUDE_DEF")" = '    export RUSTUP_HOME="/usr/local/rustup"
     export CARGO_HOME="/home/agent/.cargo"
+    export GH_TELEMETRY="false"
+    export GH_NO_UPDATE_NOTIFIER="1"
     export NPM_CONFIG_PREFIX="/home/agent/.npm-global"
     export PATH="/home/agent/.local/bin:/opt/agent-sandbox/claude-seed:/home/agent/.npm-global/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH"
     export CLAUDE_CONFIG_DIR="/home/agent/.claude"' ] || fail_with "the Claude image's environment has changed"
     [ "$(awk '/^%environment$/ { on = 1; next } /^%/ { on = 0 } on && NF' "$CODEX_DEF")" = '    export RUSTUP_HOME="/usr/local/rustup"
     export CARGO_HOME="/home/agent/.cargo"
+    export GH_TELEMETRY="false"
+    export GH_NO_UPDATE_NOTIFIER="1"
     export NPM_CONFIG_PREFIX="/home/agent/.npm-global"
     export PATH="/home/agent/.npm-global/bin:/opt/agent-sandbox/codex/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH"' ] \
         || fail_with "the Codex image's environment has changed"

@@ -5041,6 +5041,18 @@ RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
         : > /etc/subuid; : > /etc/subgid; \
     fi
 
+# GitHub CLI; see the Claude Dockerfile note. Above Codex, so that a Codex
+# release does not fetch it again.
+RUN mkdir -p -m 755 /etc/apt/keyrings \
+    && curl -fsSL --retry 3 --retry-connrefused https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+        -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && chmod 644 /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+        > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update --error-on=any && apt-get install -y --no-install-recommends gh \
+    && rm -rf /var/lib/apt/lists/*
+ENV GH_TELEMETRY=false GH_NO_UPDATE_NOTIFIER=1
+
 # Codex autonomy, for every login. The container is the security boundary, so
 # Codex's own OS-level sandbox is off and approvals are disabled. Codex reads
 # this as a layer below ~/.codex/config.toml, so the config volume can still
@@ -6097,6 +6109,12 @@ git_session_env() {
                 # never on a command line (see docker_env_args).
                 session_secret_add "SANDBOX_GIT_USER$sfx" "$GIT_CRED_USER"
                 session_secret_add "SANDBOX_GIT_TOKEN$sfx" "$GIT_CRED_TOKEN"
+                # And once more under the name gh reads. gh asks no git
+                # helper: without this the agent could push and gh would say
+                # that nobody is logged in. For github.com alone. Another host
+                # may be GitHub Enterprise or no GitHub at all, and what gh
+                # needs for one (GH_HOST) breaks it in a github.com clone.
+                [ "$host" != github.com ] || session_secret_add GH_TOKEN "$GIT_CRED_TOKEN"
                 git_env_add "credential.https://$host.helper" "$(git_cred_helper "$sfx")"
                 # Found rather than asked for, so said out loud: which hosts
                 # get a credential is no longer readable off one remote.
@@ -10205,6 +10223,9 @@ doctor_tail() {
                         printf '                      a session can change them. Set them in your global git config\n'
                     fi
                 fi
+                if [ "$host" = github.com ] && [ -n "$GIT_CRED_TOKEN" ]; then
+                    printf '  gh                  logged in to github.com by the same flag\n'
+                fi
             done
         fi
     fi
@@ -10276,6 +10297,9 @@ so it can push. That credential is scoped to that one host, but within it the
 token's own permissions apply — prefer a fine-grained one. Started in a
 directory that is not a repository, it looks at the repositories directly
 below instead, and forwards one credential for each host they push to.
+For github.com the same token also logs in gh, the GitHub CLI in the image, so
+the agent can open pull requests, read issues and CI logs, and do anything
+else on GitHub that the token allows.
 
 --sandbox-docker lets the agent use Docker, by mounting the host's socket. Be
 deliberate about it: the containers it starts are siblings on your daemon and
@@ -10860,6 +10884,20 @@ From: node:24-slim
     fi
     )
     [ $? -eq 0 ] || exit 1
+
+    # GitHub CLI; see the Claude Dockerfile note. Above Codex, so that a Codex
+    # release does not fetch it again.
+    ( mkdir -p -m 755 /etc/apt/keyrings \
+    && curl -fsSL --retry 3 --retry-connrefused https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+        -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && chmod 644 /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+        > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update --error-on=any && apt-get install -y --no-install-recommends gh \
+    && rm -rf /var/lib/apt/lists/*
+    )
+    [ $? -eq 0 ] || exit 1
+    export GH_TELEMETRY="false" GH_NO_UPDATE_NOTIFIER="1"
 
     # Codex autonomy, for every login. The container is the security boundary, so
     # Codex's own OS-level sandbox is off and approvals are disabled. Codex reads
@@ -11726,6 +11764,8 @@ SANDBOX_FILE_END
 %environment
     export RUSTUP_HOME="/usr/local/rustup"
     export CARGO_HOME="/home/agent/.cargo"
+    export GH_TELEMETRY="false"
+    export GH_NO_UPDATE_NOTIFIER="1"
     export NPM_CONFIG_PREFIX="/home/agent/.npm-global"
     export PATH="/home/agent/.npm-global/bin:/opt/agent-sandbox/codex/bin:/home/agent/.cargo/bin:/usr/local/cargo/bin:$PATH"
 

@@ -79,7 +79,7 @@ GIT_CONFIG_COUNT=1' ] || fail_with "got: $(lines "${DOCKER_ENV_ARGS[@]}")"
     [ "$output" = 's3cret $x `y`' ] || fail_with "docker would not find the secret in its environment"
 }
 
-@test "lists: the git part is what v1.8.1 passed, credential and all" {
+@test "lists: the git part is what v1.8.1 passed, credential and all, and gh's login" {
     export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL="ada@example.com"
     export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_unit_token"
     SANDBOX_GIT=1
@@ -98,6 +98,8 @@ GIT_CONFIG_VALUE_1=ada@example.com
 SANDBOX_GIT_USER
 -e
 SANDBOX_GIT_TOKEN
+-e
+GH_TOKEN
 -e
 GIT_CONFIG_KEY_2=credential.https://github.com.helper
 -e

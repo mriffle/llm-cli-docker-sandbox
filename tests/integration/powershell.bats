@@ -583,6 +583,46 @@ ps_argv_lacks() {
     grep -qxF -- "SANDBOX_GIT_USER" "$FAKE_DOCKER_ARGV"
     grep -qxF -- "GIT_CONFIG_KEY_2=credential.https://github.com.helper" "$FAKE_DOCKER_ARGV"
     ps_argv_lacks "--sandbox-git"
+    # And under the name the image's gh reads, by name only too.
+    container_env_has "GH_TOKEN=s3cret"
+    grep -qxF -- "GH_TOKEN" "$FAKE_DOCKER_ARGV"
+    ps_argv_lacks "GH_TOKEN="
+}
+
+@test "ps launcher: gh is given no login without --sandbox-git, and none for a host that is not github.com" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git FAKE_GH_TOKEN=from-gh GH_TOKEN=the-shells
+    : > "$FAKE_DOCKER_ARGV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    ps_argv_lacks "GH_TOKEN"
+    export FAKE_GIT_ORIGIN=https://ghe.corp.example/ada/looms.git
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_ENV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=from-gh"
+    ps_argv_lacks "GH_TOKEN"
+    ps_argv_lacks "GH_HOST"
+    ps_argv_lacks "GH_ENTERPRISE_TOKEN"
+}
+
+@test "ps launcher: github.com's token is not what the host's gh then answers for another host" {
+    # The credential goes into this process's own environment for docker to
+    # read, and gh reads GH_TOKEN there for a *.ghe.com host as well: put
+    # there before the second host was asked about, it was that host's answer.
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    fake_clone a https://github.com/ada/looms.git
+    fake_clone b https://acme.ghe.com/ada/engine.git
+    export FAKE_GIT_CRED_STORE="$TESTDIR/creds"
+    printf '%s\n' 'github.com ada public-s3cret' 'acme.ghe.com ada acme-s3cret' > "$FAKE_GIT_CRED_STORE"
+    : > "$FAKE_DOCKER_ENV"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=public-s3cret"
+    container_env_has "SANDBOX_GIT_TOKEN_2=acme-s3cret"
+    container_env_has "GH_TOKEN=public-s3cret"
 }
 
 @test "ps launcher: a credential helper left in the project is not run on the host, and the user's own is" {
@@ -873,6 +913,7 @@ EOF
     assert_success
     assert_output_contains 'Ada Lovelace <ada@example.com>'
     assert_output_contains 'available for github.com'
+    assert_output_contains "  gh                  logged in to github.com by the same flag"
     refute_output_contains 's3cret'
 }
 
@@ -2664,24 +2705,31 @@ ps_repo_helper_setup() {
     fake_clone looms https://github.com/ada/looms.git
     export FAKE_GIT_CRED_STORE="$TESTDIR/creds"
     printf '%s\n' 'github.com ada gh-s3cret' 'gitlab.example.org lovelace gl-s3cret' > "$FAKE_GIT_CRED_STORE"
-    local after="[Console]::Error.WriteLine('after: [' + \$env:SANDBOX_GIT_USER + '] [' + \$env:SANDBOX_GIT_TOKEN + '] [' + \$env:SANDBOX_GIT_USER_2 + '] [' + \$env:SANDBOX_GIT_TOKEN_2 + ']')"
+    local after="[Console]::Error.WriteLine('after: [' + \$env:SANDBOX_GIT_USER + '] [' + \$env:SANDBOX_GIT_TOKEN + '] [' + \$env:SANDBOX_GIT_USER_2 + '] [' + \$env:SANDBOX_GIT_TOKEN_2 + '] [' + \$env:GH_TOKEN + ']')"
     run "$PWSH" -NoProfile -Command "& '$LAUNCHER' --sandbox-git; \$c = \$LASTEXITCODE; $after; exit \$c"
     assert_success
     container_env_has "SANDBOX_GIT_TOKEN=gl-s3cret"
     container_env_has "SANDBOX_GIT_TOKEN_2=gh-s3cret"
-    assert_output_contains 'after: [] [] [] []'
+    container_env_has "GH_TOKEN=gh-s3cret"
+    assert_output_contains 'after: [] [] [] [] []'
     # What the session had under one of those names before, it has again.
     : > "$FAKE_DOCKER_ENV"
     run "$PWSH" -NoProfile -Command "\$env:SANDBOX_GIT_TOKEN = 'its-own'; & '$LAUNCHER' --sandbox-git; \$c = \$LASTEXITCODE; $after; exit \$c"
     assert_success
     container_env_has "SANDBOX_GIT_TOKEN=gl-s3cret"
-    assert_output_contains 'after: [] [its-own] [] []'
+    assert_output_contains 'after: [] [its-own] [] [] []'
+    # GH_TOKEN is the one a window may well have: it still has it afterwards.
+    : > "$FAKE_DOCKER_ENV"
+    run "$PWSH" -NoProfile -Command "\$env:GH_TOKEN = 'the-windows'; & '$LAUNCHER' --sandbox-git; \$c = \$LASTEXITCODE; $after; exit \$c"
+    assert_success
+    container_env_has "GH_TOKEN=the-windows"
+    assert_output_contains 'after: [] [] [] [] [the-windows]'
     # And on a launch that is refused after the credential was found.
     : > "$FAKE_DOCKER_LOG"
     run "$PWSH" -NoProfile -Command "& '$LAUNCHER' --sandbox-git --sandbox-gpu; \$c = \$LASTEXITCODE; $after; exit \$c"
     assert_failure
     assert_output_contains '--sandbox-gpu: docker could not give this session a GPU'
-    assert_output_contains 'after: [] [] [] []'
+    assert_output_contains 'after: [] [] [] [] []'
 }
 
 # --- the directory, as the file system names it --------------------------------

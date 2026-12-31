@@ -67,6 +67,18 @@ RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
         : > /etc/subuid; : > /etc/subgid; \
     fi
 
+# GitHub CLI; see the Claude Dockerfile note. Above Codex, so that a Codex
+# release does not fetch it again.
+RUN mkdir -p -m 755 /etc/apt/keyrings \
+    && curl -fsSL --retry 3 --retry-connrefused https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+        -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && chmod 644 /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+        > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update --error-on=any && apt-get install -y --no-install-recommends gh \
+    && rm -rf /var/lib/apt/lists/*
+ENV GH_TELEMETRY=false GH_NO_UPDATE_NOTIFIER=1
+
 # Codex autonomy, for every login. The container is the security boundary, so
 # Codex's own OS-level sandbox is off and approvals are disabled. Codex reads
 # this as a layer below ~/.codex/config.toml, so the config volume can still

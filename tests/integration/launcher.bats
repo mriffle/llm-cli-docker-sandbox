@@ -1053,6 +1053,44 @@ argv_lacks() {
     argv_lacks "from-gh"
 }
 
+@test "--sandbox-git logs in the image's gh with the same token, for github.com alone" {
+    # gh asks no git credential helper: with the helper alone the agent could
+    # push, and gh would say that nobody is logged in.
+    cd "$PROJECT"
+    export FAKE_GIT_ORIGIN=https://github.com/ada/looms.git
+    export FAKE_GIT_CRED_USER=ada FAKE_GIT_CRED_PASS=s3cret
+    run bash "$LAUNCH" --sandbox-git
+    assert_success
+    container_env_has "GH_TOKEN=s3cret"
+    # By name only, as the other one.
+    argv_has "GH_TOKEN"
+    argv_lacks "GH_TOKEN="
+    argv_lacks "s3cret"
+
+    # Not without the flag, whatever the launching shell has.
+    : > "$FAKE_DOCKER_ARGV"; : > "$FAKE_DOCKER_ENV"
+    GH_TOKEN=the-shells run bash "$LAUNCH"
+    assert_success
+    argv_lacks "GH_TOKEN"
+    container_env_lacks GH_TOKEN
+}
+
+@test "--sandbox-git gives gh nothing for a host that is not github.com" {
+    # It may be GitHub Enterprise, where gh needs GH_HOST, which would break
+    # it in a github.com clone; or it may be no GitHub at all. The shell's
+    # own GH_TOKEN is github.com's, and does not come along.
+    cd "$PROJECT"
+    export FAKE_GIT_ORIGIN=https://ghe.corp.example/ada/looms.git
+    export FAKE_GH_TOKEN=from-gh GH_TOKEN=the-shells
+    run bash "$LAUNCH" --sandbox-git
+    assert_success
+    container_env_has "SANDBOX_GIT_TOKEN=from-gh"
+    argv_lacks "GH_TOKEN"
+    argv_lacks "GH_HOST"
+    argv_lacks "GH_ENTERPRISE_TOKEN"
+    container_env_lacks GH_TOKEN
+}
+
 @test "a non-github https remote still gets its own scoped helper" {
     cd "$PROJECT"
     export FAKE_GIT_ORIGIN=https://gitlab.example.org/ada/looms.git
@@ -1108,6 +1146,8 @@ argv_lacks() {
     container_env_has "SANDBOX_GIT_TOKEN=gl-s3cret"
     container_env_has "SANDBOX_GIT_USER_2=ada"
     container_env_has "SANDBOX_GIT_TOKEN_2=gh-s3cret"
+    # gh is given github.com's, whichever of the two that is.
+    container_env_has "GH_TOKEN=gh-s3cret"
     argv_has "GIT_CONFIG_KEY_0=credential.https://gitlab.example.org.helper"
     argv_has "GIT_CONFIG_KEY_1=credential.https://github.com.helper"
     argv_has "GIT_CONFIG_COUNT=2"
@@ -1225,7 +1265,15 @@ argv_lacks() {
     assert_success
     assert_output_contains "available for github.com (a repository below this directory)"
     assert_output_contains "none stored for gitlab.example.org (a repository below this directory)"
+    [ "$(printf '%s\n' "$output" | grep -c '^  gh   ')" -eq 1 ] || fail_with "doctor does not say once that gh is logged in"
     refute_output_contains "s3cret"
+
+    # A credential for the other host alone logs gh in to nothing.
+    printf '%s\n' 'gitlab.example.org ada gl-s3cret' > "$FAKE_GIT_CRED_STORE"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_success
+    assert_output_contains "available for gitlab.example.org"
+    refute_output_contains "  gh   "
 }
 
 @test "--sandbox-doctor in a directory with no clones says where it looked" {
@@ -1266,6 +1314,7 @@ argv_lacks() {
     assert_success
     assert_output_contains "Ada Lovelace <ada@example.com>"
     assert_output_contains "available for github.com"
+    assert_output_contains "  gh                  logged in to github.com by the same flag"
     refute_output_contains "s3cret"
 }
 

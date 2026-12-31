@@ -13,7 +13,7 @@
 #
 # A difference that is meant has no place here. It gets a test of its own
 # that says what changed, and its scenario leaves this file. Those that the
-# second runtime brought are in docker-differences.bats, each compared with
+# second runtime brought, and gh, are in docker-differences.bats, each compared with
 # v1.8.1 just as strictly once the one thing it names is taken out.
 
 load '../helper'
@@ -48,9 +48,11 @@ teardown() { common_teardown; }
     assert_session
 }
 
-@test "parity: --sandbox-git from a repository, by flag and by variable" {
+# With a github.com credential to forward, a session has gh's login as well as
+# v1.8.1's: those scenarios are in docker-differences.bats.
+@test "parity: --sandbox-git for a host that is not github.com, and with nothing to forward" {
     export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL="ada@example.com"
-    export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
+    export FAKE_GIT_ORIGIN="https://gitlab.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
     same claude --sandbox-git
     assert_session
     grep -q '^SANDBOX_GIT_TOKEN=ghp_parity_token$' "$FAKE_DOCKER_ENV" || fail_with "the scenario forwarded no credential"
@@ -58,18 +60,7 @@ teardown() { common_teardown; }
     # Nothing to forward, and no credential for the host: both say so.
     FAKE_GIT_ORIGIN="git@github.com:ada/engine.git" same claude --sandbox-git
     unset FAKE_GH_TOKEN
-    same claude --sandbox-git
-}
-
-@test "parity: --sandbox-git above clones of two hosts" {
-    fake_clone "$PROJECT/one" "https://github.com/ada/one.git"
-    fake_clone "$PROJECT/two" "https://gitlab.com/ada/two.git"
-    fake_clone "$PROJECT/three" "git@example.com:ada/three.git"
-    printf 'github.com ada gh-secret\ngitlab.com lovelace gl-secret\n' > "$TESTDIR/creds"
-    export FAKE_GIT_CRED_STORE="$TESTDIR/creds" FAKE_GIT_NAME="Ada Lovelace"
-    same claude --sandbox-git
-    assert_session
-    grep -q '^SANDBOX_GIT_TOKEN_2=gl-secret$' "$FAKE_DOCKER_ENV" || fail_with "the scenario forwarded no second credential"
+    FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" same claude --sandbox-git
 }
 
 @test "parity: --sandbox-ro and --sandbox-rw, in every spelling" {
@@ -170,9 +161,10 @@ teardown() { common_teardown; }
 }
 
 @test "parity: everything at once" {
+    # The same with a github.com remote is in docker-differences.bats.
     mkdir -p "$TESTDIR/data one" "$TESTDIR/data two"
     export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL="ada@example.com"
-    export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
+    export FAKE_GIT_ORIGIN="https://gitlab.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
     export SANDBOX_FAKE_NVIDIA_HOST=yes FAKE_DOCKER_GPUS='NVIDIA A'
     same claude --sandbox-git --sandbox-docker --sandbox-apptainer --sandbox-profile work \
         --sandbox-ro "$TESTDIR/data one" --sandbox-rw "$TESTDIR/data two" --resume "a b"

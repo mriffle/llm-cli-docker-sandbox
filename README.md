@@ -8,7 +8,7 @@ Design principles:
 
 - **Docker is the sandbox.** No reliance on agent self-restraint or agent-internal sandboxing.
 - **Log in once.** Auth tokens persist in per-user named volumes across sessions, rebuilds and upgrades.
-- **Minimal images.** The image is a sandbox skeleton plus everyday toolchains (C, Python, Rust). Anything else a project needs gets installed into that project's own directory (`./.jdk`, `./.bin`, `./.venv`) — resist adding it to the image.
+- **Minimal images.** The image is a sandbox skeleton plus everyday toolchains (C, Python, Rust) and the GitHub CLI. Anything else a project needs gets installed into that project's own directory (`./.jdk`, `./.bin`, `./.venv`) — resist adding it to the image.
 - **Per-user everything.** Image, volume and container names are namespaced by `$USER`, and the image is built with your UID, so multiple users on a shared rootful Docker daemon don't collide.
 
 ## Install
@@ -99,7 +99,7 @@ Everything else you pass is handed to the agent untouched. The launcher recognis
 
 | Flag | What it does |
 | --- | --- |
-| `--sandbox-git` | also forward a git credential, so the agent can push — see [Git](#git) |
+| `--sandbox-git` | also forward a git credential, so the agent can push and use `gh` — see [Git](#git) |
 | `--sandbox-docker` | also mount the host Docker socket, so the agent can use Docker — see [Docker](#docker-inside-the-sandbox) |
 | `--sandbox-gpu` / `--sandbox-no-gpu` | require an NVIDIA GPU / leave it out; by default one is passed through when available — see [GPUs](#gpus) |
 | `--sandbox-apptainer` | let the agent run Apptainer containers inside the session — see [Apptainer](#apptainer-inside-the-sandbox) |
@@ -124,7 +124,7 @@ either one that vanishes at session exit, or one it writes into your real
 `user.name` / `user.email` from the directory you launch in, so a repo-local
 override is respected. No secret is involved and nothing is mounted.
 
-**Pushing needs `--sandbox-git`**, which is opt-in per session:
+**Pushing, and `gh`, need `--sandbox-git`**, which is opt-in per session:
 
 ```bash
 claude-sandbox --sandbox-git --dangerously-skip-permissions
@@ -135,6 +135,35 @@ token`, else your own git credential helper — and passes it in as environment.
 Because the host does the lookup, it works the same whether your credentials
 live in macOS Keychain, Windows Credential Manager, libsecret, or a plain file;
 the container never learns which.
+
+**`gh` is logged in by the same flag.** The GitHub CLI is in both images. When
+the credential is for `github.com`, the session also gets the token as
+`GH_TOKEN`, which is where `gh` looks, so the agent can open pull requests,
+read issues and fetch CI logs. You do not need `gh` on the host. Without the
+flag it is there and logged in to nothing. Two things to know before using it:
+
+- **It makes everything the token allows easy, merging a pull request
+  included.** `gh` adds no permission: the token is in the session either way.
+  The token's own permissions are the limit, so give it few: a fine-grained
+  token for the repositories concerned. A token that was only ever used to push
+  may in turn be refused what `gh` asks for.
+- **Other tools read `GH_TOKEN` too.** A project's release script that
+  publishes when it finds one will find one.
+
+For a GitHub Enterprise host the agent can push, and `gh` is not logged in. In
+a session started in a clone from that host it can still be used, by naming the
+host and handing over the token the session has:
+
+```bash
+GH_HOST=github.example.com GH_ENTERPRISE_TOKEN="$SANDBOX_GIT_TOKEN" gh pr list
+```
+
+(On a `*.ghe.com` host the second variable is `GH_TOKEN`.) Do not copy that into
+a session started above several repositories: `SANDBOX_GIT_TOKEN` is there the
+token of the first host the launcher names, `SANDBOX_GIT_TOKEN_2` the second's,
+and the wrong one would hand your `github.com` token to the other server.
+
+`gh`'s usage reports to GitHub are switched off in the image.
 
 Two limits worth knowing:
 
@@ -836,7 +865,7 @@ If something looks wrong, `claude-sandbox --sandbox-doctor` (or `codex-sandbox -
 
 - **The container is the entire boundary.** In bypass/yolo mode, a prompt-injected or misbehaving session can do anything *inside* it: modify the mounted project, read the agent credentials in its volume, and reach the open network. Only run against repositories you trust.
 - **Never mount host secrets** (`~/.ssh`, cloud credential files, `~/.gitconfig` with tokens) into the container. The launchers mount no host path but `$PWD` unless you ask: `--sandbox-ro` adds paths read-only, `--sandbox-rw` adds them writable, and `--sandbox-docker` adds the Docker socket. (A passed-through GPU adds the NVIDIA driver's own libraries and tools, read-only, and nothing of yours.) Read-only is not confidentiality — anything mounted can be read and, with open egress, exfiltrated — which is why both mount flags refuse your home directory and anything above it outright, and `--sandbox-rw` also refuses the dotfiles, `~/Library` and `~/AppData` your host runs code from. Git identity and, with `--sandbox-git`, a git credential are passed as *environment*, resolved on the host, for one session. The token is handed to docker through its environment too, never on its command line, so other users on a shared machine cannot read it with `ps`.
-- **A forwarded git credential is a real grant.** `--sandbox-git` is opt-in per launch for that reason. It is scoped to the origin remote's host (launched above several repositories, to each of their hosts, and the launcher names every one), but within a host the token's own permissions apply, and an autonomous session that is prompt-injected can use it or exfiltrate it (egress is open — see below). The host is the one the project's `origin` names, and the agent can change that: look at `git remote -v` if you use the flag in a directory an earlier session has worked in. Your own credential helpers are asked, and never one that the repository itself configures, since a session could have written it; when it passes one over, the launcher says so, and so does `--sandbox-doctor`. Set such a helper in your global git configuration instead. A repository can also say that it has no helper at all (`helper =` with nothing after it), and then nothing is forwarded for it. The one thing more the repository decides is which of your accounts on that host is asked for: by a name in the remote's own URL (`https://work@github.com/...`), and failing that by `credential.<url>.username`; the agent can change both. That is read in the directory the session is started in: started above several repositories, each host is asked for without the account a repository below names (one that your own configuration names for the host is still asked for). And a token in `GH_TOKEN` or from `gh auth token` is used before git is asked at all, whichever account it belongs to. Any other credential setting in the repository (`credential.namespace`, say, which Git Credential Manager reads) is not passed on to your helpers, and the launcher names each one it passed over. Your helpers are asked from outside the project, so one that decides by the directory it is run in answers as it would there, not as it would in the project. And all of this needs git 2.31 or later: an older git cannot be told which settings are yours, so where its credential settings in the project are not the ones it has outside it (a helper chosen by `includeIf`, or anything the repository sets), nothing is forwarded for that host, and the launcher and `--sandbox-doctor` say why. Prefer a fine-grained, revocable token over one with broad `repo` scope, and leave the flag off when the agent has no reason to push. Identity alone (the default) carries no secret.
+- **A forwarded git credential is a real grant.** `--sandbox-git` is opt-in per launch for that reason. It is scoped to the origin remote's host (launched above several repositories, to each of their hosts, and the launcher names every one), but within a host the token's own permissions apply, and an autonomous session that is prompt-injected can use it or exfiltrate it (egress is open — see below). For `github.com` that is more than pushing: the same token logs in `gh`, so merging, releasing and editing issues are one command each where the token allows them. The host is the one the project's `origin` names, and the agent can change that: look at `git remote -v` if you use the flag in a directory an earlier session has worked in. Your own credential helpers are asked, and never one that the repository itself configures, since a session could have written it; when it passes one over, the launcher says so, and so does `--sandbox-doctor`. Set such a helper in your global git configuration instead. A repository can also say that it has no helper at all (`helper =` with nothing after it), and then nothing is forwarded for it. The one thing more the repository decides is which of your accounts on that host is asked for: by a name in the remote's own URL (`https://work@github.com/...`), and failing that by `credential.<url>.username`; the agent can change both. That is read in the directory the session is started in: started above several repositories, each host is asked for without the account a repository below names (one that your own configuration names for the host is still asked for). And a token in `GH_TOKEN` or from `gh auth token` is used before git is asked at all, whichever account it belongs to. Any other credential setting in the repository (`credential.namespace`, say, which Git Credential Manager reads) is not passed on to your helpers, and the launcher names each one it passed over. Your helpers are asked from outside the project, so one that decides by the directory it is run in answers as it would there, not as it would in the project. And all of this needs git 2.31 or later: an older git cannot be told which settings are yours, so where its credential settings in the project are not the ones it has outside it (a helper chosen by `includeIf`, or anything the repository sets), nothing is forwarded for that host, and the launcher and `--sandbox-doctor` say why. Prefer a fine-grained, revocable token over one with broad `repo` scope, and leave the flag off when the agent has no reason to push. Identity alone (the default) carries no secret.
 - **Egress is unrestricted by default** in these launchers. For defense against exfiltration, adapt the default-deny firewall from Anthropic's [reference devcontainer](https://github.com/anthropics/claude-code/tree/main/.devcontainer) (`init-firewall.sh` + `NET_ADMIN`/`NET_RAW` caps) — and be prepared to maintain a domain allowlist for package registries your projects use.
 - **The Docker socket is a conscious opt-in, and it ends the sandbox.** By default no socket is mounted and no privileged flags are passed; the Docker CLI that ships in the image has no daemon to reach. `--sandbox-docker` changes that for one session, and with it an autonomous agent can start a sibling container that mounts any host path — that is a sandbox escape by design, not a bug in it. It escalates nothing you did not already hold (docker access without `sudo` is root-equivalent on a rootful daemon), but it delegates that to a session that can be prompt-injected. Use [rootless Docker](https://docs.docker.com/engine/security/rootless/) if you use the flag routinely, and see [Docker inside the sandbox](#docker-inside-the-sandbox). Mounting the socket `:ro` is not a mitigation — it restricts the mount, not the API.
 - **A GPU is passed through by default, and it is a smaller grant than it looks, but not none.** When docker can supply an NVIDIA GPU, the session gets it (see [GPUs](#gpus)). The NVIDIA toolkit adds the device nodes and bind-mounts the driver's libraries read-only; the hardening stays on, and the agent runs as your UID, so it gains a device and no way out of the container. What does change: the agent can reach the NVIDIA kernel driver, a large surface whose bugs are fixed in driver updates, so keep the driver current. It can also use GPU time and memory that other work on the machine wanted, which matters on a shared server. `SANDBOX_NO_GPU=1` turns it off for good.

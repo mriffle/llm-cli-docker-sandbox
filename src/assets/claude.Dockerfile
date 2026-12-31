@@ -1,5 +1,6 @@
 # Sandbox image for running Claude Code with --dangerously-skip-permissions.
-# Philosophy: sandbox skeleton plus everyday toolchains (C, Python, Rust).
+# Philosophy: sandbox skeleton plus everyday toolchains (C, Python, Rust) and
+# the GitHub CLI.
 # Anything else a project needs gets installed into that project's own
 # directory (./.jdk, ./.bin, etc.) — resist adding it here.
 #
@@ -92,6 +93,27 @@ RUN if [ -n "${WITH_APPTAINER}" ]; then set -eux; \
         rm -rf /tmp/apptainer.deb /var/lib/apt/lists/*; \
         : > /etc/subuid; : > /etc/subgid; \
     fi
+
+# GitHub CLI, for pull requests, issues and CI logs. From GitHub's own signed
+# apt repository: Debian's is years behind, and is what apt would install,
+# without a word, where GitHub's cannot be reached: hence --error-on.
+#
+# Not logged in by itself: it takes its login from GH_TOKEN, which the
+# launcher sets with --sandbox-git and at no other time. It reports its usage
+# to GitHub unless told not to, and looks for a newer version of itself that
+# nobody could install here, so both are off.
+#
+# Below the toolchains and above the agent, so that adding it reinstalls
+# neither Rust nor Apptainer.
+RUN mkdir -p -m 755 /etc/apt/keyrings \
+    && curl -fsSL --retry 3 --retry-connrefused https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+        -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && chmod 644 /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+        > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update --error-on=any && apt-get install -y --no-install-recommends gh \
+    && rm -rf /var/lib/apt/lists/*
+ENV GH_TELEMETRY=false GH_NO_UPDATE_NOTIFIER=1
 
 # Cargo runtime writes (registry cache, `cargo install`) go to writable
 # (ephemeral) home; the toolchain itself stays read-only in the image.
