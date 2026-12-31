@@ -316,6 +316,11 @@
 > is at the head of §12, and is v1.9.1, from the owner's word of 2026-12-30
 > ("Yes, create that new release"). Both of his follow-ups are in it. The
 > images are v1.9.0's but for the version in their first lines.
+>
+> **v1.10.0** is `gh` in the sandbox (§12, D55 to D57), from the owner's word
+> of 2026-12-31 ("Create a new release"). A new feature, so a new minor
+> number (D25). An Apptainer image from v1.9.0 on goes on working with its
+> launcher, without `gh` until it is rebuilt, so `SIF_OLDEST` stays.
 
 ---
 
@@ -2917,7 +2922,7 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
   empty, and with a token the name of a file. `respawn-pane` of a session
   that was handed a token stops with a message. Without `--sandbox-git`
   nothing changes.
-- **After v1.9.1, `gh` (D55 to D57, §12)**, in both launchers:
+- **In v1.10.0, `gh` (D55 to D57, §12)**, in both launchers:
   - **Both images have `gh`**, about 41 MB more. The upgrade fetches it
     (15 MB), and Claude Code or Codex again, once; the apt, Rust and
     Apptainer layers come from cache.
@@ -5714,7 +5719,7 @@ separately"; reviewed the same day, below):
   token that cannot be written to a file stops the launch, and so does a file
   that is gone, cut short or cannot be removed, since what answered in its
   place could be another account's, and a token must not be left behind. Without `--sandbox-git` the pane's command line is what it was.
-- **A working `gh` in the sandbox** (after v1.9.1, 2026-12-31; D55 to D57).
+- **A working `gh` in the sandbox** (v1.10.0, 2026-12-31; D55 to D57).
   Built fresh; an attempt from August was not used, because it put the token
   on docker's command line. **Measured with gh 2.108.0**, with a made-up
   token: `GH_TOKEN` alone is a login for github.com, with no file; in a clone
