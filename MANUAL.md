@@ -306,10 +306,11 @@ LOCAL_VOL="claude-local-$USER"
 docker volume create "$CONFIG_VOL" >/dev/null
 docker volume create "$LOCAL_VOL" >/dev/null
 
-# A terminal where there is one; in a pipe, a script or a cron job, none.
-tty=-i; if [ -t 0 ] && [ -t 1 ]; then tty=-it; fi
+# A terminal where there is one; in a pipe, a script or a cron job, none. With
+# only the output redirected, no input either: the agent would wait for its end.
+tty=-i; if [ -t 0 ]; then tty=; if [ -t 1 ]; then tty=-it; fi; fi
 
-exec docker run "$tty" --rm --init \
+exec docker run $tty --rm --init \
   --name "claude-$USER-$(basename "$PWD")-$(date +%s)" \
   -v "$PWD:$PWD" -w "$PWD" \
   -v "$CONFIG_VOL:/home/agent/.claude" \
@@ -644,10 +645,11 @@ else
   echo "codex-sandbox: WARNING: npm version check failed; running existing image without update check" >&2
 fi
 
-# A terminal where there is one; in a pipe, a script or a cron job, none.
-tty=-i; if [ -t 0 ] && [ -t 1 ]; then tty=-it; fi
+# A terminal where there is one; in a pipe, a script or a cron job, none. With
+# only the output redirected, no input either: the agent would wait for its end.
+tty=-i; if [ -t 0 ]; then tty=; if [ -t 1 ]; then tty=-it; fi; fi
 
-exec docker run "$tty" --rm --init \
+exec docker run $tty --rm --init \
   --name "codex-$USER-$(basename "$PWD")-$(date +%s)" \
   -v "$PWD:$PWD" -w "$PWD" \
   -v "$CONFIG_VOL:/home/agent/.codex" \

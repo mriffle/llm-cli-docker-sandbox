@@ -140,6 +140,8 @@ tty_words() {
     run bash "$LAUNCH"
     assert_success
     cd "$HOME"
+    SANDBOX_ALLOW_HOME=0 run bash "$LAUNCH"
+    assert_failure
     SANDBOX_ALLOW_HOME=1 run bash "$LAUNCH"
     assert_success
     argv_has "$(pwd -P):$(pwd -P)"

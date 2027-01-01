@@ -301,7 +301,8 @@ workdir_refusal() {
 # mistake, since a new terminal opens there.
 home_refusal() {
     local home src what
-    [ -z "${SANDBOX_ALLOW_HOME:-}" ] || return 0
+    # 1 and nothing else: a protection is not to go because somebody wrote 0.
+    [ "${SANDBOX_ALLOW_HOME:-}" != 1 ] || return 0
     home=$(resolve_host_path "${HOME:-}") || return 0
     src=$(host_workdir)
     path_within "$home" "$src" || return 0

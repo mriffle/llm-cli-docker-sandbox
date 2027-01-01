@@ -113,6 +113,10 @@ MANIFEST() { printf '%s/.local/share/agent-sandbox/codex.manifest' "$HOME"; }
     # The copy is made before they are replaced.
     [ "$(grep -n 'config.toml.bak' "$FAKE_DOCKER_LOG" | cut -d: -f1 | head -1)" -lt "$(grep -n ' cp /src/config.toml /cfg/config.toml' "$FAKE_DOCKER_LOG" | cut -d: -f1 | tail -1)" ] \
         || fail_with "replaced before they were copied: $(cat "$FAKE_DOCKER_LOG")"
+    # Also where the login could not be asked whether it has any.
+    : > "$FAKE_DOCKER_STATE/volumes/codex-config-testuser.files"
+    FAKE_DOCKER_CONFIG_EDITED=1 run_install codex --force
+    assert_output_contains 'the settings in codex-config-testuser were modified'
     : > "$FAKE_DOCKER_LOG"
     FAKE_DOCKER_CONFIG_KEEP_RC=1 run_install codex --force
     assert_output_contains 'so they are left as they are'

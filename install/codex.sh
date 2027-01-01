@@ -5698,7 +5698,8 @@ workdir_refusal() {
 # mistake, since a new terminal opens there.
 home_refusal() {
     local home src what
-    [ -z "${SANDBOX_ALLOW_HOME:-}" ] || return 0
+    # 1 and nothing else: a protection is not to go because somebody wrote 0.
+    [ "${SANDBOX_ALLOW_HOME:-}" != 1 ] || return 0
     home=$(resolve_host_path "${HOME:-}") || return 0
     src=$(host_workdir)
     path_within "$home" "$src" || return 0
@@ -11966,7 +11967,7 @@ keep_volume_config() {
     # shellcheck disable=SC2016  # for the shell in the container
     if ! out=$(docker run --rm --user 0:0 \
         -v "$1:/cfg" -v "$SRC_DIR/config.toml:/src/config.toml:ro" \
-        "$2" sh -c 'cmp -s /cfg/config.toml /src/config.toml || { cp -p /cfg/config.toml "/cfg/config.toml.bak.$1" && echo saved; }' \
+        "$2" sh -c 'test ! -f /cfg/config.toml || cmp -s /cfg/config.toml /src/config.toml || { cp -p /cfg/config.toml "/cfg/config.toml.bak.$1" && echo saved; }' \
         sh "$stamp" 2>/dev/null); then
         warn "could not keep a copy of the settings in $1, so they are left as they are"
         return 1
@@ -11987,7 +11988,9 @@ agent_post_build() {
     fi
 
     step "Seeding config.toml into $vol"
-    if [ -n "${FORCE:-}" ] && volume_has_config "$vol" "$helper"; then
+    # Not "if it has one": a question that fails is no answer, and the settings
+    # would be replaced without a copy.
+    if [ -n "${FORCE:-}" ]; then
         keep_volume_config "$vol" "$helper" || return 0
     fi
     if [ -n "${FORCE:-}" ] || ! volume_has_config "$vol" "$helper"; then

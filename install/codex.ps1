@@ -1760,7 +1760,7 @@ function Get-WorkdirRefusal {
 # Why a session may not start in this directory, or '' when it may: the mirror
 # of home_refusal. The agent gets the whole directory it is started in.
 function Get-HomeRefusal {
-    if ($env:SANDBOX_ALLOW_HOME) { return '' }
+    if ($env:SANDBOX_ALLOW_HOME -eq '1') { return '' }
     $src = Get-HostWorkdir
     foreach ($srcC in @(Get-ContainerForms $src)) {
         foreach ($homeC in @(Get-ContainerForms (Get-SandboxHomeDir))) {
@@ -4061,11 +4061,11 @@ function Invoke-AgentPostBuild {
     & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image test -f /cfg/config.toml 2>&1 | Out-Null
     $present = ($LASTEXITCODE -eq 0)
 
-    if ($script:Force -and $present) {
+    if ($script:Force) {
         # A copy of the login's own settings first, as keep_volume_config does.
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
         $kept = (& docker run --rm --user 0:0 -v "${vol}:/cfg" -v "${cfg}:/src/config.toml:ro" `
-            $script:Image sh -c 'cmp -s /cfg/config.toml /src/config.toml || { cp -p /cfg/config.toml "/cfg/config.toml.bak.$1" && echo saved; }' `
+            $script:Image sh -c 'test ! -f /cfg/config.toml || cmp -s /cfg/config.toml /src/config.toml || { cp -p /cfg/config.toml "/cfg/config.toml.bak.$1" && echo saved; }' `
             sh $stamp 2>$null | Out-String)
         if ($LASTEXITCODE -ne 0) {
             Warn "could not keep a copy of the settings in $vol, so they are left as they are"

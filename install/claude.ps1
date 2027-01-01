@@ -1832,7 +1832,7 @@ function Get-WorkdirRefusal {
 # Why a session may not start in this directory, or '' when it may: the mirror
 # of home_refusal. The agent gets the whole directory it is started in.
 function Get-HomeRefusal {
-    if ($env:SANDBOX_ALLOW_HOME) { return '' }
+    if ($env:SANDBOX_ALLOW_HOME -eq '1') { return '' }
     $src = Get-HostWorkdir
     foreach ($srcC in @(Get-ContainerForms $src)) {
         foreach ($homeC in @(Get-ContainerForms (Get-SandboxHomeDir))) {

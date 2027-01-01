@@ -3848,6 +3848,8 @@ shim_ends_the_run_at() {
     run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
     assert_output_contains 'project mount       REFUSED'
     cd "$HOME"
+    SANDBOX_ALLOW_HOME=0 run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_failure
     SANDBOX_ALLOW_HOME=1 run "$PWSH" -NoProfile -File "$LAUNCHER"
     assert_success
     mkdir -p "$HOME/code"; cd "$HOME/code"
