@@ -2,7 +2,7 @@
 #
 #  THIS FILE IS GENERATED — do not edit it directly.
 #  Source: src/, assembled by tools/build.sh. Edit there and rebuild.
-#  Version 1.10.0
+#  Version 1.11.0
 #
 #
 #   irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.ps1 | iex
@@ -31,7 +31,7 @@ param(
 # Whether -Runtime was given at all, for one that was given as nothing. Read
 # here, where the parameters above were bound.
 $script:RuntimeGiven     = [bool]($PSBoundParameters -and $PSBoundParameters.ContainsKey('Runtime'))
-$script:InstallerVersion = '1.10.0'
+$script:InstallerVersion = '1.11.0'
 $script:RawBase          = 'https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main'
 $script:RepoUrl          = 'https://github.com/mriffle/llm-cli-docker-sandbox'
 $script:Agent            = 'codex'
@@ -1466,7 +1466,7 @@ ENV PATH=/home/agent/.npm-global/bin:/opt/agent-sandbox/codex/bin:/home/agent/.c
 $AssetLauncher = @'
 # codex-sandbox.ps1 — run Codex CLI sandboxed in the current directory.
 #
-# Installed by the agent-sandbox installer (v1.10.0):
+# Installed by the agent-sandbox installer (v1.11.0):
 #   irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.ps1 | iex
 # Edits here are backed up, not preserved, when you upgrade.
 #
@@ -1475,7 +1475,7 @@ $AssetLauncher = @'
 # ~/.codex/config.toml in the config volume overrides it.
 $ErrorActionPreference = 'Stop'
 
-$SandboxVersion = '1.10.0'
+$SandboxVersion = '1.11.0'
 $RawBase        = 'https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main'
 $RepoUrl        = 'https://github.com/mriffle/llm-cli-docker-sandbox'
 $Agent          = 'codex'
@@ -4065,7 +4065,7 @@ exit /b %ERRORLEVEL%
 exit /b 1
 
 rem Shim so `codex-sandbox` works from cmd.exe and never trips execution policy.
-rem Installed by the agent-sandbox installer (v1.10.0).
+rem Installed by the agent-sandbox installer (v1.11.0).
 rem
 rem The exit line after the pwsh line begins at byte 390 of this file, and
 rem has to in every release from now on. cmd.exe reads a batch file one
@@ -4093,7 +4093,7 @@ rem ends the block, and what comes after it is run as a command of its own.
 $AssetConfigToml = @'
 # Codex autonomy inside the container. The container is the security
 # boundary, so Codex's own OS-level sandbox is turned off and approvals
-# are disabled. Seeded by the agent-sandbox installer (v1.10.0);
+# are disabled. Seeded by the agent-sandbox installer (v1.11.0);
 # your edits here are preserved across upgrades.
 approval_policy = "never"
 sandbox_mode = "danger-full-access"
