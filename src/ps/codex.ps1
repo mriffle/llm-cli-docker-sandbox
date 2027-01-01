@@ -91,6 +91,20 @@ function Invoke-AgentPostBuild {
     & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image test -f /cfg/config.toml 2>&1 | Out-Null
     $present = ($LASTEXITCODE -eq 0)
 
+    if ($script:Force -and $present) {
+        # A copy of the login's own settings first, as keep_volume_config does.
+        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+        $kept = (& docker run --rm --user 0:0 -v "${vol}:/cfg" -v "${cfg}:/src/config.toml:ro" `
+            $script:Image sh -c 'cmp -s /cfg/config.toml /src/config.toml || { cp -p /cfg/config.toml "/cfg/config.toml.bak.$1" && echo saved; }' `
+            sh $stamp 2>$null | Out-String)
+        if ($LASTEXITCODE -ne 0) {
+            Warn "could not keep a copy of the settings in $vol, so they are left as they are"
+            return
+        }
+        if ($kept -match 'saved') {
+            Warn "the settings in $vol were modified — yours are saved beside them, as ~/.codex/config.toml.bak.$stamp in a session"
+        }
+    }
     if ($script:Force -or -not $present) {
         & docker run --rm --user 0:0 -v "${vol}:/cfg" -v "${cfg}:/src/config.toml:ro" `
             $script:Image cp /src/config.toml /cfg/config.toml 2>&1 | Out-Null

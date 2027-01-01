@@ -65,7 +65,7 @@ codex-sandbox
 Something wrong? `claude-sandbox --sandbox-doctor` or `codex-sandbox --sandbox-doctor` checks everything and says what it finds.
 
 > [!IMPORTANT]
-> The agent can change anything in the directory you start it in, and it can reach the internet. Start it in a project and never in your home directory, open projects you trust, and commit your work first. See [what is and is not protected](https://llm-sandbox.readthedocs.io/en/latest/understand/security.html).
+> The agent can change anything in the directory you start it in, and it can reach the internet. Start it in a project, open projects you trust, and commit your work first. See [what is and is not protected](https://llm-sandbox.readthedocs.io/en/latest/understand/security.html).
 
 ## What else it can do
 

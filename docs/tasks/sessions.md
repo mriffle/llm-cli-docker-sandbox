@@ -68,7 +68,7 @@ checkout, which is outside the sandbox.)
 
 ## In scripts
 
-Options after the sandbox's own go to the agent, so its non-interactive modes work:
+The agents' non-interactive modes work, in a pipe, a cron job or a CI job too:
 
 ```bash
 claude-sandbox -p "Summarise the open TODOs" > todos.txt

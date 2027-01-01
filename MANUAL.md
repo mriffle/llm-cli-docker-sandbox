@@ -306,7 +306,10 @@ LOCAL_VOL="claude-local-$USER"
 docker volume create "$CONFIG_VOL" >/dev/null
 docker volume create "$LOCAL_VOL" >/dev/null
 
-exec docker run -it --rm --init \
+# A terminal where there is one; in a pipe, a script or a cron job, none.
+tty=-i; if [ -t 0 ] && [ -t 1 ]; then tty=-it; fi
+
+exec docker run "$tty" --rm --init \
   --name "claude-$USER-$(basename "$PWD")-$(date +%s)" \
   -v "$PWD:$PWD" -w "$PWD" \
   -v "$CONFIG_VOL:/home/agent/.claude" \
@@ -641,7 +644,10 @@ else
   echo "codex-sandbox: WARNING: npm version check failed; running existing image without update check" >&2
 fi
 
-exec docker run -it --rm --init \
+# A terminal where there is one; in a pipe, a script or a cron job, none.
+tty=-i; if [ -t 0 ] && [ -t 1 ]; then tty=-it; fi
+
+exec docker run "$tty" --rm --init \
   --name "codex-$USER-$(basename "$PWD")-$(date +%s)" \
   -v "$PWD:$PWD" -w "$PWD" \
   -v "$CONFIG_VOL:/home/agent/.codex" \
@@ -918,7 +924,7 @@ The images deliberately omit occasional-use toolchains (Java, Go, etc.). Project
 ## Multiple sessions and multiple users
 
 - **Concurrent sessions (one user):** fully supported. Containers are independent; the shared volumes tolerate concurrency (this is the same as running the agent in several terminal tabs). The only real hazard is two sessions editing the *same checkout* — use `git worktree` for parallel work on one repo.
-- **Multiple users (shared rootful Docker):** the `$USER`-namespaced volumes prevent *accidental* cross-user interference. They do **not** prevent deliberate access: anyone in the `docker` group can mount anyone's volume, because docker-group membership on a rootful daemon is root-equivalent. Treat this configuration as *collision-proof, not confidential*. If users on the box aren't mutually trusted with each other's agent credentials, use [rootless Docker](https://docs.docker.com/engine/security/rootless/) per user instead — every user gets an isolated daemon and truly private volumes, and these instructions work identically (drop the `$USER` suffixes if you like).
+- **Multiple users (shared rootful Docker):** the `$USER`-namespaced volumes prevent *accidental* cross-user interference. They do **not** prevent deliberate access: anyone in the `docker` group can mount anyone's volume, because docker-group membership on a rootful daemon is root-equivalent. Treat this configuration as *collision-proof, not confidential*. If users on the box aren't mutually trusted with each other's agent credentials, use Apptainer instead (below), which keeps each login in a directory only its owner can read. Rootless Docker is no way round it: there your user ID belongs to somebody else inside a container, and a session can read your project and not change it.
 - **Why images are per-user too:** the container's `agent` user must have *your* UID, or the bind-mounted project (owned by you on the host) isn't writable from inside — the agent will report something like "couldn't save, /home/you/dev/thing is owned by UID 1003 but this session runs as UID 1001." That's why every build command passes `--build-arg UID=$(id -u) --build-arg GID=$(id -g)` and tags the image `*-$USER`. Docker layer caching keeps this cheap: users with identical Dockerfiles share all layers up to the `useradd`.
 - **Troubleshooting UID mismatches on existing volumes:** if you built an image before setting the UID args (or your UID changed), your volumes may contain files owned by the old UID and the agent can't write its own config. Symptoms include the `... is owned by UID X but this session runs as UID Y` message, and for Codex specifically a startup failure like `unable to open database file` for `~/.codex/state_5.sqlite` plus `could not create PATH aliases: Permission denied` — that means the *image's* agent UID and the *volume's* file ownership disagree. Verify with `docker run --rm codex-sandbox-$USER id -u` (should print your `id -u`). Fix by rebuilding the image with the UID build-args, then chowning the volumes in place without losing auth:
   ```bash

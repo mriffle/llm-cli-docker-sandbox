@@ -64,7 +64,6 @@ is built for your user ID, so that the files an agent writes are yours.
 
 With an ordinary shared Docker, that prevents accidents and not intent: whoever may use
 Docker can open anybody's storage in it. If you do not trust the others with that, use
-[rootless Docker](https://docs.docker.com/engine/security/rootless/) or
 [Apptainer](../get-started/engines.md).
 
 ## By hand

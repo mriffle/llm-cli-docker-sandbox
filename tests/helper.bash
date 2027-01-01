@@ -65,6 +65,9 @@ common_setup() {
     # path on a GPU workstation (this repository was written on one) than on
     # a CI runner. Tests that want a GPU set these explicitly.
     export SANDBOX_FAKE_NVIDIA_HOST=no
+    # A session at a terminal, which is what most tests are about and none has.
+    export SANDBOX_FAKE_TERMINALS='0 1'
+    unset SANDBOX_ALLOW_HOME
     unset FAKE_DOCKER_GPUS FAKE_DOCKER_GPU_ERR SANDBOX_GPU SANDBOX_NO_GPU
     # And everything --sandbox-apptainer reads. A developer on Ubuntu may well
     # export SANDBOX_APPARMOR_PROFILE in their shell; the fake daemon has no

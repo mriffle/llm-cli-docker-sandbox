@@ -7,15 +7,19 @@
 # difference it is here for named, required to be present, and taken out
 # before the comparison.
 #
-# There are five here:
+# There are seven:
 #   --sandbox-help          describes two more flags and three more variables
 #   --sandbox-doctor        says one line about the Apptainer runtime, on Linux
-#   a tmux session's pane   is handed three more settings, each of them empty
+#   a tmux session's pane   is handed four more settings, each of them empty
 #   doctor, SANDBOX_NO_GIT  says git is switched off, where it listed an identity
 #                           and a credential that the launch would not pass
 #   --sandbox-git           gives the session a github.com token once more, as
 #                           GH_TOKEN, which logs in gh; doctor says so in a line
-# And a sixth that needs the real git, and is in tests/unit/launcher-lists.bats:
+#   the home directory      is no place to start a session, nor is one above it
+#   no terminal             a session is started without one where the caller has
+#                           none (v1.8.1's docker refused to start it)
+# (Those two are held in launcher.bats: there is nothing of v1.8.1's to compare.)
+# And another that needs the real git, and is in tests/unit/launcher-lists.bats:
 #   --sandbox-git, doctor   run no credential helper that the project itself names
 # and say that they passed one over, which is at the end of launcher.bats.
 
@@ -42,7 +46,7 @@ doctors_apptainer_line() {
 
 # The settings a pane is handed, after the ones it was always handed.
 panes_runtime_settings() {
-    sed "s/ DOCKER_CONFIG='' SANDBOX_RUNTIME='' SANDBOX_HOST_SERVICES='' SANDBOX_SESSION_DIR='' / DOCKER_CONFIG='' /"
+    sed "s/ DOCKER_CONFIG='' SANDBOX_RUNTIME='' SANDBOX_HOST_SERVICES='' SANDBOX_SESSION_DIR='' SANDBOX_ALLOW_HOME='' / DOCKER_CONFIG='' /"
 }
 
 # The login gh reads: one more name on docker's command line, and its value in
@@ -120,6 +124,8 @@ restricted that way. A session's home and /tmp are kept on this machine for as l
 runs, in a directory under $TMPDIR, or under /tmp where that is not set;
 SANDBOX_SESSION_DIR names another local directory.
 
+  SANDBOX_ALLOW_HOME=1        start in your home directory, or above it, all the
+                              same; the agent gets everything in it
   SANDBOX_RUNTIME=apptainer   same as --sandbox-runtime apptainer; the flag wins
   SANDBOX_HOST_SERVICES=1     same as --sandbox-host-services
   SANDBOX_SESSION_DIR=DIR     under Apptainer, keep a session's home and /tmp
@@ -244,7 +250,7 @@ panes_git_tokens() {
         | sed '/^tmux new-session /s/ GH_TOKEN= GITHUB_TOKEN= GH_ENTERPRISE_TOKEN= GITHUB_ENTERPRISE_TOKEN= / /'
 }
 
-@test "differences: a tmux pane is handed three more settings, empty, and the session is v1.8.1's" {
+@test "differences: a tmux pane is handed four more settings, empty, and the session is v1.8.1's" {
     mkdir -p "$TESTDIR/data one"
     export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL="ada@example.com"
     export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"

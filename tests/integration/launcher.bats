@@ -70,6 +70,105 @@ refute_tmux_log() {
     argv_has "--security-opt=no-new-privileges"
 }
 
+# --- the session's terminal --------------------------------------------------
+# docker refuses `-t` when its input is not a terminal, and every script, pipe
+# and cron job is that. In v1.8.1 and up to v1.10.0 none could start a session.
+
+# The words of the session's docker command before its --init.
+tty_words() {
+    awk '/^--- invocation ---$/ { n = 0; w = ""; next }
+         { n++ }
+         n == 1 && $0 != "run" { n = 99 }
+         n > 1 && n < 99 { if ($0 == "--init") { print "[" w " ]"; n = 99 } else w = w " " $0 }' "$FAKE_DOCKER_ARGV"
+}
+
+@test "terminal: docker is asked for one only where the caller has one on both sides" {
+    cd "$PROJECT"
+    local case want
+    for case in '0 1|[ -it --rm ]' '|[ -i --rm ]' '1|[ -i --rm ]' '0|[ --rm ]'; do
+        want=${case#*|}
+        : > "$FAKE_DOCKER_ARGV"
+        SANDBOX_FAKE_TERMINALS=${case%%|*} run bash "$LAUNCH" -p hello
+        assert_success
+        [ "$(tty_words)" = "$want" ] || fail_with "with terminals at \"${case%%|*}\": $(tty_words), not $want"
+    done
+}
+
+@test "terminal: what is a terminal is asked of the descriptors themselves" {
+    # The seam above answers for them in every other test.
+    unset SANDBOX_FAKE_TERMINALS
+    cd "$PROJECT"
+    run bash "$LAUNCH" -p hello < /dev/null
+    assert_success
+    [ "$(tty_words)" = '[ -i --rm ]' ] || fail_with "with no terminal: $(tty_words)"
+    script --version 2>/dev/null | grep -q util-linux || skip "no util-linux script here to lend a terminal"
+    : > "$FAKE_DOCKER_ARGV"
+    run script -qec "bash '$LAUNCH'" /dev/null
+    assert_success
+    [ "$(tty_words)" = '[ -it --rm ]' ] || fail_with "at a terminal: $(tty_words)"
+    : > "$FAKE_DOCKER_ARGV"
+    run script -qec "bash '$LAUNCH' -p hello > '$TESTDIR/out'" /dev/null
+    [ "$(tty_words)" = '[ --rm ]' ] || fail_with "at a terminal, into a file: $(tty_words)"
+}
+
+# --- starting in the home directory ----------------------------------------
+
+@test "home: a session is not started in the home directory, nor above it, by any name" {
+    local d
+    mkdir -p "$HOME/code"
+    ln -s "$HOME" "$TESTDIR/link-home"
+    for d in "$HOME" "$TESTDIR" "$TESTDIR/link-home" /; do
+        : > "$FAKE_DOCKER_LOG"
+        cd "$d"
+        run bash "$LAUNCH"
+        assert_failure
+        assert_output_contains 'your home directory, and the agent would get everything in it'
+        assert_output_contains 'SANDBOX_ALLOW_HOME=1'
+        refute_docker_ran 'docker run'
+    done
+    cd "$HOME"
+    run bash "$LAUNCH"
+    assert_output_contains 'is your home directory'
+    cd "$TESTDIR"
+    run bash "$LAUNCH"
+    assert_output_contains 'contains your home directory'
+}
+
+@test "home: a project in it is where sessions belong, and the setting overrides" {
+    mkdir -p "$HOME/code"
+    cd "$HOME/code"
+    run bash "$LAUNCH"
+    assert_success
+    cd "$HOME"
+    SANDBOX_ALLOW_HOME=1 run bash "$LAUNCH"
+    assert_success
+    argv_has "$(pwd -P):$(pwd -P)"
+}
+
+@test "home: refused before a tmux session exists, and the setting goes into the pane" {
+    cd "$HOME"
+    run bash "$LAUNCH" --sandbox-tmux-detached
+    assert_failure
+    refute_tmux_log 'new-session'
+    SANDBOX_ALLOW_HOME=1 run bash "$LAUNCH" --sandbox-tmux-detached
+    assert_success
+    tmux_log_has ' SANDBOX_ALLOW_HOME=1 '
+}
+
+@test "home: doctor says it of the project mount" {
+    cd "$HOME"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_output_contains "project mount       REFUSED — $(pwd -P) is your home directory"
+}
+
+@test "rootless: doctor says that a session there cannot change the project, and only there" {
+    cd "$PROJECT"
+    FAKE_DOCKER_ROOTLESS=1 run bash "$LAUNCH" --sandbox-doctor
+    assert_output_contains 'ROOTLESS: the agent can read your project and not change it.'
+    run bash "$LAUNCH" --sandbox-doctor
+    refute_output_contains 'ROOTLESS'
+}
+
 # --- PID 1 -----------------------------------------------------------------
 # Without --init the agent is PID 1, and every process orphaned inside the
 # container is reparented to it. Neither Claude Code nor node reaps children
@@ -148,10 +247,11 @@ refute_tmux_log() {
 @test "a directory that cannot be mirrored falls back to /workspace and says so" {
     cd "$PROJECT"
     local p
-    # / and the bare system directories would mount the host over the image;
+    # The bare system directories would mount the host over the image (/ too, and
+    # that one has the home directory in it, and is refused);
     # /home/agent is the agent's own home, which a host user actually named
     # `agent` would otherwise expose in full.
-    for p in / /usr /home /home/agent /home/agent/work; do
+    for p in /usr /home /home/agent /home/agent/work; do
         : > "$FAKE_DOCKER_ARGV"
         SANDBOX_FAKE_PWD="$p" run bash "$LAUNCH"
         assert_success

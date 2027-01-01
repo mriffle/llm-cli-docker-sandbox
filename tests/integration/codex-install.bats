@@ -88,11 +88,35 @@ MANIFEST() { printf '%s/.local/share/agent-sandbox/codex.manifest' "$HOME"; }
     assert_output_contains 'config.toml already present in the volume'
 }
 
-@test "--force does restore the shipped config.toml" {
+@test "--force restores the shipped config.toml, and keeps what was there" {
     run_install codex
     printf 'approval_policy = "on-request"\n' > "$(CFG)"
     run_install codex --force
+    assert_success
     assert_file_contains "$(CFG)" 'approval_policy = "never"'
+    assert_output_contains 'your version is saved as config.toml.bak.'
+    grep -qx 'approval_policy = "on-request"' "$(CFG)".bak.* || fail_with "no copy of the edited settings"
+    # One that is as shipped is not copied.
+    rm -f "$(CFG)".bak.*
+    run_install codex --force
+    assert_success
+    [ -z "$(ls "$HOME/codex-sandbox" | grep -F .bak.)" ] || fail_with "a copy of settings nobody changed"
+}
+
+@test "--force keeps a copy of the login's own config.toml, or leaves it" {
+    run_install codex
+    : > "$FAKE_DOCKER_LOG"
+    FAKE_DOCKER_CONFIG_EDITED=1 run_install codex --force
+    assert_success
+    assert_output_contains 'the settings in codex-config-testuser were modified'
+    assert_output_contains '~/.codex/config.toml.bak.'
+    # The copy is made before they are replaced.
+    [ "$(grep -n 'config.toml.bak' "$FAKE_DOCKER_LOG" | cut -d: -f1 | head -1)" -lt "$(grep -n ' cp /src/config.toml /cfg/config.toml' "$FAKE_DOCKER_LOG" | cut -d: -f1 | tail -1)" ] \
+        || fail_with "replaced before they were copied: $(cat "$FAKE_DOCKER_LOG")"
+    : > "$FAKE_DOCKER_LOG"
+    FAKE_DOCKER_CONFIG_KEEP_RC=1 run_install codex --force
+    assert_output_contains 'so they are left as they are'
+    refute_docker_ran ' cp /src/config.toml /cfg/config.toml'
 }
 
 @test "re-running is a no-op for the image" {

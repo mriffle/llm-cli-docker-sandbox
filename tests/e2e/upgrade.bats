@@ -242,6 +242,22 @@ store_mounts() {
         || fail_with "not the volume's Claude Code; before the upgrade: $(cat "$UP_FACTS/claude.binary")"
 }
 
+@test "upgrade: a session starts with no terminal: from a pipe, with no input, and into a file" {
+    # docker refuses `-t` there, and v1.8.1 to v1.10.0 always asked for it.
+    cd "$UP_PROJECT"
+    run bash -c "printf 'a question\n' | bash '$HOME/.local/bin/claude-sandbox' --version 2>&1"
+    assert_success
+    assert_output_contains "Claude Code"
+    run bash -c "bash '$HOME/.local/bin/claude-sandbox' --version < /dev/null 2>/dev/null"
+    assert_success
+    assert_output_contains "Claude Code"
+    case "$output" in *$'\r'*) fail_with "a carriage return in the output" ;; esac
+    # At a terminal, into a file: no terminal in front of the file either.
+    in_pty bash -c "bash '$HOME/.local/bin/claude-sandbox' --version > '$BATS_TEST_TMPDIR/out' 2>/dev/null"
+    grep -q "Claude Code" "$BATS_TEST_TMPDIR/out" || fail_with "nothing in the file: $(cat "$BATS_TEST_TMPDIR/out")"
+    ! grep -q $'\r' "$BATS_TEST_TMPDIR/out" || fail_with "a carriage return in the file"
+}
+
 @test "upgrade: the config volume keeps what v1.8.1 left, and is still the agent's to write" {
     run docker run --rm "${HARDEN[@]}" \
         -v "claude-config-$UP_USER:/home/agent/.claude" -v "claude-local-$UP_USER:/home/agent/.local" \
@@ -336,6 +352,19 @@ $(id -u)" ] || fail_with "the config volume is not the host user's"
         || fail_with "the image was not built from the Dockerfile now installed"
     cmp -s "$(new_launcher codex)" "$HOME/.local/bin/codex-sandbox" \
         || fail_with "the installed launcher is not this tree's"
+}
+
+@test "upgrade: --force keeps a copy of the settings in the Codex login" {
+    local cfg
+    docker run --rm --user 0:0 -v "codex-config-$UP_USER:/cfg" "$CODEX_IMAGE" \
+        sh -c 'printf "model = \"mine\"\n" >> /cfg/config.toml'
+    run bash "$REPO_ROOT/install/codex.sh" --force
+    assert_success
+    assert_output_contains "yours are saved beside them"
+    cfg=$(docker run --rm -v "codex-config-$UP_USER:/cfg" "$CODEX_IMAGE" sh -c 'cat /cfg/config.toml.bak.*')
+    case "$cfg" in *'model = "mine"'*) ;; *) fail_with "no copy of them: $cfg" ;; esac
+    cfg=$(docker run --rm -v "codex-config-$UP_USER:/cfg" "$CODEX_IMAGE" cat /cfg/config.toml)
+    case "$cfg" in *'model = "mine"'*) fail_with "they were not put back as shipped" ;; esac
 }
 
 @test "upgrade: the Codex image's mount points are owned as v1.8.1's were" {

@@ -39,6 +39,9 @@
 #   FAKE_DOCKER_USERNS_RESTRICTED  non-empty: Ubuntu 23.10+'s restriction, under
 #                            which an unconfined process gets no capabilities
 #                            in a user namespace it creates
+#   FAKE_DOCKER_ROOTLESS     non-empty: the daemon is a rootless one
+#   FAKE_DOCKER_CONFIG_EDITED  non-empty: a login's config.toml is not the shipped one
+#   FAKE_DOCKER_CONFIG_KEEP_RC  what keeping a copy of it ends with
 #   FAKE_DOCKER_NO_FUSE      non-empty: the daemon's host has no /dev/fuse
 #   FAKE_DOCKER_USERNS_OFF   non-empty: user namespaces are disabled outright
 set -u
@@ -116,6 +119,9 @@ info)
         exit 0
     fi
     printf 'Server Version: 99.0.0-fake\n'
+    if [ -n "${FAKE_DOCKER_ROOTLESS:-}" ]; then
+        printf ' Security Options:\n  seccomp\n   Profile: builtin\n  rootless\n  cgroupns\n'
+    fi
     exit 0
     ;;
 
@@ -374,6 +380,10 @@ SECOPTS
             # `doctor` probing the config volume for state left behind by the
             # old fixed /workspace mount. Absent unless a test asks for it.
             [ -n "${FAKE_DOCKER_LEGACY_PROJECTS:-}" ]; exit $? ;;
+        *config.toml.bak.*)
+            [ "${FAKE_DOCKER_CONFIG_KEEP_RC:-0}" -eq 0 ] || exit "$FAKE_DOCKER_CONFIG_KEEP_RC"
+            [ -z "${FAKE_DOCKER_CONFIG_EDITED:-}" ] || printf 'saved\n'
+            exit 0 ;;
         *stat*)
             [ -n "$mounted" ] && cat "$(vol_owner "$mounted")" 2>/dev/null
             printf '\n'; exit 0 ;;

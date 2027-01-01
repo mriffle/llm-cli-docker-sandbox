@@ -308,6 +308,16 @@ kept_beside() {
     return 1
 }
 
+# True when what `docker info` printed, $1, is of a rootless Docker: it has a line
+# of its own for that under "Security Options". There the user is root in a
+# container, and the user ID that the image is built with, the user's own, is
+# somebody else's: a session can write to none of the user's files. Measured on
+# 29.10.
+docker_rootless() {
+    case "$1" in *rootless*) ;; *) return 1 ;; esac
+    printf '%s\n' "$1" | grep -qx '[[:space:]]*rootless[[:space:]]*'
+}
+
 # ---- identity -------------------------------------------------------------
 
 host_uid() { printf '%s' "${SANDBOX_FAKE_UID:-$(id -u)}"; }
@@ -530,8 +540,23 @@ docker_missing_help() {
                 "Log out and back in (or run: newgrp docker), then re-run this installer." ;;
     esac
     say "Note: membership in the \`docker\` group on a rootful daemon is root-equivalent."
-    say "On a shared machine where users are not mutually trusted, prefer rootless Docker:"
-    say "  https://docs.docker.com/engine/security/rootless/"
+}
+
+# Whether Docker takes this account's name as the end of an image's name, which
+# goes on from a dash: what Get-ImageUser asks in PowerShell. There a name that
+# it does not take is changed into one that it does; here the installer stops
+# and says so. Where it did not, the build failed, with advice about the network.
+docker_takes_user() {
+    printf 'x-%s\n' "$(sandbox_user)" | LC_ALL=C grep -qxE '[a-z0-9]+((\.|__?|-+)[a-z0-9]+)*'
+}
+
+# Said and not refused: an install is no harm, and the daemon may be another
+# one by the time a session is started.
+docker_rootless_note() {
+    docker_rootless "$1" || return 0
+    warn "this is a rootless Docker: a session will be able to read your project and not to change it"
+    warn_more "  Inside its containers your user ID belongs to somebody else. Use an ordinary"
+    warn_more "  Docker, or Apptainer, which needs no root either: --runtime apptainer"
 }
 
 # `docker info` failed. Say *why* rather than dumping the raw error.
@@ -575,7 +600,7 @@ docker_unreachable_help() {
 docker_check() {
     local out
     if ! have docker; then docker_missing_help; return 2; fi
-    if out=$(docker info 2>&1); then return 0; fi
+    if out=$(docker info 2>&1); then docker_rootless_note "$out"; return 0; fi
     docker_unreachable_help "$out"
     return 3
 }
@@ -1043,6 +1068,19 @@ preflight() {
             "Re-run as your normal user." \
             "If you really mean it, pass --allow-root."
         exit 77
+    fi
+
+    if wants_docker && ! docker_takes_user; then
+        oops "Docker cannot use your account name, \"$(sandbox_user)\", in the name of an image."
+        warn_more "  The image is named after your account, and Docker takes only lowercase letters and"
+        warn_more "  digits there, with a dot, a dash or an underscore between them."
+        if [ "$(os_kind)" = linux ]; then
+            remedy "Use Apptainer, which has no such rule: add --runtime apptainer" \
+                "Or tell us that you met this: $REPO_URL/issues"
+        else
+            remedy "Tell us that you met this: $REPO_URL/issues"
+        fi
+        exit 1
     fi
 
     # The runtime in force, and only that one: with no --runtime that is
@@ -4957,13 +4995,18 @@ agent_check_extra()    { :; }
 agent_uninstall_extra() { :; }
 
 # For files the user is *expected* to edit (Codex's config.toml): create it
-# once, then never touch it again unless --force.
+# once, then never touch it again unless --force, which keeps what was there
+# beside the new one.
 install_asset_if_absent() {
-    local dest=$1 mode=$2 content=$3
+    local dest=$1 mode=$2 content=$3 bak
     if [ -f "$dest" ] && [ -z "${FORCE:-}" ]; then
         info "keeping your $(basename "$dest")"
         FILE_ACTION=kept
         return 0
+    fi
+    if [ -f "$dest" ] && [ "$(sha256_file "$dest")" != "$(asset_sha "$content")" ]; then
+        bak=$(backup_file "$dest")
+        warn "$dest was modified locally — your version is saved as $(basename "$bak")"
     fi
     printf '%s\n' "$content" | atomic_write "$dest" "$mode"
     FILE_ACTION=created
@@ -5353,6 +5396,16 @@ kept_beside() {
     return 1
 }
 
+# True when what `docker info` printed, $1, is of a rootless Docker: it has a line
+# of its own for that under "Security Options". There the user is root in a
+# container, and the user ID that the image is built with, the user's own, is
+# somebody else's: a session can write to none of the user's files. Measured on
+# 29.10.
+docker_rootless() {
+    case "$1" in *rootless*) ;; *) return 1 ;; esac
+    printf '%s\n' "$1" | grep -qx '[[:space:]]*rootless[[:space:]]*'
+}
+
 sandbox_user() {
     if [ -n "${SANDBOX_FAKE_USER:-}" ]; then printf '%s' "$SANDBOX_FAKE_USER"
     elif [ -n "${USER:-}" ]; then printf '%s' "$USER"
@@ -5636,6 +5689,25 @@ workdir_refusal() {
     if [ -n "$w" ] && apptainer_own_path "$w"; then
         printf 'SANDBOX_WORKDIR=%s would mount the project over a path that Apptainer and the sandbox use inside a session' "$SANDBOX_WORKDIR"
     fi
+}
+
+# Why a session may not start in this directory, or nothing when it may. The
+# agent gets the whole directory it is started in, writable: started in the
+# home directory, or above it, that is the ssh keys, every login and every
+# project, which is all that the sandbox is there to keep from it. It is an easy
+# mistake, since a new terminal opens there.
+home_refusal() {
+    local home src what
+    [ -z "${SANDBOX_ALLOW_HOME:-}" ] || return 0
+    home=$(resolve_host_path "${HOME:-}") || return 0
+    src=$(host_workdir)
+    path_within "$home" "$src" || return 0
+    # Under Apptainer that is refused already where the logins are kept in the
+    # home directory, as they mostly are, and nothing overrides it.
+    if [ "$RUNTIME" = apptainer ] && [ -n "$(apptainer_mount_refusal "$src")" ]; then return 0; fi
+    what="contains your home directory"
+    [ "$src" != "$home" ] || what="is your home directory"
+    printf '%s %s, and the agent would get everything in it, ssh keys and logins included. Start in a project instead (SANDBOX_ALLOW_HOME=1 overrides this)' "$src" "$what"
 }
 
 container_workdir() {
@@ -7109,6 +7181,31 @@ docker_bind_args() {
     done
 }
 
+# What docker is told about the session's terminal and its input. With a
+# terminal on both sides, both. Otherwise no terminal: docker refuses `-t` when
+# the input is a pipe or a file, which is every script and every cron job, and
+# a terminal in front of a file writes a carriage return at each line's end.
+# With only the output redirected, the input is still the caller's terminal,
+# and is not handed over: an agent given a pipe waits for it to end, which a
+# keyboard does not. An Apptainer session is treated alike (apptainer_off_tty).
+docker_tty_args() {
+    DOCKER_TTY_ARGS=()
+    if terminal_at 0; then
+        if terminal_at 1; then DOCKER_TTY_ARGS=(-it); fi
+    else
+        DOCKER_TTY_ARGS=(-i)
+    fi
+}
+
+# Whether descriptor $1 is a terminal. SANDBOX_FAKE_TERMINALS names those that
+# are, for the tests, which have none.
+terminal_at() {
+    if [ -n "${SANDBOX_FAKE_TERMINALS+x}" ]; then
+        case " $SANDBOX_FAKE_TERMINALS " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+    fi
+    [ -t "$1" ]
+}
+
 run_container() {
     local src dst
     src=$(host_workdir)
@@ -7122,6 +7219,7 @@ run_container() {
     # and this is also where a secret enters docker's own environment.
     docker_env_args
     docker_bind_args
+    docker_tty_args
     # The ${a[@]+"${a[@]}"} form, not a bare "${a[@]}": expanding an *empty*
     # array under `set -u` is fatal on bash 3.2, which is still macOS /bin/bash.
     #
@@ -7130,7 +7228,7 @@ run_container() {
     # server, a shell that exits before its child) is reparented to it on
     # exit. Neither Claude Code nor node reaps children it did not spawn, so
     # each one would stay a zombie until the session ended.
-    exec docker run -it --rm --init \
+    exec docker run ${DOCKER_TTY_ARGS[@]+"${DOCKER_TTY_ARGS[@]}"} --rm --init \
         --name "$(container_name)" \
         -v "$src:$dst" \
         -w "$dst" \
@@ -9644,6 +9742,7 @@ TMUX_FORWARD=(
     SANDBOX_STATE_DIR SANDBOX_NO_UPDATE_CHECK CODEX_SANDBOX_SRC
     DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG
     SANDBOX_RUNTIME SANDBOX_HOST_SERVICES SANDBOX_SESSION_DIR
+    SANDBOX_ALLOW_HOME
 )
 
 # The settings above as assignments for the pane's command line, each one
@@ -9983,13 +10082,14 @@ doctor_apptainer_line() {
 }
 
 doctor() {
-    local vol owner label_uid sock gid others api reason rc
+    local vol owner label_uid sock gid others api reason rc info
     printf '%s sandbox — doctor\n' "$AGENT_NAME"
     printf '  launcher version    %s (%s)\n' "$SANDBOX_VERSION" "$(launcher_self)"
     printf '  user / uid          %s / %s\n' "$(sandbox_user)" "$(id -u)"
     printf '  login profile       %s\n' "${SANDBOX_PROFILE:-default}"
     DOCTOR_REFUSED=''; HOST_MOUNT_SEEN=''
     reason=$(workdir_refusal)
+    [ -n "$reason" ] || reason=$(home_refusal)
     if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then
         reason=$(apptainer_mount_refusal "$(host_workdir)")
     fi
@@ -10021,8 +10121,12 @@ doctor() {
     fi
 
     if ! have docker; then printf '  docker              NOT INSTALLED\n'; doctor_apptainer_line; return 1; fi
-    if ! docker info >/dev/null 2>&1; then printf '  docker              UNREACHABLE\n'; doctor_apptainer_line; return 1; fi
+    if ! info=$(docker info 2>/dev/null); then printf '  docker              UNREACHABLE\n'; doctor_apptainer_line; return 1; fi
     printf '  docker              ok (%s)\n' "$(docker version -f '{{.Server.Version}}' 2>/dev/null || printf 'unknown')"
+    if docker_rootless "$info"; then
+        printf '                      ROOTLESS: the agent can read your project and not change it.\n'
+        printf '                      Use an ordinary Docker, or --sandbox-runtime=apptainer\n'
+    fi
     doctor_apptainer_line
 
     if docker image inspect "$IMAGE" >/dev/null 2>&1; then
@@ -10402,6 +10506,8 @@ Environment:
   SANDBOX_WORKDIR=/workspace  mount the project at this fixed path instead
                               (its agent state is then shared with every
                               other project run the same way)
+  SANDBOX_ALLOW_HOME=1        start in your home directory, or above it, all the
+                              same; the agent gets everything in it
   SANDBOX_RUNTIME=apptainer   same as --sandbox-runtime apptainer; the flag wins
   SANDBOX_HOST_SERVICES=1     same as --sandbox-host-services
   SANDBOX_SESSION_DIR=DIR     under Apptainer, keep a session's home and /tmp
@@ -10507,6 +10613,7 @@ launcher_main() {
         --sandbox-upgrade)        shift; do_upgrade "$@"; exit $? ;;
     esac
     reason=$(workdir_refusal)
+    [ -n "$reason" ] || reason=$(home_refusal)
     [ -z "$reason" ] || ldie "$reason"
     case "${1:-}" in
         --sandbox-tmux)           shift; tmux_launch attach "$@"; exit $? ;;
@@ -11850,6 +11957,25 @@ volume_has_config() {
     docker run --rm --user 0:0 -v "$1:/cfg" "$2" test -f /cfg/config.toml >/dev/null 2>&1
 }
 
+# Before --force puts the shipped settings into a login that has its own: a copy
+# of those beside them, where they are not the shipped ones already. Without
+# the copy they are not replaced.
+keep_volume_config() {
+    local stamp out
+    stamp=$(timestamp)
+    # shellcheck disable=SC2016  # for the shell in the container
+    if ! out=$(docker run --rm --user 0:0 \
+        -v "$1:/cfg" -v "$SRC_DIR/config.toml:/src/config.toml:ro" \
+        "$2" sh -c 'cmp -s /cfg/config.toml /src/config.toml || { cp -p /cfg/config.toml "/cfg/config.toml.bak.$1" && echo saved; }' \
+        sh "$stamp" 2>/dev/null); then
+        warn "could not keep a copy of the settings in $1, so they are left as they are"
+        return 1
+    fi
+    case "$out" in
+        *saved*) warn "the settings in $1 were modified — yours are saved beside them, as ~/.codex/config.toml.bak.$stamp in a session" ;;
+    esac
+}
+
 agent_post_build() {
     local vol helper
     vol="codex-config-$(sandbox_user)"
@@ -11861,6 +11987,9 @@ agent_post_build() {
     fi
 
     step "Seeding config.toml into $vol"
+    if [ -n "${FORCE:-}" ] && volume_has_config "$vol" "$helper"; then
+        keep_volume_config "$vol" "$helper" || return 0
+    fi
     if [ -n "${FORCE:-}" ] || ! volume_has_config "$vol" "$helper"; then
         if docker run --rm --user 0:0 \
             -v "$vol:/cfg" \
@@ -11896,13 +12025,23 @@ agent_post_build() {
 # given its name with link(2), which fails on a name that is taken, whatever
 # has taken it. `ln -n`, or a link to a directory would be entered.
 agent_apptainer_post_build() {
-    local state dir dest tmp
+    local state dir dest tmp bak
     state=$(apptainer_state_dir)
     dir="$state/codex-config"
     dest="$dir/config.toml"
     if [ -f "$dest" ] && [ -z "${FORCE:-}" ]; then
         info "config.toml already present in $dir — left alone"
         return 0
+    fi
+    # A copy of what is replaced, by link(2) again and for the same reason. Not of
+    # a link: what it leads to stays where it is, and may be no settings at all.
+    if [ -f "$dest" ] && [ ! -L "$dest" ] && ! cmp -s "$dest" "$SRC_DIR/config.toml"; then
+        bak="$dest.bak.$(timestamp)"
+        if ! ln -n "$dest" "$bak" 2>/dev/null; then
+            warn "could not keep a copy of $dest, so it is left as it is"
+            return 0
+        fi
+        warn "$dest was modified — your version is saved as $(basename "$bak")"
     fi
     tmp="$state/.codex-config.toml.$$"
     if cp "$SRC_DIR/config.toml" "$tmp" 2>/dev/null \

@@ -27,7 +27,8 @@ logins and memory.
 
 With an ordinary Docker, everybody who may use Docker on the machine can also reach
 what it stores, your agent's login included. If you do not trust the others with
-that, use Apptainer or [rootless Docker](https://docs.docker.com/engine/security/rootless/).
+that, use Apptainer. (Rootless Docker does not work here: the agent can read your project
+there and not change it.)
 :::
 
 ## Before you choose Apptainer on a cluster

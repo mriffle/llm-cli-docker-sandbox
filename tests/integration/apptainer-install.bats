@@ -73,9 +73,13 @@ old_installer() { printf '%s/tests/fixtures/v1.8.1/%s.sh' "$REPO_ROOT" "${1:-cla
     assert_nothing_installed
 }
 
+# v1.8.1's message without its last two lines, which recommended rootless Docker.
+# No session there can change a project, and it is not said any more.
+without_rootless() { printf '%s\n' "$1" | grep -v -e 'prefer rootless Docker:' -e 'engine/security/rootless/'; }
+
 @test "no flag: the pointer comes after Docker's own message, which is v1.8.1's word for word" {
     PATH="$(path_without docker)" run bash "$(old_installer)"
-    local was=$output
+    local was; was=$(without_rootless "$output")
     assert_status 10
     FAKE_APPTAINER=1 PATH="$(path_without docker)" run bash "$(installer claude)"
     assert_status 10
@@ -109,7 +113,7 @@ It keeps its own logins and memory, separate from Docker'"'"'s.' ] || fail_with 
     local kind was
     for kind in Linux Darwin; do
         SANDBOX_FAKE_UNAME_S=$kind PATH="$(path_without docker)" run bash "$(old_installer)"
-        was="$status:$output"
+        was="$status:$(without_rootless "$output")"
         SANDBOX_FAKE_UNAME_S=$kind PATH="$(path_without docker)" run bash "$(installer claude)"
         [ "$status:$output" = "$was" ] || fail_with "docker missing on $kind does not read as in v1.8.1"
 
@@ -125,7 +129,7 @@ It keeps its own logins and memory, separate from Docker'"'"'s.' ] || fail_with 
     done
     # And with not even the file on PATH.
     PATH="$(path_without docker)" run bash "$(old_installer codex)"
-    was="$status:$output"
+    was="$status:$(without_rootless "$output")"
     PATH="$(path_without docker apptainer singularity)" run bash "$(installer codex)"
     [ "$status:$output" = "$was" ] || fail_with "docker missing, for Codex, does not read as in v1.8.1"
     assert_apptainer_untouched
@@ -2361,7 +2365,7 @@ keep_at() {
     [ "$(manifest_value src_dir codex)" = "$TESTDIR/src2" ]
     [ "$(manifest_value dockerfile codex)" = "$TESTDIR/src/Dockerfile" ]
     export FAKE_CODEX_VERSION=9.9.9
-    cd "$TESTDIR"
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
     run bash "$HOME/.local/bin/codex-sandbox"
     assert_success
     refute_output_contains 'no Dockerfile at'
@@ -2385,6 +2389,26 @@ keep_at() {
     run bash "$HOME/.local/bin/codex-sandbox"
     ! grep -E 'docker build .* src$' "$FAKE_DOCKER_LOG" || fail_with "the image was built from the project's own src/: $(grep 'build' "$FAKE_DOCKER_LOG")"
     assert_docker_ran "$HOME/codex-sandbox"
+}
+
+@test "codex: --force keeps a copy of the login's own settings, and never of what a link leads to" {
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer
+    local cfg; cfg="$(STATE)/codex-config/config.toml"
+    printf 'model = "mine"\n' >> "$cfg"
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer --force
+    assert_success
+    assert_output_contains 'your version is saved as config.toml.bak.'
+    grep -q 'model = "mine"' "$cfg".bak.* || fail_with "no copy of the edited settings"
+    cmp -s "$cfg" "$HOME/codex-sandbox/config.toml" || fail_with "not put back as shipped"
+    # A session can make the name a link to any file of the user's. A copy of
+    # that in the login would hand it to the next session.
+    rm -f "$cfg" "$cfg".bak.*
+    printf 'secret\n' > "$TESTDIR/private"
+    ln -s "$TESTDIR/private" "$cfg"
+    FAKE_APPTAINER=1 run_install codex --runtime apptainer --force
+    assert_success
+    ! grep -rq secret "$(STATE)/codex-config" || fail_with "the login was given a copy of the link's target"
+    [ "$(cat "$TESTDIR/private")" = secret ]
 }
 
 @test "codex: the copy that seeds config.toml is made beside the login, never in it" {
