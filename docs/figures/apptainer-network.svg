@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440">
+  <title>Apptainer networking through a proxy</title>
+  <desc>The session has no network of its own and tunnels to a proxy on your computer. The proxy allows HTTPS to the internet and blocks plain HTTP and your computer’s services by default.</desc>
+  <rect width="960" height="440" rx="20" fill="#F6F8FB"/>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" text-anchor="middle" fill="#1F2A44" stroke-linecap="round" stroke-linejoin="round" stroke-width="3">
+    <rect x="38" y="26" width="652" height="377" rx="22" fill="#F6F8FB" stroke="#1F2A44" stroke-width="3.5"/>
+    <rect x="48" y="44" width="632" height="352" rx="13" fill="#FFFFFF" stroke="#C3CCDA" stroke-width="2"/>
+    <circle cx="364.0" cy="35" r="3" fill="#56637C"/>
+    <g transform="translate(364.0 403)">
+      <path d="M-342.0 -7 H342.0 Q339.0 10 318.0 10 H-318.0 Q-339.0 10 -342.0 -7 Z" fill="#C3CCDA" stroke="#1F2A44" stroke-width="3.5"/>
+      <path d="M-41 -7 Q-38 0 -32 0 H32 Q38 0 41 -7" fill="#FFFFFF" stroke="#1F2A44" stroke-width="2.5"/>
+    </g>
+    <rect x="677" y="111" width="21" height="34" rx="0" fill="#F6F8FB"/>
+    <rect x="72" y="83" width="210" height="267" rx="22" fill="#DCF3F0" stroke="#0F766E" stroke-width="3.5"/>
+    <text x="177" y="126" font-size="21" font-weight="700" fill="#6D3FC4">Apptainer</text>
+    <g transform="translate(177 191) scale(1.08)">
+      <path d="M0 -17V-30" fill="none" stroke="#0F766E" stroke-width="4"/>
+      <circle cx="0" cy="-31" r="5" fill="#0F766E"/>
+      <rect x="-38" y="-6" width="76" height="21" rx="7" fill="#0F766E"/>
+      <rect x="-31" y="-20" width="62" height="48" rx="15" fill="#0F766E"/>
+      <rect x="-24" y="-12" width="48" height="32" rx="11" fill="#FFFFFF"/>
+      <path d="M-10 0v7M10 0v7" fill="none" stroke="#0F766E" stroke-width="5"/>
+    </g>
+    <g transform="translate(177 261) scale(0.78)">
+      <path d="M-24 -6Q0 -29 24 -6 M-14 5Q0 -8 14 5" fill="none" stroke="#56637C"/>
+      <circle cx="0" cy="15" r="3" fill="#56637C"/>
+      <path d="M-25 -26L24 22" fill="none" stroke="#DCF3F0" stroke-width="10"/>
+      <path d="M-25 -26L24 22" fill="none" stroke="#56637C" stroke-width="4"/>
+    </g>
+    <text x="177" y="303" font-size="19" font-weight="700" fill="#1F2A44">No direct</text>
+    <text x="177" y="326" font-size="19" font-weight="700" fill="#1F2A44">network</text>
+    <path d="M282 190H425" fill="none" stroke="#6D3FC4" stroke-width="28"/>
+    <path d="M282 190H425" fill="none" stroke="#ECE5FB" stroke-width="22"/>
+    <g transform="translate(350 190) scale(0.75)">
+      <path d="M-11 -9 0 0 -11 9" fill="none" stroke="#6D3FC4" stroke-width="3.5"/>
+    </g>
+    <g transform="translate(367 190) scale(0.75)">
+      <path d="M-11 -9 0 0 -11 9" fill="none" stroke="#6D3FC4" stroke-width="3.5"/>
+    </g>
+    <text x="351" y="158" font-size="18" font-weight="700" fill="#6D3FC4">Tunnel</text>
+    <g transform="translate(453 190) scale(1.05)">
+      <rect x="-28" y="-22" width="56" height="20" rx="5" fill="#ECE5FB" stroke="#6D3FC4"/>
+      <circle cx="-17" cy="-12" r="3" fill="#6D3FC4"/>
+      <path d="M5 -12h12" fill="none" stroke="#6D3FC4"/>
+      <rect x="-28" y="2" width="56" height="20" rx="5" fill="#ECE5FB" stroke="#6D3FC4"/>
+      <circle cx="-17" cy="12" r="3" fill="#6D3FC4"/>
+      <path d="M5 12h12" fill="none" stroke="#6D3FC4"/>
+    </g>
+    <text x="453" y="140" font-size="20" font-weight="700" fill="#6D3FC4">Proxy</text>
+    <path d="M494 178C528 178 510 128 551 128H795" fill="none" stroke="#0F766E" stroke-width="3.5"/>
+    <g transform="translate(795 128)">
+      <path d="M-11 -9 0 0 -11 9" fill="none" stroke="#0F766E" stroke-width="3.5"/>
+    </g>
+    <g transform="translate(734 128) scale(1.04)">
+      <circle cx="0" cy="0" r="15" fill="#0F766E"/>
+      <path d="M-7 0 -2 5 7 -5" fill="none" stroke="#FFFFFF" stroke-width="3.5"/>
+    </g>
+    <text x="596" y="107" font-size="19" font-weight="700" fill="#0F766E">HTTPS</text>
+    <path d="M494 202C528 202 510 252 551 252H643" fill="none" stroke="#B3261E" stroke-width="3.5"/>
+    <g transform="translate(643 252)">
+      <circle cx="0" cy="0" r="15" fill="#B3261E"/>
+      <path d="M-5 -5 5 5M5 -5 -5 5" fill="none" stroke="#FFFFFF" stroke-width="3.5"/>
+    </g>
+    <text x="596" y="231" font-size="19" font-weight="700" fill="#B3261E">HTTP</text>
+    <g transform="translate(855 159) scale(1.3)">
+      <circle cx="0" cy="0" r="34" fill="#FFFFFF" stroke="#1F2A44"/>
+      <path d="M0 -34 C-19 -30 -19 30 0 34 C19 30 19 -30 0 -34ZM-34 0H34M-28 -18Q0 -11 28 -18 M-28 18Q0 11 28 18" fill="none" stroke="#1F2A44" stroke-width="2.5"/>
+    </g>
+    <text x="855" y="235" font-size="21" font-weight="700" fill="#1F2A44">Internet</text>
+    <path d="M453 227V267" fill="none" stroke="#B3261E"/>
+    <g transform="translate(453 268)">
+      <circle cx="0" cy="0" r="15" fill="#B3261E"/>
+      <path d="M-5 -5 5 5M5 -5 -5 5" fill="none" stroke="#FFFFFF" stroke-width="3.5"/>
+    </g>
+    <g transform="translate(453 320) scale(0.86)">
+      <path d="M-22 -16C-22 -27 22 -27 22 -16V16C22 27 -22 27 -22 16Z" fill="#FFFFFF" stroke="#1F2A44"/>
+      <path d="M-22 -16 C-22 -5 22 -5 22 -16M-22 0C-22 11 22 11 22 0" fill="none" stroke="#1F2A44"/>
+    </g>
+    <text x="453" y="367" font-size="19" font-weight="700" fill="#1F2A44">This computer’s services</text>
+  </g>
+</svg>

@@ -2,7 +2,8 @@
 
 Docker sandboxes for running Claude Code and Codex CLI in full-autonomy mode,
 delivered as four `curl | bash` / `irm | iex` installers. `README.md` is the
-user-facing guide; this file is for anyone changing the code.
+front door and `docs/` the user's guide (a Read the Docs site); this file is for
+anyone changing the code.
 
 Since v1.9.0 there is a second runtime, Apptainer, for machines where Docker
 is not allowed: the installer sets it up (`--runtime apptainer`) and the
@@ -1455,8 +1456,24 @@ session would be: both cost nothing. The script is held by
 
 ## Docs
 
-`README.md` (installers, daily use), `MANUAL.md` (the hand-build reference),
-`WINDOWS.md` (WSL2 vs native). `tests/unit/docs.bats` checks they stay honest —
-documented flags exist, URLs resolve, versions are stamped, and MANUAL.md's
-Dockerfiles match the shipped ones. Update the docs in the same commit as the
-behaviour they describe.
+The user's guide is the site in `docs/` (Sphinx, MyST Markdown, Furo), which Read
+the Docs builds from `.readthedocs.yaml`; `docs/README.md` says how to build it
+here. `README.md` is its front door and stays short: what goes into detail goes
+into a page. `MANUAL.md` is the hand-build reference, and `WINDOWS.md` a pointer to
+the site, kept because the launchers' messages name it.
+
+- **A task page is for somebody who wants one thing done**: what they get, a
+  figure, the command, what to know. Edge cases go to the page in `reference/`,
+  and how a protection is built to the second half of `understand/security.md`.
+- **Nobody edits a command before pasting it.** Each is whole for the reader's agent
+  and engine: write it in an `{agent-tabs}` block (`docs/_ext/agent_tabs.py`), and no
+  "for Codex, use ..." beside it. Where tabs hold tabs, the outer set has
+  `:class: choice`, which makes it a switch above a box. No `cd ~/some-project` in a
+  block: the `cd` fails, and the agent starts where the reader was.
+- **Figures** are `docs/figures/*.svg`, in the colours of `palette.json` beside
+  them and no others, or they cannot follow the reader's light or dark setting.
+- Build with `-W`: Read the Docs fails on a warning.
+
+`tests/unit/docs.bats` checks that all of it stays honest: documented flags exist,
+URLs resolve, versions are stamped, and MANUAL.md's Dockerfiles match the
+shipped ones. Update the docs in the same commit as the behaviour they describe.

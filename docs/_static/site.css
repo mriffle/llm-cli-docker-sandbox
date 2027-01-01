@@ -1,0 +1,160 @@
+/* The palette of the figures: figures/palette.json, light and dark. */
+body {
+    --fig-ink: #1F2A44;
+    --fig-muted: #56637C;
+    --fig-line: #C3CCDA;
+    --fig-paper: #F6F8FB;
+    --fig-card: #FFFFFF;
+    --fig-teal: #0F766E;
+    --fig-teal-soft: #DCF3F0;
+    --fig-blue: #2459C8;
+    --fig-blue-soft: #E2EBFD;
+    --fig-purple: #6D3FC4;
+    --fig-purple-soft: #ECE5FB;
+    --fig-amber: #A65305;
+    --fig-amber-soft: #FCEFD8;
+    --fig-red: #B3261E;
+    --fig-red-soft: #FBE5E2;
+}
+@media (prefers-color-scheme: dark) {
+  body:not([data-theme="light"]) {
+      --fig-ink: #E8ECF4;
+      --fig-muted: #AAB5C9;
+      --fig-line: #475369;
+      --fig-paper: #171C27;
+      --fig-card: #222A3A;
+      --fig-teal: #2DD4BF;
+      --fig-teal-soft: #143C3A;
+      --fig-blue: #86AEFF;
+      --fig-blue-soft: #1E3058;
+      --fig-purple: #BDA1FF;
+      --fig-purple-soft: #33275A;
+      --fig-amber: #FBBF4A;
+      --fig-amber-soft: #46340F;
+      --fig-red: #FF8F80;
+      --fig-red-soft: #4B2421;
+  }
+}
+body[data-theme="dark"] {
+    --fig-ink: #E8ECF4;
+    --fig-muted: #AAB5C9;
+    --fig-line: #475369;
+    --fig-paper: #171C27;
+    --fig-card: #222A3A;
+    --fig-teal: #2DD4BF;
+    --fig-teal-soft: #143C3A;
+    --fig-blue: #86AEFF;
+    --fig-blue-soft: #1E3058;
+    --fig-purple: #BDA1FF;
+    --fig-purple-soft: #33275A;
+    --fig-amber: #FBBF4A;
+    --fig-amber-soft: #46340F;
+    --fig-red: #FF8F80;
+    --fig-red-soft: #4B2421;
+}
+
+/* Figures */
+.fig { margin: 1.75rem 0; }
+.fig svg { display: block; width: 100%; height: auto; border-radius: 12px; }
+.fig-caption p {
+  margin: .6rem auto 0;
+  max-width: 40rem;
+  text-align: center;
+  font-size: var(--font-size--small);
+  color: var(--color-foreground-secondary);
+}
+
+/* The name beside its mark */
+.sidebar-brand { flex-direction: row; align-items: center; gap: .65rem; }
+.sidebar-logo-container { margin: 0; flex: none; }
+.sidebar-logo { width: 2.1rem; margin: 0; }
+.sidebar-brand-text { margin: 0; font-size: 1.2rem; font-weight: 650; }
+
+/* A long command is shown whole; copying it gives one line all the same. */
+.highlight-bash pre, .highlight-powershell pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Home page */
+.hero-title {
+  margin: 1rem 0 1rem;
+  font-size: clamp(1.8rem, 5vw, 2.35rem);
+  text-wrap: balance;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -.02em;
+}
+.hero-lead { font-size: 1.15rem; line-height: 1.6; max-width: 44rem; }
+.hero-buttons { display: flex; flex-wrap: wrap; gap: .75rem; margin: 1.5rem 0 2rem; }
+.hero-buttons p { margin: 0; }
+.hero-buttons .sd-btn { padding: .55rem 1.3rem; font-weight: 600; }
+
+/* Cards, tabs and buttons in the site's colours */
+body {
+  --sd-color-primary: #0F766E;
+  --sd-color-primary-highlight: #0B5B55;
+  --sd-color-primary-text: #fff;
+  --sd-color-tabs-label-active: var(--color-brand-primary);
+  --sd-color-tabs-underline-active: var(--color-brand-primary);
+  --sd-color-tabs-label-hover: var(--color-brand-primary);
+  --sd-color-tabs-underline-hover: var(--color-brand-primary);
+  --sd-color-card-border-hover: var(--color-brand-primary);
+  --sd-fontsize-tabs-label: .95rem;
+}
+body .sd-btn-outline-primary { color: var(--color-brand-primary) !important; border-color: var(--color-brand-primary) !important; }
+body .sd-btn-outline-primary:hover { color: #fff !important; }
+.sd-card { border-radius: 10px; }
+.sd-card .sd-card-title { font-weight: 650; }
+.sd-card .sd-card-text:last-child, .sd-card-body > p:last-child { margin-bottom: 0; }
+.tasks .sd-card-title { color: var(--color-brand-content); }
+.card-good { border-top: 4px solid var(--fig-teal) !important; }
+.card-care { border-top: 4px solid var(--fig-amber) !important; }
+/* In line with the text round them */
+.sd-container-fluid { padding-left: 0; padding-right: 0; }
+.sd-tab-set { margin: 1.25rem 0; }
+
+/* Tables: room to read, and none wider than the page on a phone */
+article table.docutils { font-size: .92rem; }
+article table.docutils td, article table.docutils th { padding: .5rem .75rem; vertical-align: top; }
+article table.docutils td:first-child code { white-space: nowrap; }
+article table.docutils { width: 100%; }
+article table.docutils th { text-align: left; }
+@media (min-width: 46em) { article table.docutils code, article p > code { white-space: nowrap; } }
+
+/* A little calmer than the theme's own */
+article h1 { font-size: 2.1rem; letter-spacing: -.01em; }
+article h2 { font-size: 1.55rem; margin-top: 2.5rem; }
+article h3 { font-size: 1.2rem; margin-top: 1.75rem; }
+body { --admonition-font-size: .9rem; --admonition-title-font-size: .9rem; }
+.admonition-title { font-weight: 600; }
+
+/* A choice with tabs of its own inside it (`:class: choice`): a switch above a box.
+   Not the look of the tabs in the box, so that it is plain which comes first. */
+.choice { gap: 0 .6rem; }
+.choice > .sd-tab-label {
+  width: auto;
+  margin: 0 0 .9rem;
+  padding: .5rem 1.4rem;
+  border: 1.5px solid var(--color-background-border);
+  border-radius: 999px;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--color-foreground-primary);
+  box-shadow: none;
+}
+.choice > .sd-tab-label:hover { border-color: var(--color-brand-primary); color: var(--color-brand-primary); }
+.choice > input:checked + .sd-tab-label {
+  background: #0F766E;
+  border-color: #0F766E;
+  color: #fff;
+}
+.choice > input:focus-visible + .sd-tab-label { outline: 2px solid var(--color-brand-primary); outline-offset: 2px; }
+.choice > .sd-tab-content {
+  border: 1px solid var(--color-background-border);
+  border-radius: 12px;
+  box-shadow: none;
+  padding: 1.1rem 1.4rem;
+}
+.choice .sd-tab-set { margin: .25rem 0 .75rem; }
+.choice .sd-tab-set > .sd-tab-content { box-shadow: none; padding-bottom: 0; }
+.choice .step { margin: 1.75rem 0 .5rem; font-size: 1.1rem; font-weight: 650; text-transform: none; color: var(--color-foreground-primary); }
+.choice > .sd-tab-content > .step:first-child { margin-top: 0; }
+details .choice > .sd-tab-content { padding: .5rem 1rem; }

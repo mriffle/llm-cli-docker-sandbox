@@ -7,3 +7,6 @@
 # What tools/astra-review.sh leaves of each review: the clone, the session's
 # record, its result and its proposals.
 .reviews/
+
+# What building docs/ leaves.
+__pycache__/

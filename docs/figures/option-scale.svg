@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390">
+  <title>How much access does each option add?</title>
+  <desc>The agent starts with your project and can gain read or write access to more files, use your Git token or reach more of the kernel. The --sandbox-docker option lets it start containers outside the sandbox on your computer.</desc>
+  <rect width="960" height="390" rx="20" fill="#F6F8FB"/>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" text-anchor="middle" fill="#1F2A44" stroke-linecap="round" stroke-linejoin="round" stroke-width="3">
+    <path d="M133 188L666 128V262L133 202Z" fill="#FCEFD8"/>
+    <path d="M230 143V195 M345 195V248 M460 143V195 M575 195V248" fill="none" stroke="#A65305"/>
+    <rect x="50" y="149" width="99" height="92" rx="22" fill="#DCF3F0" stroke="#0F766E" stroke-width="3.5"/>
+    <g transform="translate(100 198) scale(0.9)">
+      <path d="M0 -17V-30" fill="none" stroke="#0F766E" stroke-width="4"/>
+      <circle cx="0" cy="-31" r="5" fill="#0F766E"/>
+      <rect x="-38" y="-6" width="76" height="21" rx="7" fill="#0F766E"/>
+      <rect x="-31" y="-20" width="62" height="48" rx="15" fill="#0F766E"/>
+      <rect x="-24" y="-12" width="48" height="32" rx="11" fill="#FFFFFF"/>
+      <path d="M-10 0v7M10 0v7" fill="none" stroke="#0F766E" stroke-width="5"/>
+    </g>
+    <text x="100" y="286" font-size="19" font-weight="700" fill="#0F766E">Plain sandbox</text>
+    <text x="100" y="315" font-size="18" font-weight="400" fill="#1F2A44">This project</text>
+    <circle cx="230" cy="195" r="38" fill="#FFFFFF" stroke="#A65305" stroke-width="2.5"/>
+    <g transform="translate(230 195) scale(1.09)">
+      <path d="M-22 0 Q0 -28 22 0 Q0 28 -22 0Z" fill="#FFFFFF" stroke="#A65305"/>
+      <circle cx="0" cy="0" r="6" fill="#A65305"/>
+    </g>
+    <g font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace">
+      <text x="230" y="90" font-size="18" font-weight="700" fill="#A65305">--sandbox-ro</text>
+    </g>
+    <text x="230" y="119" font-size="18" font-weight="400" fill="#1F2A44">Read more files</text>
+    <circle cx="345" cy="195" r="38" fill="#FFFFFF" stroke="#A65305" stroke-width="2.5"/>
+    <g transform="translate(345 195) scale(1.14)">
+      <path d="M-17 17 -15 7 8 -16 Q11 -19 14 -16L16 -14Q19 -11 16 -8L-7 15ZM4 -12 12 -4M-15 7 -7 15" fill="#FCEFD8" stroke="#A65305"/>
+    </g>
+    <g font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace">
+      <text x="345" y="286" font-size="18" font-weight="700" fill="#A65305">--sandbox-rw</text>
+    </g>
+    <text x="345" y="315" font-size="18" font-weight="400" fill="#1F2A44">Change more files</text>
+    <circle cx="460" cy="195" r="38" fill="#FFFFFF" stroke="#A65305" stroke-width="2.5"/>
+    <g transform="translate(460 195) scale(0.78)">
+      <path d="M-31 -16Q-31 -20 -27 -20H27Q31 -20 31 -16V-8A8 8 0 0 0 31 8V16Q31 20 27 20H-27Q-31 20 -31 16V8A8 8 0 0 0 -31 -8Z" fill="#FCEFD8" stroke="#A65305"/>
+      <circle cx="-12" cy="0" r="3" fill="#A65305"/>
+      <circle cx="0" cy="0" r="3" fill="#A65305"/>
+      <circle cx="12" cy="0" r="3" fill="#A65305"/>
+    </g>
+    <g font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace">
+      <text x="460" y="90" font-size="18" font-weight="700" fill="#A65305">--sandbox-git</text>
+    </g>
+    <text x="460" y="119" font-size="18" font-weight="400" fill="#1F2A44">Use your token</text>
+    <circle cx="575" cy="195" r="38" fill="#FFFFFF" stroke="#A65305" stroke-width="2.5"/>
+    <g transform="translate(575 195) scale(0.9)">
+      <rect x="-19" y="-19" width="38" height="38" rx="5" fill="#FFFFFF" stroke="#6D3FC4"/>
+      <rect x="-9" y="-9" width="18" height="18" rx="3" fill="#F6F8FB" stroke="#6D3FC4"/>
+      <path d="M-11 -26v7 M-11 19v7 M-26 -11h7 M19 -11h7" fill="none" stroke="#6D3FC4"/>
+      <path d="M0 -26v7 M0 19v7 M-26 0h7 M19 0h7" fill="none" stroke="#6D3FC4"/>
+      <path d="M11 -26v7 M11 19v7 M-26 11h7 M19 11h7" fill="none" stroke="#6D3FC4"/>
+    </g>
+    <g font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace">
+      <text x="575" y="286" font-size="18" font-weight="700" fill="#6D3FC4">--sandbox-apptainer</text>
+    </g>
+    <text x="575" y="315" font-size="18" font-weight="400" fill="#1F2A44">More of the kernel</text>
+    <rect x="704" y="26" width="232" height="338" rx="20" fill="#FBE5E2"/>
+    <g transform="translate(820 77) scale(1.28)">
+      <path d="M-3 -18Q0 -23 3 -18 L21 13Q24 19 17 19H-17Q-24 19 -21 13Z" fill="#B3261E"/>
+      <path d="M0 -7V4" fill="none" stroke="#FFFFFF" stroke-width="4"/>
+      <circle cx="0" cy="11" r="2.3" fill="#FFFFFF"/>
+    </g>
+    <text x="820" y="139" font-size="22" font-weight="700" fill="#B3261E">The sandbox</text>
+    <text x="820" y="167" font-size="22" font-weight="700" fill="#B3261E">no longer holds</text>
+    <g transform="translate(820 220)">
+      <path d="M-25 -14 0 -27 25 -14V14L0 27 -25 14Z" fill="#E2EBFD" stroke="#2459C8"/>
+      <path d="M-25 -14 0 -1 25 -14 M0 -1V27 M-13 -20 12 -7 V1" fill="none" stroke="#2459C8"/>
+    </g>
+    <g font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace">
+      <text x="820" y="286" font-size="18" font-weight="700" fill="#2459C8">--sandbox-docker</text>
+    </g>
+    <text x="820" y="315" font-size="18" font-weight="400" fill="#1F2A44">Start anything</text>
+    <text x="820" y="339" font-size="18" font-weight="400" fill="#1F2A44">on your computer</text>
+  </g>
+</svg>

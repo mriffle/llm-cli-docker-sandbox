@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 458">
+  <title>Which engine can you use?</title>
+  <desc>Use Docker if you can. Otherwise, choose Apptainer on Linux with version 1.2 or later, or install Docker or ask your administrator.</desc>
+  <rect width="960" height="458" rx="20" fill="#F6F8FB"/>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" text-anchor="middle" fill="#1F2A44" stroke-linecap="round" stroke-linejoin="round" stroke-width="3">
+    <rect x="60" y="28" width="410" height="96" rx="16" fill="#FFFFFF" stroke="#C3CCDA" stroke-width="2"/>
+    <g transform="translate(118 76) scale(0.9)">
+      <rect x="-29" y="-23" width="58" height="46" rx="6" fill="#FFFFFF" stroke="#1F2A44"/>
+      <path d="M-29 -11H29M-16 0l7 6 -7 6 M0 12H12" fill="none" stroke="#1F2A44"/>
+      <circle cx="-21" cy="-17" r="2" fill="#1F2A44"/>
+      <circle cx="-14" cy="-17" r="2" fill="#1F2A44"/>
+    </g>
+    <text x="298" y="84" font-size="21" font-weight="700" fill="#1F2A44">Can you use Docker?</text>
+    <path d="M488 76L655 76" fill="none" stroke="#56637C" stroke-width="3.5"/>
+    <g transform="translate(655 76)">
+      <path d="M-11 -9 0 0 -11 9" fill="none" stroke="#56637C" stroke-width="3.5"/>
+    </g>
+    <text x="572" y="61" font-size="19" font-weight="700" fill="#56637C">Yes</text>
+    <rect x="674" y="28" width="230" height="96" rx="16" fill="#E2EBFD"/>
+    <g transform="translate(711 76) scale(0.82)">
+      <path d="M-25 -14 0 -27 25 -14V14L0 27 -25 14Z" fill="#FFFFFF" stroke="#2459C8"/>
+      <path d="M-25 -14 0 -1 25 -14 M0 -1V27 M-13 -20 12 -7 V1" fill="none" stroke="#2459C8"/>
+    </g>
+    <text x="819" y="84" font-size="22" font-weight="700" fill="#2459C8">Docker</text>
+    <path d="M265 136L265 190" fill="none" stroke="#56637C" stroke-width="3.5"/>
+    <g transform="translate(265 190) rotate(90)">
+      <path d="M-11 -9 0 0 -11 9" fill="none" stroke="#56637C" stroke-width="3.5"/>
+    </g>
+    <text x="304" y="170" font-size="19" font-weight="700" fill="#56637C">No</text>
+    <rect x="60" y="202" width="410" height="96" rx="16" fill="#FFFFFF" stroke="#C3CCDA" stroke-width="2"/>
+    <g transform="translate(118 250) scale(0.9)">
+      <rect x="-28" y="-22" width="56" height="20" rx="5" fill="#F6F8FB" stroke="#1F2A44"/>
+      <circle cx="-17" cy="-12" r="3" fill="#1F2A44"/>
+      <path d="M5 -12h12" fill="none" stroke="#1F2A44"/>
+      <rect x="-28" y="2" width="56" height="20" rx="5" fill="#F6F8FB" stroke="#1F2A44"/>
+      <circle cx="-17" cy="12" r="3" fill="#1F2A44"/>
+      <path d="M5 12h12" fill="none" stroke="#1F2A44"/>
+    </g>
+    <text x="298" y="244" font-size="20" font-weight="700" fill="#1F2A44">Linux with</text>
+    <text x="298" y="270" font-size="21" font-weight="700" fill="#1F2A44">Apptainer 1.2+?</text>
+    <path d="M488 250L655 250" fill="none" stroke="#56637C" stroke-width="3.5"/>
+    <g transform="translate(655 250)">
+      <path d="M-11 -9 0 0 -11 9" fill="none" stroke="#56637C" stroke-width="3.5"/>
+    </g>
+    <text x="572" y="235" font-size="19" font-weight="700" fill="#56637C">Yes</text>
+    <rect x="674" y="202" width="230" height="96" rx="16" fill="#ECE5FB"/>
+    <g transform="translate(711 250) scale(0.82)">
+      <path d="M-25 -14 0 -27 25 -14V14L0 27 -25 14Z" fill="#FFFFFF" stroke="#6D3FC4"/>
+      <path d="M-25 -14 0 -1 25 -14 M0 -1V27 M-13 -20 12 -7 V1" fill="none" stroke="#6D3FC4"/>
+    </g>
+    <text x="819" y="258" font-size="22" font-weight="700" fill="#6D3FC4">Apptainer</text>
+    <path d="M265 310L265 364" fill="none" stroke="#56637C" stroke-width="3.5"/>
+    <g transform="translate(265 364) rotate(90)">
+      <path d="M-11 -9 0 0 -11 9" fill="none" stroke="#56637C" stroke-width="3.5"/>
+    </g>
+    <text x="304" y="344" font-size="19" font-weight="700" fill="#56637C">No</text>
+    <rect x="60" y="378" width="844" height="60" rx="15" fill="#FCEFD8"/>
+    <g transform="translate(158 407) scale(0.85)">
+      <path d="M-3 -18Q0 -23 3 -18 L21 13Q24 19 17 19H-17Q-24 19 -21 13Z" fill="#A65305"/>
+      <path d="M0 -7V4" fill="none" stroke="#FFFFFF" stroke-width="4"/>
+      <circle cx="0" cy="11" r="2.3" fill="#FFFFFF"/>
+    </g>
+    <text x="297" y="415" font-size="21" font-weight="700" fill="#1F2A44">Install Docker</text>
+    <text x="479" y="415" font-size="20" font-weight="400" fill="#56637C">or</text>
+    <text x="689" y="415" font-size="21" font-weight="700" fill="#1F2A44">Ask your administrator</text>
+  </g>
+</svg>

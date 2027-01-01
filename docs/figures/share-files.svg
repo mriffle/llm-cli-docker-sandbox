@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 424">
+  <title>Choose what the agent can read and change</title>
+  <desc>The project is writable by default. You can add a read-only dataset with --sandbox-ro and a writable results folder with --sandbox-rw, but neither flag accepts your entire home directory.</desc>
+  <rect width="960" height="424" rx="20" fill="#F6F8FB"/>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" text-anchor="middle" fill="#1F2A44" stroke-linecap="round" stroke-linejoin="round" stroke-width="3">
+    <rect x="42" y="25" width="876" height="365" rx="22" fill="#F6F8FB" stroke="#1F2A44" stroke-width="3.5"/>
+    <rect x="52" y="43" width="856" height="340" rx="13" fill="#FFFFFF" stroke="#C3CCDA" stroke-width="2"/>
+    <circle cx="480.0" cy="34" r="3" fill="#56637C"/>
+    <g transform="translate(480.0 390)">
+      <path d="M-454.0 -7 H454.0 Q451.0 10 430.0 10 H-430.0 Q-451.0 10 -454.0 -7 Z" fill="#C3CCDA" stroke="#1F2A44" stroke-width="3.5"/>
+      <path d="M-41 -7 Q-38 0 -32 0 H32 Q38 0 41 -7" fill="#FFFFFF" stroke="#1F2A44" stroke-width="2.5"/>
+    </g>
+    <rect x="80" y="67" width="612" height="284" rx="22" fill="#DCF3F0" stroke="#0F766E" stroke-width="3.5"/>
+    <g transform="translate(386 112) scale(0.81)">
+      <path d="M0 -17V-30" fill="none" stroke="#0F766E" stroke-width="4"/>
+      <circle cx="0" cy="-31" r="5" fill="#0F766E"/>
+      <rect x="-38" y="-6" width="76" height="21" rx="7" fill="#0F766E"/>
+      <rect x="-31" y="-20" width="62" height="48" rx="15" fill="#0F766E"/>
+      <rect x="-24" y="-12" width="48" height="32" rx="11" fill="#FFFFFF"/>
+      <path d="M-10 0v7M10 0v7" fill="none" stroke="#0F766E" stroke-width="5"/>
+    </g>
+    <g transform="translate(186 219) scale(1.02)">
+      <path d="M-30 16V-18Q-30 -23 -25 -23H-11Q-8 -23 -5 -20L0 -15H23Q28 -15 28 -10V16Z" fill="#FFFFFF" stroke="#0F766E"/>
+      <rect x="-21" y="-18" width="42" height="29" rx="3" fill="#FFFFFF" stroke="#0F766E" stroke-width="2"/>
+      <path d="M-30 -5Q-30 -9 -25 -9H27Q32 -9 31 -4L27 18Q26 23 21 23H-23Q-28 23 -29 18Z" fill="#FFFFFF" stroke="#0F766E"/>
+      <path d="M-9 1 -15 7 -9 13M9 1 15 7 9 13M3 -1 -3 15" fill="none" stroke="#0F766E" stroke-width="2.5"/>
+    </g>
+    <circle cx="219" cy="240" r="20" fill="#DCF3F0"/>
+    <g transform="translate(219 240) scale(0.81)">
+      <path d="M-17 17 -15 7 8 -16 Q11 -19 14 -16L16 -14Q19 -11 16 -8L-7 15ZM4 -12 12 -4M-15 7 -7 15" fill="#FFFFFF" stroke="#0F766E"/>
+    </g>
+    <text x="186" y="284" font-size="21" font-weight="700" fill="#1F2A44">Project</text>
+    <text x="186" y="314" font-size="18" font-weight="400" fill="#1F2A44">Read and write</text>
+    <text x="186" y="170" font-size="18" font-weight="700" fill="#0F766E">Always</text>
+    <g transform="translate(386 219) scale(1.02)">
+      <path d="M-30 16V-18Q-30 -23 -25 -23H-11Q-8 -23 -5 -20L0 -15H23Q28 -15 28 -10V16Z" fill="#FFFFFF" stroke="#0F766E"/>
+      <path d="M-30 -5Q-30 -9 -25 -9H27Q32 -9 31 -4L27 18Q26 23 21 23H-23Q-28 23 -29 18Z" fill="#FFFFFF" stroke="#0F766E"/>
+      <path d="M-12 12V6M-1 12V0M10 12V-3" fill="none" stroke="#0F766E" stroke-width="4"/>
+    </g>
+    <circle cx="419" cy="240" r="20" fill="#DCF3F0"/>
+    <g transform="translate(419 240) scale(0.78)">
+      <path d="M-22 0 Q0 -28 22 0 Q0 28 -22 0Z" fill="#FFFFFF" stroke="#0F766E"/>
+      <circle cx="0" cy="0" r="6" fill="#0F766E"/>
+    </g>
+    <text x="386" y="284" font-size="21" font-weight="700" fill="#1F2A44">Dataset</text>
+    <text x="386" y="314" font-size="18" font-weight="400" fill="#1F2A44">Read only</text>
+    <g font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace">
+      <text x="386" y="170" font-size="18" font-weight="700" fill="#0F766E">--sandbox-ro</text>
+    </g>
+    <g transform="translate(586 219) scale(1.02)">
+      <path d="M-30 16V-18Q-30 -23 -25 -23H-11Q-8 -23 -5 -20L0 -15H23Q28 -15 28 -10V16Z" fill="#FFFFFF" stroke="#0F766E"/>
+      <path d="M-30 -5Q-30 -9 -25 -9H27Q32 -9 31 -4L27 18Q26 23 21 23H-23Q-28 23 -29 18Z" fill="#FFFFFF" stroke="#0F766E"/>
+    </g>
+    <circle cx="619" cy="240" r="20" fill="#DCF3F0"/>
+    <g transform="translate(619 240) scale(0.81)">
+      <path d="M-17 17 -15 7 8 -16 Q11 -19 14 -16L16 -14Q19 -11 16 -8L-7 15ZM4 -12 12 -4M-15 7 -7 15" fill="#FFFFFF" stroke="#0F766E"/>
+    </g>
+    <text x="586" y="284" font-size="21" font-weight="700" fill="#1F2A44">Results</text>
+    <text x="586" y="314" font-size="18" font-weight="400" fill="#1F2A44">Read and write</text>
+    <g font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace">
+      <text x="586" y="170" font-size="18" font-weight="700" fill="#0F766E">--sandbox-rw</text>
+    </g>
+    <g transform="translate(796 211) scale(1.35)">
+      <path d="M-24 -3 0 -23 24 -3V20Q24 24 20 24H7V7H-7V24H-20Q-24 24 -24 20Z" fill="#F6F8FB" stroke="#1F2A44"/>
+      <path d="M-30 1 -3 -23 Q0 -26 3 -23 L30 1" fill="none" stroke="#1F2A44"/>
+    </g>
+    <circle cx="829" cy="234" r="23" fill="#FFFFFF"/>
+    <g transform="translate(829 234) scale(1.16)">
+      <circle cx="0" cy="0" r="15" fill="#B3261E"/>
+      <path d="M-5 -5 5 5M5 -5 -5 5" fill="none" stroke="#FFFFFF" stroke-width="3.5"/>
+    </g>
+    <text x="796" y="284" font-size="20" font-weight="700" fill="#1F2A44">Entire home</text>
+    <text x="796" y="314" font-size="18" font-weight="700" fill="#B3261E">Refused</text>
+  </g>
+</svg>

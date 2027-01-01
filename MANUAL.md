@@ -43,7 +43,7 @@ carry `--sandbox-tmux`, `--sandbox-docker`, `--sandbox-ro`, `--sandbox-rw`,
 GPU through when there is one. The hand-built launchers below are the plain versions.
 
 These instructions target Linux and macOS hosts. **Windows users:** see
-[WINDOWS.md](WINDOWS.md).
+[the Windows page](https://llm-sandbox.readthedocs.io/en/latest/reference/windows.html).
 
 ## Before you start: a bin directory on your PATH
 
@@ -81,7 +81,7 @@ case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$P
 which claude-sandbox   # after installing a launcher below, this should print its path
 ```
 
-Throughout this README, install commands write to `~/.local/bin`. If you prefer `~/bin` or another PATH directory, substitute it consistently.
+Throughout this page, install commands write to `~/.local/bin`. If you prefer `~/bin` or another PATH directory, substitute it consistently.
 
 ---
 
@@ -396,7 +396,7 @@ Notes:
   #   --security-opt=apparmor=sandbox-userns \
   ```
 
-  Unprivileged Apptainer creates a user namespace and mounts inside it, which a stock container is denied four ways. The seccomp profile is Docker's default with the namespace and mount calls allowed without `CAP_SYS_ADMIN`; it is not `seccomp=unconfined`, which would also open everything else Docker blocks. `/dev/fuse` is how Apptainer mounts an image file. `systempaths=unconfined` stops Docker mounting over parts of `/proc` and `/sys`: with those masks in place the kernel refuses a nested PID namespace a `/proc` of its own, so `apptainer exec --pid` and `--containall` fail (on GitHub's Ubuntu 26.04 runner, at least; a WSL2 kernel lets it through). The last option depends on the host: leave it out where Docker has no AppArmor (`docker info` lists none), use `apparmor=unconfined` on Debian or Ubuntu 22.04 and earlier, and on Ubuntu 23.10 and later load the `sandbox-userns` profile shown in the [README](README.md#apptainer-inside-the-sandbox) first, because there an unconfined process gets no capabilities in a user namespace it creates. Keep `--cap-drop=ALL` and `--security-opt=no-new-privileges`; it works with both. Check it with `docker run --rm <those options> claude-sandbox-$USER unshare -Urpfm --mount-proc true`. The installed launcher does all of this behind `--sandbox-apptainer`, and works out the AppArmor case by asking the daemon.
+  Unprivileged Apptainer creates a user namespace and mounts inside it, which a stock container is denied four ways. The seccomp profile is Docker's default with the namespace and mount calls allowed without `CAP_SYS_ADMIN`; it is not `seccomp=unconfined`, which would also open everything else Docker blocks. `/dev/fuse` is how Apptainer mounts an image file. `systempaths=unconfined` stops Docker mounting over parts of `/proc` and `/sys`: with those masks in place the kernel refuses a nested PID namespace a `/proc` of its own, so `apptainer exec --pid` and `--containall` fail (on GitHub's Ubuntu 26.04 runner, at least; a WSL2 kernel lets it through). The last option depends on the host: leave it out where Docker has no AppArmor (`docker info` lists none), use `apparmor=unconfined` on Debian or Ubuntu 22.04 and earlier, and on Ubuntu 23.10 and later load the `sandbox-userns` profile shown [in the documentation](https://llm-sandbox.readthedocs.io/en/latest/tasks/containers.html#ubuntu-23-10-and-later-with-docker-one-step-more) first, because there an unconfined process gets no capabilities in a user namespace it creates. Keep `--cap-drop=ALL` and `--security-opt=no-new-privileges`; it works with both. Check it with `docker run --rm <those options> claude-sandbox-$USER unshare -Urpfm --mount-proc true`. The installed launcher does all of this behind `--sandbox-apptainer`, and works out the AppArmor case by asking the daemon.
 - No resource limits are set. If runaway sessions on a shared box ever become a problem, add `--memory`, `--cpus`, and `--pids-limit` here.
 
 ### Setup (per user)
@@ -771,7 +771,7 @@ equivalent; its memory is tied to its session database.
 
 ## Under Apptainer, by hand
 
-Where Docker is not allowed, the same sandbox runs under [Apptainer](https://apptainer.org/), unprivileged. The installers do all of this with `--runtime apptainer` (see [the README](README.md#running-under-apptainer-instead-of-docker)); this is what they do, for anyone who wants to read it first or build it themselves. It needs Linux and Apptainer 1.2 or later.
+Where Docker is not allowed, the same sandbox runs under [Apptainer](https://apptainer.org/), unprivileged. The installers do all of this with `--runtime apptainer` (see [Docker or Apptainer?](https://llm-sandbox.readthedocs.io/en/latest/get-started/engines.html)); this is what they do, for anyone who wants to read it first or build it themselves. It needs Linux and Apptainer 1.2 or later.
 
 ### Image
 

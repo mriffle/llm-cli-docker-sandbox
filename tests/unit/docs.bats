@@ -1,10 +1,16 @@
 #!/usr/bin/env bats
-# Documentation is part of the deliverable: these check that what the README
-# promises is what the shipped scripts actually do.
+# Documentation is part of the deliverable: these check that what the README and
+# the site in docs/ promise is what the shipped scripts actually do.
 
 load '../helper'
 
-setup() { common_setup; }
+# GUIDE is all a user is told: the README and every page of the site.
+setup() {
+    common_setup
+    GUIDE="$TESTDIR/guide.md"
+    cat "$REPO_ROOT/README.md" "$REPO_ROOT"/docs/index.md "$REPO_ROOT"/docs/*/*.md > "$GUIDE"
+    WINDOWS_PAGE="$REPO_ROOT/docs/reference/windows.md"
+}
 teardown() { common_teardown; }
 
 RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
@@ -28,7 +34,7 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
 @test "every install URL in the docs points at a file that exists" {
     local url path
     grep -oh "$RAW_BASE/install/[a-z]*\.\(sh\|ps1\)" \
-        "$REPO_ROOT/README.md" "$REPO_ROOT/WINDOWS.md" "$REPO_ROOT/MANUAL.md" \
+        "$GUIDE" "$REPO_ROOT/WINDOWS.md" "$REPO_ROOT/MANUAL.md" \
         | sort -u | while read -r url; do
             path="$REPO_ROOT/${url#"$RAW_BASE"/}"
             [ -f "$path" ] || fail_with "docs reference a missing file: $url"
@@ -42,7 +48,7 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
 
 @test "every --sandbox-* flag the README documents is handled by the launcher" {
     local flag
-    for flag in $(grep -oh -- '--sandbox-[a-z-]*' "$REPO_ROOT/README.md" | sort -u); do
+    for flag in $(grep -oh -- '--sandbox-[a-z][a-z-]*' "$GUIDE" | sort -u); do
         grep -qE -- "[[:space:]]$flag[|)]" "$REPO_ROOT/install/claude.sh" \
             || fail_with "README documents $flag but the launcher does not handle it"
     done
@@ -72,7 +78,7 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
 # The README tells people to wrap the installer in eval. That only works while
 # the installer actually emits the line, and while nothing else reaches stdout.
 @test "the eval form the README documents is a thing the installers support" {
-    grep -qF 'eval "$(curl -fsSL' "$REPO_ROOT/README.md" \
+    grep -qF 'eval "$(curl -fsSL' "$GUIDE" \
         || fail_with "README no longer documents the eval install form"
     local agent
     for agent in claude codex; do
@@ -84,7 +90,7 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
 }
 
 @test "the README's paste-me PATH line is the one the installer prints" {
-    grep -qF 'export PATH="$HOME/.local/bin:$PATH"' "$REPO_ROOT/README.md" \
+    grep -qF 'export PATH="$HOME/.local/bin:$PATH"' "$GUIDE" \
         || fail_with "README no longer shows the export line the installer prints"
     grep -qF 'PATH_EXPORT_LINE="export PATH=' "$REPO_ROOT/install/claude.sh" \
         || fail_with "the installer no longer builds that line"
@@ -93,7 +99,7 @@ RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
 @test "the persistence table names the volumes the installers actually create" {
     local vol
     for vol in claude-config claude-local codex-config; do
-        grep -qF "$vol" "$REPO_ROOT/README.md" || fail_with "README omits the $vol volume"
+        grep -qF "$vol" "$GUIDE" || fail_with "README omits the $vol volume"
     done
     grep -q 'VOLUME_BASENAMES="claude-config claude-local"' "$REPO_ROOT/install/claude.sh"
     grep -q 'VOLUME_BASENAMES="codex-config"' "$REPO_ROOT/install/codex.sh"
@@ -163,12 +169,12 @@ dockerfiles_differ() {
 @test "the README says what logs gh in, and what that allows" {
     # The images have gh, the launchers hand it a token: a user has to be told
     # both that it works and that merging a pull request is part of it.
-    assert_file_contains "$REPO_ROOT/README.md" '**`gh` is logged in by the same flag.**'
-    assert_file_contains "$REPO_ROOT/README.md" 'merging a pull request'
-    assert_file_contains "$REPO_ROOT/README.md" 'Other tools read `GH_TOKEN` too.'
-    assert_file_contains "$REPO_ROOT/README.md" 'GH_ENTERPRISE_TOKEN="$SANDBOX_GIT_TOKEN" gh pr list'
+    assert_file_contains "$GUIDE" '**`gh` is logged in as well**'
+    assert_file_contains "$GUIDE" 'merging a pull request included'
+    assert_file_contains "$GUIDE" 'Other tools read `GH_TOKEN` too'
+    assert_file_contains "$GUIDE" 'GH_ENTERPRISE_TOKEN="$SANDBOX_GIT_TOKEN" gh pr list'
     # With two hosts that variable may be github.com's token.
-    assert_file_contains "$REPO_ROOT/README.md" '`SANDBOX_GIT_TOKEN_2` the second'
+    assert_file_contains "$GUIDE" '`SANDBOX_GIT_TOKEN_2` to'
 }
 
 @test "a step that only MANUAL.md's Dockerfile has, or only the shipped one, fails the comparison" {
@@ -211,8 +217,8 @@ dockerfiles_differ() {
     # From v1.2.0 the images ship the Docker CLI and --sandbox-docker can mount
     # the host socket. The old note promised the opposite, which would leave a
     # false claim in the section people read to decide whether to trust this.
-    refute_file_contains "$REPO_ROOT/README.md" 'The images contain no Docker client'
-    assert_file_contains "$REPO_ROOT/README.md" '--sandbox-docker'
+    refute_file_contains "$GUIDE" 'The images contain no Docker client'
+    assert_file_contains "$GUIDE" '--sandbox-docker'
     grep -qF -- '--sandbox-docker' "$REPO_ROOT/install/claude.ps1" \
         || fail_with "the PowerShell launcher never mentions --sandbox-docker"
 }
@@ -220,12 +226,12 @@ dockerfiles_differ() {
 @test "the README documents the mount the launchers actually use" {
     # The fixed /workspace mount gave every project one agent identity; the
     # README has to describe the mirrored mount and the way back out of it.
-    assert_file_contains "$REPO_ROOT/README.md" 'SANDBOX_WORKDIR'
+    assert_file_contains "$GUIDE" 'SANDBOX_WORKDIR'
     grep -qF -- 'container_workdir' "$REPO_ROOT/install/claude.sh" \
         || fail_with "README documents SANDBOX_WORKDIR but the launcher has no such override"
     grep -qF -- 'SANDBOX_WORKDIR' "$REPO_ROOT/install/claude.ps1" \
         || fail_with "the PowerShell launcher is missing the SANDBOX_WORKDIR override"
-    refute_file_contains "$REPO_ROOT/README.md" '| `/workspace` | bind mount'
+    refute_file_contains "$GUIDE" '| `/workspace` | bind mount'
 }
 
 @test "CLAUDE.md documents the constraints that have actually broken the build" {
@@ -323,8 +329,8 @@ dockerfiles_differ() {
     # From v1.3.0 a launch can mount extra host paths, read-only. The security
     # note that promised "no host path but $PWD" would otherwise be a false
     # claim in the section people read to decide whether to trust this.
-    assert_file_contains "$REPO_ROOT/README.md" '--sandbox-ro'
-    refute_file_contains "$REPO_ROOT/README.md" 'the one exception being the Docker socket'
+    assert_file_contains "$GUIDE" '--sandbox-ro'
+    refute_file_contains "$GUIDE" 'the one exception being the Docker socket'
     grep -qF -- '--sandbox-ro' "$REPO_ROOT/install/claude.ps1" \
         || fail_with "the PowerShell launcher never mentions --sandbox-ro"
     grep -qF -- ':ro' "$REPO_ROOT/MANUAL.md" \
@@ -335,10 +341,10 @@ dockerfiles_differ() {
     # From v1.5.0 a launch can mount extra host paths writable. The refusal of
     # home's dotfiles is the security promise; it must be stated where people
     # decide whether to use the flag.
-    assert_file_contains "$REPO_ROOT/README.md" '--sandbox-rw'
-    assert_file_contains "$REPO_ROOT/README.md" '~/AppData'
+    assert_file_contains "$GUIDE" '--sandbox-rw'
+    assert_file_contains "$GUIDE" '~/AppData'
     assert_file_contains "$REPO_ROOT/MANUAL.md" '--sandbox-rw'
-    assert_file_contains "$REPO_ROOT/WINDOWS.md" '--sandbox-rw'
+    assert_file_contains "$WINDOWS_PAGE" '--sandbox-rw'
     local f
     for f in claude.sh codex.sh claude.ps1 codex.ps1; do
         grep -qF -- '--sandbox-rw' "$REPO_ROOT/install/$f" \
@@ -352,22 +358,22 @@ dockerfiles_differ() {
     # README as well.
     local flag
     for flag in --sandbox-gpu --sandbox-no-gpu; do
-        assert_file_contains "$REPO_ROOT/README.md" "$flag"
+        assert_file_contains "$GUIDE" "$flag"
         grep -qF -- "'$flag'" "$REPO_ROOT/install/claude.ps1" \
             || fail_with "README documents $flag but the PowerShell launcher does not handle it"
     done
-    assert_file_contains "$REPO_ROOT/README.md" 'SANDBOX_NO_GPU=1'
+    assert_file_contains "$GUIDE" 'SANDBOX_NO_GPU=1'
 }
 
 @test "the docs document Apptainer as all four installers implement it" {
     # The launcher flag, the installer option that puts Apptainer in the image,
     # and the one host that needs a profile loaded by hand.
-    assert_file_contains "$REPO_ROOT/README.md" '--sandbox-apptainer'
-    assert_file_contains "$REPO_ROOT/README.md" '--with-apptainer'
-    assert_file_contains "$REPO_ROOT/README.md" 'SANDBOX_APPARMOR_PROFILE'
-    assert_file_contains "$REPO_ROOT/README.md" 'SANDBOX_APPTAINER=1'
+    assert_file_contains "$GUIDE" '--sandbox-apptainer'
+    assert_file_contains "$GUIDE" '--with-apptainer'
+    assert_file_contains "$GUIDE" 'SANDBOX_APPARMOR_PROFILE'
+    assert_file_contains "$GUIDE" 'SANDBOX_APPTAINER=1'
     assert_file_contains "$REPO_ROOT/MANUAL.md" 'seccomp-nested.json'
-    assert_file_contains "$REPO_ROOT/WINDOWS.md" '--sandbox-apptainer'
+    assert_file_contains "$WINDOWS_PAGE" '--sandbox-apptainer'
     local f
     for f in claude.sh codex.sh; do
         grep -qE -- '[[:space:]]--with-apptainer\)' "$REPO_ROOT/install/$f" \
@@ -391,9 +397,9 @@ dockerfiles_differ() {
                 'include <tunables/global>' \
                 '  userns,' \
                 'sudo apparmor_parser -r /etc/apparmor.d/sandbox-userns'; do
-        assert_file_contains "$REPO_ROOT/README.md" "$line"
+        assert_file_contains "$GUIDE" "$line"
     done
-    assert_file_contains "$REPO_ROOT/README.md" 'profile sandbox-userns flags=(unconfined) {'
+    assert_file_contains "$GUIDE" 'profile sandbox-userns flags=(unconfined) {'
     # In the launchers the name is a variable; the rest is literal.
     assert_file_contains "$REPO_ROOT/install/claude.sh" 'APPARMOR_PROFILE_DEFAULT=sandbox-userns'
     assert_file_contains "$REPO_ROOT/install/claude.sh" 'profile $APPARMOR_PROFILE_DEFAULT flags=(unconfined) {'
@@ -445,9 +451,9 @@ dockerfiles_differ() {
 
 @test "the docs document --sandbox-profile as all four launchers implement it" {
     local f
-    assert_file_contains "$REPO_ROOT/README.md" '--sandbox-profile'
-    assert_file_contains "$REPO_ROOT/README.md" 'SANDBOX_PROFILE'
-    assert_file_contains "$REPO_ROOT/WINDOWS.md" '--sandbox-profile'
+    assert_file_contains "$GUIDE" '--sandbox-profile'
+    assert_file_contains "$GUIDE" 'SANDBOX_PROFILE'
+    assert_file_contains "$WINDOWS_PAGE" '--sandbox-profile'
     for f in claude.sh codex.sh; do
         grep -qF -- '--sandbox-profile)' "$REPO_ROOT/install/$f" \
             || fail_with "the launcher in install/$f does not handle --sandbox-profile"
@@ -459,8 +465,8 @@ dockerfiles_differ() {
         grep -qF -- "'--sandbox-profile'" "$REPO_ROOT/install/$f" \
             || fail_with "the PowerShell launcher in install/$f does not handle --sandbox-profile"
     done
-    assert_file_contains "$REPO_ROOT/README.md" 'claude-profile-NAME-$USER'
-    assert_file_contains "$REPO_ROOT/README.md" 'codex-profile-NAME-$USER'
+    assert_file_contains "$GUIDE" 'claude-profile-NAME-$USER'
+    assert_file_contains "$GUIDE" 'codex-profile-NAME-$USER'
     # The hand-build reference shows the same volume, and why it is not a
     # suffix on the default one's name.
     assert_file_contains "$REPO_ROOT/MANUAL.md" 'claude-profile-work-$USER'
@@ -490,7 +496,7 @@ dockerfiles_differ() {
     for dir in $dirs; do
         grep -qF -- "'$dir'" "$REPO_ROOT/src/ps/assets/claude-sandbox.ps1" \
             || fail_with "the PowerShell launcher does not share $dir"
-        grep -qF -- "| \`$dir/\` |" "$REPO_ROOT/README.md" \
+        grep -qF -- "| \`$dir/\` |" "$GUIDE" \
             || fail_with "the README's table of shared directories omits $dir"
         grep -qF -- "volume-subpath=$dir\"" "$REPO_ROOT/MANUAL.md" \
             || fail_with "MANUAL.md does not show the mount for $dir"
@@ -501,11 +507,11 @@ dockerfiles_differ() {
 }
 
 @test "the docs say where shared memory lives, what deleting touches, and what docker it needs" {
-    assert_file_contains "$REPO_ROOT/README.md" 'A directory has one memory, whichever login opens it'
-    assert_file_contains "$REPO_ROOT/README.md" 'Deleting a profile never touches memory or history'
-    assert_file_contains "$REPO_ROOT/README.md" 'deletes them for every login'
-    assert_file_contains "$REPO_ROOT/README.md" 'Docker Engine 26 or later'
-    assert_file_contains "$REPO_ROOT/README.md" 'Codex logins share nothing'
+    assert_file_contains "$GUIDE" 'So what Claude has learned about a repository is there whichever account you open it'
+    assert_file_contains "$GUIDE" 'Deleting a profile deletes that login and its settings. For Claude Code, project memory'
+    assert_file_contains "$GUIDE" 'deleting that volume deletes them for every'
+    assert_file_contains "$GUIDE" 'Docker Engine 26 or later'
+    assert_file_contains "$GUIDE" '| Memory and session history of each project | **shared** | separate |'
     assert_file_contains "$REPO_ROOT/MANUAL.md" 'never the default volume itself'
     # The version the docs name is the one the launchers check for.
     grep -qF 'DOCKER_SUBPATH_API=1.45' "$REPO_ROOT/install/claude.sh"
@@ -515,7 +521,7 @@ dockerfiles_differ() {
 @test "listing and deleting profiles are documented, and all four launchers do both" {
     local f flag
     for flag in --sandbox-list-profiles --sandbox-delete-profile; do
-        assert_file_contains "$REPO_ROOT/README.md" "$flag"
+        assert_file_contains "$GUIDE" "$flag"
         for f in claude.sh codex.sh; do
             grep -qF -- "$flag)" "$REPO_ROOT/install/$f" || fail_with "install/$f does not handle $flag"
         done
@@ -531,7 +537,7 @@ dockerfiles_differ() {
 # --- the Apptainer runtime -----------------------------------------------------
 
 @test "the installer flag and the launcher flags of the second runtime are documented, and exist" {
-    local f="$REPO_ROOT/README.md"
+    local f="$GUIDE"
     assert_file_contains "$f" '--runtime apptainer'
     assert_file_contains "$f" '--runtime all'
     grep -qE -- '[[:space:]]--runtime[|)]' "$REPO_ROOT/install/claude.sh" || fail_with "the installer has no --runtime"
@@ -553,38 +559,37 @@ dockerfiles_differ() {
 }
 
 @test "the README says which of the two Apptainer flags is which, and that neither runtime is ever picked for you" {
-    local f="$REPO_ROOT/README.md"
+    local f="$GUIDE"
     assert_file_contains "$f" '`--sandbox-runtime=apptainer` is what the *session itself* runs under'
     assert_file_contains "$f" '`--sandbox-apptainer` lets the *agent* run Apptainer containers inside its session'
-    assert_file_contains "$f" 'Nothing ever picks Apptainer for you'
-    assert_file_contains "$f" 'never falls back to Docker'
+    assert_file_contains "$f" 'No engine named means **Docker**. The sandbox never switches by itself, in either'
     # And the launcher's own help says the same two things.
     assert_file_contains "$REPO_ROOT/src/assets/launcher-common.sh" 'It is not --sandbox-apptainer'
     assert_file_contains "$REPO_ROOT/src/assets/launcher-common.sh" 'Nothing picks it for you'
 }
 
 @test "the README describes the proxy as the proxy behaves" {
-    local f="$REPO_ROOT/README.md" proxy="$REPO_ROOT/src/assets/egress-proxy.js"
+    local f="$GUIDE" proxy="$REPO_ROOT/src/assets/egress-proxy.js"
     # The address and the variable are the launcher's.
     assert_file_contains "$f" 'http://127.0.0.1:3128'
     assert_file_contains "$f" 'SANDBOX_NETWORK=proxy'
     grep -q 'local p=http://127.0.0.1:3128' "$REPO_ROOT/src/assets/launcher-apptainer.sh"
     grep -q 'session_env_add SANDBOX_NETWORK proxy' "$REPO_ROOT/src/assets/launcher-apptainer.sh"
     # What it refuses is what the proxy's own rules are called.
-    assert_file_contains "$f" 'Plain `http://` URLs are refused'
+    assert_file_contains "$f" '| Plain `http://` URLs | refused, with a message |'
     grep -q "'Allow: CONNECT'\|Allow: CONNECT" "$proxy"
-    assert_file_contains "$f" 'loopback stays closed either way'
+    assert_file_contains "$f" 'Loopback stays closed either way'
     grep -q "own-address" "$proxy" && grep -q "loopback" "$proxy"
-    assert_file_contains "$f" 'copying one in from another machine is not supported in this release'
+    assert_file_contains "$f" 'copying one in from another machine is'
 }
 
 @test "the residual differences of the Apptainer runtime are in the README's security notes" {
-    local f="$REPO_ROOT/README.md" phrase
-    for phrase in 'Egress goes through a proxy' 'Logins are files in your home directory' \
-                  'held up by three rules where Docker has one' 'strace --seccomp-bpf' \
-                  'The hostname and `/sys` are the host' '`--sandbox-no-gpu` is refused' \
-                  '32-bit programs do not run' 'The image is read-only' 'Logins and memory are separate from Docker' \
-                  'SingularityCE is a different program and is refused by name'; do
+    local f="$GUIDE" phrase
+    for phrase in 'It has no network but [the proxy]' 'Logins are files in your home directory' \
+                  'so three rules together do what one does there' 'strace --seccomp-bpf' \
+                  'The hostname and `/sys` are the machine' '`--sandbox-no-gpu` is refused' \
+                  '32-bit programs do not run' 'The image is read-only' 'The two engines keep separate logins and memory.' \
+                  'program and is refused by name'; do
         assert_file_contains "$f" "$phrase"
     done
     # What is said to be untested is said so.
@@ -594,7 +599,7 @@ dockerfiles_differ() {
 }
 
 @test "the persistence table names the directories the Apptainer runtime actually uses" {
-    local f="$REPO_ROOT/README.md" dir
+    local f="$GUIDE" dir
     for dir in 'claude-config/' 'claude-local/' 'codex-config/' 'claude-profile-NAME/' 'codex-profile-NAME/' 'codex-bin/' 'claude-shared/'; do
         assert_file_contains "$f" "\`$dir\`"
     done
@@ -740,7 +745,7 @@ session_lacks() {
     # it also matched the profile volumes of an account whose name ends in a
     # dash and this user's name, on a Docker that both use.
     local line
-    line=$(grep -F 'docker volume ls -q | grep -E' "$REPO_ROOT/README.md") || fail_with "the line was not found in the README"
+    line=$(grep -F 'docker volume ls -q | grep -E' "$GUIDE") || fail_with "the line was not found in the README"
     line=${line#*| }
     line=${line%%#*}
     case "$line" in 'grep -E "'*'$USER\$"'*) ;; *) fail_with "not the line this test knows: $line" ;; esac
@@ -810,7 +815,7 @@ host=other.invalid'
 }
 
 @test "WINDOWS.md says what each route does with the Apptainer runtime, as the PowerShell side does it" {
-    local f="$REPO_ROOT/WINDOWS.md"
+    local f="$WINDOWS_PAGE"
     assert_file_contains "$f" '--runtime apptainer'
     assert_file_contains "$f" '-Runtime docker'
     assert_file_contains "$f" '-Runtime apptainer'
@@ -821,7 +826,7 @@ host=other.invalid'
     grep -q "'--sandbox-host-services'" "$REPO_ROOT/install/claude.ps1"
     # The message that sends someone here names this file.
     grep -q 'see WINDOWS.md' "$REPO_ROOT/src/ps/lib.ps1"
-    assert_file_contains "$REPO_ROOT/README.md" '`-Runtime` takes `docker` only'
+    assert_file_contains "$GUIDE" '`-Runtime` takes `docker` only'
 }
 
 @test "CLAUDE.md says where the Apptainer path lives and how its tests are kept honest" {
@@ -858,7 +863,7 @@ host=other.invalid'
         grep -qxF '# @include ps/shared.ps1' "$REPO_ROOT/$f" || fail_with "$f does not take in the shared rules, and with them the version"
         ! grep -qE 'MinPowerShell[[:space:]]*=' "$REPO_ROOT/$f" || fail_with "$f sets a version of its own beside the shared $v"
     done
-    for f in src/ps/assets/claude-sandbox.cmd src/ps/assets/codex-sandbox.cmd README.md WINDOWS.md; do
+    for f in src/ps/assets/claude-sandbox.cmd src/ps/assets/codex-sandbox.cmd README.md WINDOWS.md docs/get-started/install.md docs/reference/windows.md; do
         grep -qF "PowerShell $v or later" "$REPO_ROOT/$f" || fail_with "$f does not say PowerShell $v or later"
     done
 }
@@ -895,4 +900,27 @@ host=other.invalid'
     export SANDBOX_STATE_DIR=/somewhere/real BIN_DIR=/somewhere/real SRC_DIR=/somewhere/real
     common_setup
     [ -z "${SANDBOX_STATE_DIR:-}${BIN_DIR:-}${SRC_DIR:-}" ] || fail_with "the suite keeps them"
+}
+
+@test "the site's figures exist, are used, and have only colours that follow the reader's light or dark setting" {
+    # A colour that is not in the palette stops the site's build; one that is
+    # in the palette and not in the stylesheet would be drawn black.
+    local dir="$REPO_ROOT/docs/figures" f name colour n=0
+    for name in $(sed -n 's/^```{figure-svg} //p' "$GUIDE"); do
+        [ -f "$dir/$name.svg" ] || fail_with "a page shows the figure $name, which is not there"
+    done
+    for f in "$dir"/*.svg; do
+        n=$((n + 1)); name=${f##*/}; name=${name%.svg}
+        grep -qxF '```{figure-svg} '"$name" "$GUIDE" || fail_with "no page shows $name.svg"
+        grep -q '<title>' "$f" && grep -q '<desc>' "$f" || fail_with "$name.svg says nothing to somebody who cannot see it"
+        for colour in $(grep -oE '#[0-9A-Fa-f]{6}' "$f" | sort -u); do
+            grep -qF "[\"$colour\"" "$dir/palette.json" || fail_with "$name.svg has $colour, which is not in palette.json"
+        done
+    done
+    [ "$n" -gt 5 ] || fail_with "looked at $n figures; the test proves nothing"
+    for name in $(sed -n 's/^  "\([a-z-]*\)":.*/\1/p' "$dir/palette.json"); do
+        # Light, dark by the system's setting, dark by the page's switch.
+        [ "$(grep -c -- "--fig-$name: #" "$REPO_ROOT/docs/_static/site.css")" -eq 3 ] \
+            || fail_with "site.css does not set --fig-$name three times"
+    done
 }

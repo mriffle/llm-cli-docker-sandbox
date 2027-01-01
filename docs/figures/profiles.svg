@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 414">
+  <title>Two Claude Code logins with shared resources</title>
+  <desc>Default and work have separate accounts and settings. Both logins use the same Claude Code program and the same memory for each project.</desc>
+  <rect width="960" height="414" rx="20" fill="#F6F8FB"/>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" text-anchor="middle" fill="#1F2A44" stroke-linecap="round" stroke-linejoin="round" stroke-width="3">
+    <g transform="translate(262 98)">
+      <rect x="-158" y="-59" width="316" height="138" rx="16" fill="#FFFFFF" stroke="#1F2A44"/>
+      <rect x="-21" y="-65" width="42" height="12" rx="6" fill="#C3CCDA" stroke="#1F2A44"/>
+      <circle cx="-91" cy="12" r="45" fill="#F6F8FB"/>
+      <circle cx="-91" cy="1" r="14" fill="#FFFFFF" stroke="#1F2A44"/>
+      <path d="M-118 37 C-117 10 -65 10 -64 37Z" fill="#FFFFFF" stroke="#1F2A44"/>
+      <g font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace">
+        <text x="45" y="-16" font-size="22" font-weight="700" fill="#1F2A44">default</text>
+      </g>
+      <path d="M-12 10 H102 M-12 29 H102" fill="none" stroke="#56637C"/>
+      <circle cx="15" cy="10" r="6" fill="#FFFFFF" stroke="#1F2A44"/>
+      <circle cx="84" cy="29" r="6" fill="#FFFFFF" stroke="#1F2A44"/>
+      <text x="38" y="60" font-size="17" font-weight="400" fill="#56637C">Account &amp; settings</text>
+    </g>
+    <g transform="translate(698 98)">
+      <rect x="-158" y="-59" width="316" height="138" rx="16" fill="#FFFFFF" stroke="#1F2A44"/>
+      <rect x="-21" y="-65" width="42" height="12" rx="6" fill="#C3CCDA" stroke="#1F2A44"/>
+      <circle cx="-91" cy="12" r="45" fill="#F6F8FB"/>
+      <circle cx="-91" cy="1" r="14" fill="#FFFFFF" stroke="#1F2A44"/>
+      <path d="M-118 37 C-117 10 -65 10 -64 37Z" fill="#FFFFFF" stroke="#1F2A44"/>
+      <g font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace">
+        <text x="45" y="-16" font-size="22" font-weight="700" fill="#1F2A44">work</text>
+      </g>
+      <path d="M-12 10 H102 M-12 29 H102" fill="none" stroke="#56637C"/>
+      <circle cx="74" cy="10" r="6" fill="#FFFFFF" stroke="#1F2A44"/>
+      <circle cx="32" cy="29" r="6" fill="#FFFFFF" stroke="#1F2A44"/>
+      <text x="38" y="60" font-size="17" font-weight="400" fill="#56637C">Account &amp; settings</text>
+    </g>
+    <path d="M262 178 V201 Q262 224 285 224H675 Q698 224 698 201V178 M480 224V263" fill="none" stroke="#56637C"/>
+    <circle cx="262" cy="180" r="5" fill="#56637C"/>
+    <circle cx="698" cy="180" r="5" fill="#56637C"/>
+    <rect x="415" y="203" width="130" height="42" rx="21" fill="#1F2A44"/>
+    <text x="480" y="231" font-size="20" font-weight="700" fill="#FFFFFF">Shared</text>
+    <rect x="84" y="264" width="792" height="119" rx="20" fill="#FFFFFF" stroke="#C3CCDA" stroke-width="2"/>
+    <g transform="translate(160 324) scale(1.02)">
+      <path d="M-30 16V-18Q-30 -23 -25 -23H-11Q-8 -23 -5 -20L0 -15H23Q28 -15 28 -10V16Z" fill="#F6F8FB" stroke="#1F2A44"/>
+      <path d="M-30 -5Q-30 -9 -25 -9H27Q32 -9 31 -4L27 18Q26 23 21 23H-23Q-28 23 -29 18Z" fill="#F6F8FB" stroke="#1F2A44"/>
+    </g>
+    <g transform="translate(182 336) scale(0.68)">
+      <rect x="-20" y="-25" width="42" height="51" rx="5" fill="#FFFFFF" stroke="#1F2A44"/>
+      <path d="M-11 -25V26M-1 -12H12M-1 -4H8" fill="none" stroke="#1F2A44"/>
+      <path d="M2 25V12H14V25L8 21Z" fill="#F6F8FB" stroke="#1F2A44"/>
+    </g>
+    <text x="330" y="331" font-size="21" font-weight="700" fill="#1F2A44">Project memory</text>
+    <g transform="translate(541 323) scale(1.03)">
+      <rect x="-29" y="-23" width="58" height="46" rx="6" fill="#FFFFFF" stroke="#1F2A44"/>
+      <path d="M-29 -11H29M-16 0l7 6 -7 6 M0 12H12" fill="none" stroke="#1F2A44"/>
+      <circle cx="-21" cy="-17" r="2" fill="#1F2A44"/>
+      <circle cx="-14" cy="-17" r="2" fill="#1F2A44"/>
+    </g>
+    <text x="711" y="320" font-size="21" font-weight="700" fill="#1F2A44">Claude Code</text>
+    <text x="711" y="349" font-size="18" font-weight="400" fill="#56637C">Program</text>
+  </g>
+</svg>

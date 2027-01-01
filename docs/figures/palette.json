@@ -1,0 +1,17 @@
+{
+  "ink":         ["#1F2A44", "#E8ECF4", "main text, strong outlines"],
+  "muted":       ["#56637C", "#AAB5C9", "secondary text"],
+  "line":        ["#C3CCDA", "#475369", "quiet outlines, connectors that do not matter much"],
+  "paper":       ["#F6F8FB", "#171C27", "the figure's own background"],
+  "card":        ["#FFFFFF", "#222A3A", "cards on the paper; also text and icons on a solid colour"],
+  "teal":        ["#0F766E", "#2DD4BF", "the sandbox"],
+  "teal-soft":   ["#DCF3F0", "#143C3A", "fill inside the sandbox"],
+  "blue":        ["#2459C8", "#86AEFF", "Docker"],
+  "blue-soft":   ["#E2EBFD", "#1E3058", "Docker, fill"],
+  "purple":      ["#6D3FC4", "#BDA1FF", "Apptainer"],
+  "purple-soft": ["#ECE5FB", "#33275A", "Apptainer, fill"],
+  "amber":       ["#A65305", "#FBBF4A", "take care"],
+  "amber-soft":  ["#FCEFD8", "#46340F", "take care, fill"],
+  "red":         ["#B3261E", "#FF8F80", "blocked, refused"],
+  "red-soft":    ["#FBE5E2", "#4B2421", "blocked, fill"]
+}

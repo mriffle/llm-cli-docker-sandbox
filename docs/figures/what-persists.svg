@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 424">
+  <title>What survives session exit?</title>
+  <desc>Your project, login and settings, project memory and history, and the program remain. Global packages in the session home, temporary files and caches are discarded.</desc>
+  <rect width="960" height="424" rx="20" fill="#F6F8FB"/>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" text-anchor="middle" fill="#1F2A44" stroke-linecap="round" stroke-linejoin="round" stroke-width="3">
+    <rect x="28" y="65" width="196" height="294" rx="22" fill="#DCF3F0" stroke="#0F766E" stroke-width="3.5"/>
+    <g transform="translate(126 154) scale(1.32)">
+      <path d="M0 -17V-30" fill="none" stroke="#0F766E" stroke-width="4"/>
+      <circle cx="0" cy="-31" r="5" fill="#0F766E"/>
+      <rect x="-38" y="-6" width="76" height="21" rx="7" fill="#0F766E"/>
+      <rect x="-31" y="-20" width="62" height="48" rx="15" fill="#0F766E"/>
+      <rect x="-24" y="-12" width="48" height="32" rx="11" fill="#FFFFFF"/>
+      <path d="M-10 0v7M10 0v7" fill="none" stroke="#0F766E" stroke-width="5"/>
+    </g>
+    <text x="126" y="246" font-size="22" font-weight="700" fill="#0F766E">Session</text>
+    <text x="126" y="273" font-size="22" font-weight="700" fill="#0F766E">ends</text>
+    <g transform="translate(226 207)">
+      <rect x="-27" y="-44" width="51" height="86" rx="0" fill="#FFFFFF"/>
+      <path d="M-27 42V-44H24V-14 M24 14V42" fill="none" stroke="#1F2A44" stroke-width="3.5"/>
+      <path d="M-27 -44 -6 -35V52L-27 42Z" fill="#C3CCDA" stroke="#1F2A44" stroke-width="3.5"/>
+      <circle cx="-13" cy="7" r="2.5" fill="#1F2A44"/>
+    </g>
+    <path d="M234 207H279 Q302 207 302 184V126 Q302 103 325 103H357" fill="none" stroke="#0F766E" stroke-width="3.5"/>
+    <g transform="translate(357 103)">
+      <path d="M-11 -9 0 0 -11 9" fill="none" stroke="#0F766E" stroke-width="3.5"/>
+    </g>
+    <path d="M279 207Q302 207 302 230V281 Q302 304 325 304H356" fill="none" stroke="#56637C" stroke-width="3.5"/>
+    <g transform="translate(356 304)">
+      <path d="M-11 -9 0 0 -11 9" fill="none" stroke="#56637C" stroke-width="3.5"/>
+    </g>
+    <text x="648" y="48" font-size="23" font-weight="700" fill="#0F766E">Kept</text>
+    <g transform="translate(420 103) scale(0.98)">
+      <path d="M-30 16V-18Q-30 -23 -25 -23H-11Q-8 -23 -5 -20L0 -15H23Q28 -15 28 -10V16Z" fill="#FFFFFF" stroke="#1F2A44"/>
+      <rect x="-21" y="-18" width="42" height="29" rx="3" fill="#FFFFFF" stroke="#1F2A44" stroke-width="2"/>
+      <path d="M-30 -5Q-30 -9 -25 -9H27Q32 -9 31 -4L27 18Q26 23 21 23H-23Q-28 23 -29 18Z" fill="#FFFFFF" stroke="#1F2A44"/>
+      <path d="M-9 1 -15 7 -9 13M9 1 15 7 9 13M3 -1 -3 15" fill="none" stroke="#1F2A44" stroke-width="2.5"/>
+    </g>
+    <circle cx="448" cy="122" r="16" fill="#F6F8FB"/>
+    <g transform="translate(448 122) scale(0.84)">
+      <circle cx="0" cy="0" r="15" fill="#0F766E"/>
+      <path d="M-7 0 -2 5 7 -5" fill="none" stroke="#FFFFFF" stroke-width="3.5"/>
+    </g>
+    <text x="420" y="165" font-size="18" font-weight="700" fill="#1F2A44">Project</text>
+    <g transform="translate(553 103) scale(0.98)">
+      <rect x="-31" y="-22" width="62" height="44" rx="6" fill="#FFFFFF" stroke="#1F2A44"/>
+      <circle cx="-13" cy="-6" r="6" fill="#FFFFFF" stroke="#1F2A44"/>
+      <path d="M-23 12Q-22 2 -13 2Q-4 2 -3 12Z" fill="#FFFFFF" stroke="#1F2A44"/>
+      <path d="M6 -6H21 M6 6H21" fill="none" stroke="#1F2A44"/>
+      <circle cx="17" cy="-6" r="3" fill="#FFFFFF" stroke="#1F2A44"/>
+      <circle cx="10" cy="6" r="3" fill="#FFFFFF" stroke="#1F2A44"/>
+    </g>
+    <circle cx="581" cy="122" r="16" fill="#F6F8FB"/>
+    <g transform="translate(581 122) scale(0.84)">
+      <circle cx="0" cy="0" r="15" fill="#0F766E"/>
+      <path d="M-7 0 -2 5 7 -5" fill="none" stroke="#FFFFFF" stroke-width="3.5"/>
+    </g>
+    <text x="553" y="165" font-size="18" font-weight="700" fill="#1F2A44">Login &amp;</text>
+    <text x="553" y="189" font-size="18" font-weight="700" fill="#1F2A44">settings</text>
+    <g transform="translate(719 103) scale(0.98)">
+      <rect x="-20" y="-25" width="42" height="51" rx="5" fill="#FFFFFF" stroke="#1F2A44"/>
+      <path d="M-11 -25V26M-1 -12H12M-1 -4H8" fill="none" stroke="#1F2A44"/>
+      <path d="M2 25V12H14V25L8 21Z" fill="#F6F8FB" stroke="#1F2A44"/>
+    </g>
+    <circle cx="747" cy="122" r="16" fill="#F6F8FB"/>
+    <g transform="translate(747 122) scale(0.84)">
+      <circle cx="0" cy="0" r="15" fill="#0F766E"/>
+      <path d="M-7 0 -2 5 7 -5" fill="none" stroke="#FFFFFF" stroke-width="3.5"/>
+    </g>
+    <text x="719" y="165" font-size="18" font-weight="700" fill="#1F2A44">Project memory</text>
+    <text x="719" y="189" font-size="18" font-weight="700" fill="#1F2A44">&amp; history</text>
+    <g transform="translate(879 103) scale(0.98)">
+      <rect x="-29" y="-23" width="58" height="46" rx="6" fill="#FFFFFF" stroke="#1F2A44"/>
+      <path d="M-29 -11H29M-16 0l7 6 -7 6 M0 12H12" fill="none" stroke="#1F2A44"/>
+      <circle cx="-21" cy="-17" r="2" fill="#1F2A44"/>
+      <circle cx="-14" cy="-17" r="2" fill="#1F2A44"/>
+    </g>
+    <circle cx="907" cy="122" r="16" fill="#F6F8FB"/>
+    <g transform="translate(907 122) scale(0.84)">
+      <circle cx="0" cy="0" r="15" fill="#0F766E"/>
+      <path d="M-7 0 -2 5 7 -5" fill="none" stroke="#FFFFFF" stroke-width="3.5"/>
+    </g>
+    <text x="879" y="165" font-size="18" font-weight="700" fill="#1F2A44">Agent</text>
+    <text x="879" y="189" font-size="18" font-weight="700" fill="#1F2A44">program</text>
+    <path d="M381 219H913" fill="none" stroke="#C3CCDA" stroke-width="2"/>
+    <text x="673" y="265" font-size="23" font-weight="700" fill="#56637C">Discarded</text>
+    <g transform="translate(574 256) scale(0.65)">
+      <path d="M-21 -14H21L18 21Q18 26 12 26H-12Q-18 26 -18 21Z" fill="#FFFFFF" stroke="#56637C"/>
+      <path d="M-25 -14H25 M-8 -14V-21H8V-14 M-7 -3V15M7 -3V15" fill="none" stroke="#56637C"/>
+    </g>
+    <g transform="translate(457 319) scale(0.93)">
+      <path d="M-25 -14 0 -27 25 -14V14L0 27 -25 14Z" fill="#FFFFFF" stroke="#56637C"/>
+      <path d="M-25 -14 0 -1 25 -14 M0 -1V27 M-13 -20 12 -7 V1" fill="none" stroke="#56637C"/>
+    </g>
+    <g transform="translate(648 319) scale(0.9)">
+      <path d="M-30 16V-18Q-30 -23 -25 -23H-11Q-8 -23 -5 -20L0 -15H23Q28 -15 28 -10V16Z" fill="#FFFFFF" stroke="#56637C"/>
+      <path d="M-30 -5Q-30 -9 -25 -9H27Q32 -9 31 -4L27 18Q26 23 21 23H-23Q-28 23 -29 18Z" fill="#FFFFFF" stroke="#56637C"/>
+    </g>
+    <g transform="translate(839 319)">
+      <path d="M-22 -16C-22 -27 22 -27 22 -16V16C22 27 -22 27 -22 16Z" fill="#FFFFFF" stroke="#56637C"/>
+      <path d="M-22 -16 C-22 -5 22 -5 22 -16M-22 0C-22 11 22 11 22 0" fill="none" stroke="#56637C"/>
+    </g>
+    <text x="457" y="372" font-size="18" font-weight="400" fill="#1F2A44">Session packages</text>
+    <g font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace">
+      <text x="457" y="397" font-size="17" font-weight="700" fill="#56637C">npm install -g</text>
+    </g>
+    <g font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace">
+      <text x="648" y="372" font-size="18" font-weight="700" fill="#1F2A44">/tmp</text>
+    </g>
+    <text x="839" y="372" font-size="18" font-weight="400" fill="#1F2A44">Caches</text>
+  </g>
+</svg>
