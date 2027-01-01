@@ -627,6 +627,10 @@ function Install-AssetIfAbsent {
         Info "keeping your $(Split-Path -Leaf $Path)"
         return 'kept'
     }
+    if ((Test-Path -LiteralPath $Path -PathType Leaf) -and (Get-FileSha $Path) -ne (Get-AssetSha $Content)) {
+        $bak = Backup-File $Path
+        Warn "$Path was modified locally — your version is saved as $(Split-Path -Leaf $bak)"
+    }
     Write-AtomicText $Path $Content
     Ok "wrote $Path"
     return 'created'

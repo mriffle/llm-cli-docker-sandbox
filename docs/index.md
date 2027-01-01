@@ -203,8 +203,7 @@ explained? [Your first session](get-started/first-session.md).
 :class: warning
 
 The agent can change anything in the directory you start it in, and it can reach the
-internet. Start it in a project and never in your home directory, open projects you
-trust, and commit your work first.
+internet. Start it in a project, open projects you trust, and commit your work first.
 [What is and is not protected](understand/security.md)
 :::
 

@@ -3810,3 +3810,64 @@ shim_ends_the_run_at() {
     container_env_has "SANDBOX_GIT_USER=ada"
     container_env_has "SANDBOX_GIT_TOKEN=pw"
 }
+
+# --- a session without a terminal, and in the home directory ------------------
+
+@test "ps: docker is asked for a terminal only where there is one on both sides" {
+    ps_install claude
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    local case want got
+    for case in '0 1|run -it --rm' '|run -i --rm' '1|run -i --rm' '0|run --rm --init'; do
+        want=${case#*|}
+        : > "$FAKE_DOCKER_LOG"
+        SANDBOX_FAKE_TERMINALS=${case%%|*} run "$PWSH" -NoProfile -File "$LAUNCHER" -p hello
+        assert_success
+        got=$(grep -- '--init' "$FAKE_DOCKER_LOG")
+        case "$got" in "docker $want"*) ;; *) fail_with "with terminals at \"${case%%|*}\": $got" ;; esac
+    done
+    # And with the question asked of the process itself.
+    unset SANDBOX_FAKE_TERMINALS
+    : > "$FAKE_DOCKER_LOG"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" -p hello < /dev/null
+    assert_success
+    assert_docker_ran 'docker run -i --rm --init'
+}
+
+@test "ps: a session is not started in the home directory, nor above it, but where it is asked for" {
+    ps_install claude
+    : > "$FAKE_DOCKER_LOG"
+    cd "$HOME"
+    run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_failure
+    assert_output_contains 'is your home directory, and the agent would get everything in it'
+    cd "$TESTDIR"
+    run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_failure
+    assert_output_contains 'contains your home directory'
+    refute_docker_ran 'docker run'
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_output_contains 'project mount       REFUSED'
+    cd "$HOME"
+    SANDBOX_ALLOW_HOME=0 run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_failure
+    SANDBOX_ALLOW_HOME=1 run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+    mkdir -p "$HOME/code"; cd "$HOME/code"
+    run "$PWSH" -NoProfile -File "$LAUNCHER"
+    assert_success
+}
+
+@test "ps: -Force keeps a copy of Codex's settings, beside the Dockerfile and in the login" {
+    local cfg="$HOME/codex-sandbox/config.toml"
+    ps_install codex
+    printf 'approval_policy = "on-request"\n' > "$cfg"
+    FAKE_DOCKER_CONFIG_EDITED=1 ps_install codex -Force
+    assert_success
+    assert_output_contains 'your version is saved as config.toml.bak.'
+    grep -qx 'approval_policy = "on-request"' "$cfg".bak.* || fail_with "no copy of the edited settings"
+    assert_output_contains 'the settings in codex-config-testuser were modified'
+    : > "$FAKE_DOCKER_LOG"
+    FAKE_DOCKER_CONFIG_KEEP_RC=1 ps_install codex -Force
+    assert_output_contains 'so they are left as they are'
+    refute_docker_ran ' cp /src/config.toml /cfg/config.toml'
+}

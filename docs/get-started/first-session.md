@@ -3,8 +3,8 @@
 :::{admonition} Before you start
 :class: warning
 
-- **Start in the project, never in your home directory.** The agent gets the whole
-  directory you start in, hidden files included.
+- **Start in the project.** The agent gets the whole directory you start in, hidden files
+  included. In your home directory the sandbox will not start.
 - **Open a project you trust.** Text in a repository can mislead an agent.
 - **Commit your work.** The agent can change and delete anything in the project.
 - **The internet is open.** What the agent can read, it could send somewhere.

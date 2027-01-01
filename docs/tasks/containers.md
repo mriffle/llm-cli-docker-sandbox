@@ -27,8 +27,6 @@ claude-sandbox --sandbox-docker --dangerously-skip-permissions
 Whoever can use Docker can start a container that reads and changes any file on the
 computer. You could do that already; now the agent can. Use it only for projects that
 need it. The launcher warns you every time.
-[Rootless Docker](https://docs.docker.com/engine/security/rootless/) limits the damage
-to your own account.
 :::
 
 - **Mount only what is in the project.** `docker run -v "$PWD:/app"` works. A path that

@@ -73,6 +73,25 @@ volume_has_config() {
     docker run --rm --user 0:0 -v "$1:/cfg" "$2" test -f /cfg/config.toml >/dev/null 2>&1
 }
 
+# Before --force puts the shipped settings into a login that has its own: a copy
+# of those beside them, where they are not the shipped ones already. Without
+# the copy they are not replaced.
+keep_volume_config() {
+    local stamp out
+    stamp=$(timestamp)
+    # shellcheck disable=SC2016  # for the shell in the container
+    if ! out=$(docker run --rm --user 0:0 \
+        -v "$1:/cfg" -v "$SRC_DIR/config.toml:/src/config.toml:ro" \
+        "$2" sh -c 'test ! -f /cfg/config.toml || cmp -s /cfg/config.toml /src/config.toml || { cp -p /cfg/config.toml "/cfg/config.toml.bak.$1" && echo saved; }' \
+        sh "$stamp" 2>/dev/null); then
+        warn "could not keep a copy of the settings in $1, so they are left as they are"
+        return 1
+    fi
+    case "$out" in
+        *saved*) warn "the settings in $1 were modified — yours are saved beside them, as ~/.codex/config.toml.bak.$stamp in a session" ;;
+    esac
+}
+
 agent_post_build() {
     local vol helper
     vol="codex-config-$(sandbox_user)"
@@ -84,6 +103,11 @@ agent_post_build() {
     fi
 
     step "Seeding config.toml into $vol"
+    # Not "if it has one": a question that fails is no answer, and the settings
+    # would be replaced without a copy.
+    if [ -n "${FORCE:-}" ]; then
+        keep_volume_config "$vol" "$helper" || return 0
+    fi
     if [ -n "${FORCE:-}" ] || ! volume_has_config "$vol" "$helper"; then
         if docker run --rm --user 0:0 \
             -v "$vol:/cfg" \
@@ -119,13 +143,23 @@ agent_post_build() {
 # given its name with link(2), which fails on a name that is taken, whatever
 # has taken it. `ln -n`, or a link to a directory would be entered.
 agent_apptainer_post_build() {
-    local state dir dest tmp
+    local state dir dest tmp bak
     state=$(apptainer_state_dir)
     dir="$state/codex-config"
     dest="$dir/config.toml"
     if [ -f "$dest" ] && [ -z "${FORCE:-}" ]; then
         info "config.toml already present in $dir — left alone"
         return 0
+    fi
+    # A copy of what is replaced, by link(2) again and for the same reason. Not of
+    # a link: what it leads to stays where it is, and may be no settings at all.
+    if [ -f "$dest" ] && [ ! -L "$dest" ] && ! cmp -s "$dest" "$SRC_DIR/config.toml"; then
+        bak="$dest.bak.$(timestamp)"
+        if ! ln -n "$dest" "$bak" 2>/dev/null; then
+            warn "could not keep a copy of $dest, so it is left as it is"
+            return 0
+        fi
+        warn "$dest was modified — your version is saved as $(basename "$bak")"
     fi
     tmp="$state/.codex-config.toml.$$"
     if cp "$SRC_DIR/config.toml" "$tmp" 2>/dev/null \

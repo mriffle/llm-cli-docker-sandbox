@@ -73,6 +73,7 @@ over its variable.
 | `SANDBOX_APPARMOR_PROFILE=NAME` | With `--sandbox-apptainer`: the AppArmor profile to use, in place of `sandbox-userns` |
 | `SANDBOX_HOST_SERVICES=1` | Same as `--sandbox-host-services` |
 | `SANDBOX_WORKDIR=/workspace` | Mount the project at this fixed path. [Every project run this way shares one memory](../understand/how-it-works.md#your-project-keeps-its-own-path) |
+| `SANDBOX_ALLOW_HOME=1` | Start in your home directory, or above it, all the same. **The agent gets everything in it**, SSH keys and logins included |
 | `SANDBOX_NO_UPDATE_CHECK=1` | Never look for a newer sandbox |
 | `SANDBOX_SESSION_DIR=DIR` | Apptainer: keep a session's temporary home and `/tmp` under this absolute path |
 | `SANDBOX_APPTAINER_TMPDIR=DIR` | Apptainer, at install: a local directory with a few GB free to build the image in |
@@ -95,7 +96,7 @@ claude-sandbox --sandbox-upgrade --with-apptainer
 | --- | --- | --- |
 | `--runtime NAME` | `-Runtime` | Set up `docker` (the default), `apptainer`, or `all`. `-Runtime` takes `docker` only |
 | `--check` | `-Check` | Report what is installed and whether it is current. Changes nothing |
-| `--force` | `-Force` | Reinstall and rebuild, even when all looks current. Puts files you have changed back as shipped |
+| `--force` | `-Force` | Reinstall and rebuild, even when all looks current. Puts files you have changed back as shipped, and keeps your versions as `.bak` files |
 | `--with-apptainer` | `-WithApptainer` | Put Apptainer *in* the image, for `--sandbox-apptainer`. Remembered |
 | `--without-apptainer` | `-WithoutApptainer` | Take it out again |
 | `--uninstall` | `-Uninstall` | Remove the launcher and the image. Keeps your logins |

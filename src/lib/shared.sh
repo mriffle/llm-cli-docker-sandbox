@@ -219,3 +219,13 @@ kept_beside() {
     done
     return 1
 }
+
+# True when what `docker info` printed, $1, is of a rootless Docker: it has a line
+# of its own for that under "Security Options". There the user is root in a
+# container, and the user ID that the image is built with, the user's own, is
+# somebody else's: a session can write to none of the user's files. Measured on
+# 29.10.
+docker_rootless() {
+    case "$1" in *rootless*) ;; *) return 1 ;; esac
+    printf '%s\n' "$1" | grep -qx '[[:space:]]*rootless[[:space:]]*'
+}

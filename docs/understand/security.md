@@ -31,8 +31,9 @@ worst it can with what it has.
 
 ## Five habits
 
-1. **Start in the project itself**, never in your home directory or a directory above many
-   projects: whatever is below the place you start in is the agent's.
+1. **Start in the project itself**, not in a directory above many projects: whatever is
+   below the place you start in is the agent's. (In your home directory, or above it, the
+   sandbox refuses to start.)
 2. **Open only projects you trust**, and commit before you start.
 3. **Share data, not secrets.** Read-only files can still be sent away.
 4. **Add an option when a task needs it**, not for good.

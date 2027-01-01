@@ -148,7 +148,8 @@ teardown() { common_teardown; }
     done
     # A project at a path the container needs falls back, saying so; one
     # under a system directory mirrors.
-    for v in /etc /home/agent /home/agent/proj /opt /; do
+    # (Not `/`: it contains the home directory, and is refused now.)
+    for v in /etc /home/agent /home/agent/proj /opt; do
         SANDBOX_FAKE_PWD="$v" same claude
         grep -qxF -- "$v:/workspace" "$FAKE_DOCKER_ARGV" || fail_with "a project at $v did not fall back"
     done

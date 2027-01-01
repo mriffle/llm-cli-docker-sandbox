@@ -252,7 +252,7 @@ they arrive above a launcher's last line and inside an installer. In bash:
 `APPTAINER_MIN`, `APPTAINER_FLAGS`, `apptainer_version`,
 `singularity_version`, `sidecar_get`, `probe_field`, `sif_path`,
 `mode_private`, `path_mode`, `own_dir`, `host_arch`, `apptainer_probe_script`,
-`profile_valid`, `path_within`, `link_trail`, `kept_beside`. In PowerShell: `Get-SandboxUser`, `Get-NameHash`,
+`profile_valid`, `path_within`, `link_trail`, `kept_beside`, `docker_rootless`. In PowerShell: `Get-SandboxUser`, `Get-NameHash`,
 `Get-VolumeUser`, `Get-ImageUser`, `Compare-SandboxVersion`,
 `Get-PowerShellVersion`, `Get-PwshVersion`, `MinPowerShell`,
 `Get-BatchFile`, `Test-ProfileName`. **A rule that both sides need goes
@@ -283,7 +283,7 @@ beside the one in the bash file:
 
 | bash | PowerShell |
 |---|---|
-| `workdir_refusal`, `host_workdir`, `container_workdir`, `reserved_container_path` | `Get-WorkdirRefusal`, `Get-HostWorkdir`, `Get-ContainerWorkdir`, `Test-ReservedContainerPath` |
+| `workdir_refusal`, `home_refusal`, `docker_tty_args`, `host_workdir`, `container_workdir`, `reserved_container_path` | `Get-WorkdirRefusal`, `Get-HomeRefusal`, `Get-TtyArgs`, `Get-HostWorkdir`, `Get-ContainerWorkdir`, `Test-ReservedContainerPath` |
 | `resolve_host_path`, `host_mount_check`, `host_mount_note`, `host_mount_args` | `Resolve-HostPath` and `Resolve-LinkPath`, `Get-HostMountReason`, `Get-HostMountNote`, `Get-HostMountArgs` |
 | `git_url_host`, `git_url_user`, `git_find_hosts`, `git_cred_settings`, `git_host_fill` (with `git_knows`, `git_asks_alike`), `git_repo_passed`, `git_repo_note`, `git_session_env` | `Get-GitUrlHost`, `Get-GitUrlUser`, `Get-GitOriginHosts`, `Get-GitCredentialSettings`, `Get-GitCredential` (with `Get-GitCredentialView`, `Get-GitAskDir`), `Get-GitRepoPassedOver`, `Write-GitRepoHelperNote`, `Get-GitEnvArgs` |
 | `profile_valid`, `config_volume_name`, `profile_names`, `ensure_profile_volume`, `agent_profile_prepare`, `list_profiles`, `delete_profile` | `Test-ProfileName`, `Get-ConfigVolumeName`, `Get-ProfileNames`, `Assert-ProfileVolume`, `Initialize-AgentProfile`, `Show-Profiles`, `Remove-Profile` |
@@ -1398,6 +1398,22 @@ beside the one in the bash file:
   taken out of the launcher's messages a round earlier. Before a message
   recommends a flag, read everything the flag does. And the lines that say
   the way out go through `warn_more`, not `say`, which `--quiet` shuts.
+- **`docker run -t` needs a terminal on the other side, and a script has none.**
+  The launcher always said `-it`, so a session could not be started from a
+  pipe, cron or CI, and one with its output in a file wrote a carriage return
+  at each line's end. It was known from the first review and nobody saw it in
+  the tests: the stand-in takes any option. `docker_tty_args` asks the two
+  descriptors. `common_setup` sets `SANDBOX_FAKE_TERMINALS='0 1'`, so a test
+  of anything else is at a terminal; `tests/e2e/upgrade.bats` asks the real one.
+- **The project mount is the one mount nobody had to ask for, and it had no
+  refusal.** `--sandbox-rw ~` was refused, and a session started in `~` was
+  given it. `home_refusal` / `Get-HomeRefusal`, for both runtimes, before a
+  tmux session exists, and doctor asks it too.
+- **Under rootless Docker the host's user ID is not the host's user.** The
+  image is built with it so that the project can be written, and there it is
+  a subordinate ID: nothing of the user's can be written. The docs and the
+  installer recommended such a Docker up to v1.10.0, and nobody had run one
+  (`docker:dind-rootless` is one). Try what you recommend.
 - **Two empty strings are equal.** `[ "$latest" != "$current" ] || return`
   skipped the Codex install when the registry could not be reached and
   nothing was installed yet: both were empty. Test for "nothing installed"

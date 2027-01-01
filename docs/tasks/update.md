@@ -25,7 +25,8 @@ claude-sandbox --sandbox-doctor
   `SANDBOX_RUNTIME=apptainer` set or put `--sandbox-runtime=apptainer` before it. The
   plain install command means Docker; add `--runtime apptainer` to it.
 - **Files you changed** are saved as `<file>.bak.<timestamp>` before they are replaced.
-  A Codex `config.toml` that you changed is left alone.
+  A Codex `config.toml` that you changed is left alone, except with `--force`, which
+  saves yours in the same way.
 - **Windows PowerShell, from v1.8.1 or earlier:** upgrade once with nothing after
   `--sandbox-upgrade`.
 - **To stop the daily check**, set `SANDBOX_NO_UPDATE_CHECK=1`. It never holds up a

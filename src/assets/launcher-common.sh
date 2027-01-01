@@ -294,6 +294,26 @@ workdir_refusal() {
     fi
 }
 
+# Why a session may not start in this directory, or nothing when it may. The
+# agent gets the whole directory it is started in, writable: started in the
+# home directory, or above it, that is the ssh keys, every login and every
+# project, which is all that the sandbox is there to keep from it. It is an easy
+# mistake, since a new terminal opens there.
+home_refusal() {
+    local home src what
+    # 1 and nothing else: a protection is not to go because somebody wrote 0.
+    [ "${SANDBOX_ALLOW_HOME:-}" != 1 ] || return 0
+    home=$(resolve_host_path "${HOME:-}") || return 0
+    src=$(host_workdir)
+    path_within "$home" "$src" || return 0
+    # Under Apptainer that is refused already where the logins are kept in the
+    # home directory, as they mostly are, and nothing overrides it.
+    if [ "$RUNTIME" = apptainer ] && [ -n "$(apptainer_mount_refusal "$src")" ]; then return 0; fi
+    what="contains your home directory"
+    [ "$src" != "$home" ] || what="is your home directory"
+    printf '%s %s, and the agent would get everything in it, ssh keys and logins included. Start in a project instead (SANDBOX_ALLOW_HOME=1 overrides this)' "$src" "$what"
+}
+
 container_workdir() {
     local p
     if [ -n "${SANDBOX_WORKDIR:-}" ]; then printf '%s' "$SANDBOX_WORKDIR"; return; fi
@@ -1399,6 +1419,31 @@ docker_bind_args() {
     done
 }
 
+# What docker is told about the session's terminal and its input. With a
+# terminal on both sides, both. Otherwise no terminal: docker refuses `-t` when
+# the input is a pipe or a file, which is every script and every cron job, and
+# a terminal in front of a file writes a carriage return at each line's end.
+# With only the output redirected, the input is still the caller's terminal,
+# and is not handed over: an agent given a pipe waits for it to end, which a
+# keyboard does not. An Apptainer session is treated alike (apptainer_off_tty).
+docker_tty_args() {
+    DOCKER_TTY_ARGS=()
+    if terminal_at 0; then
+        if terminal_at 1; then DOCKER_TTY_ARGS=(-it); fi
+    else
+        DOCKER_TTY_ARGS=(-i)
+    fi
+}
+
+# Whether descriptor $1 is a terminal. SANDBOX_FAKE_TERMINALS names those that
+# are, for the tests, which have none.
+terminal_at() {
+    if [ -n "${SANDBOX_FAKE_TERMINALS+x}" ]; then
+        case " $SANDBOX_FAKE_TERMINALS " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+    fi
+    [ -t "$1" ]
+}
+
 run_container() {
     local src dst
     src=$(host_workdir)
@@ -1412,6 +1457,7 @@ run_container() {
     # and this is also where a secret enters docker's own environment.
     docker_env_args
     docker_bind_args
+    docker_tty_args
     # The ${a[@]+"${a[@]}"} form, not a bare "${a[@]}": expanding an *empty*
     # array under `set -u` is fatal on bash 3.2, which is still macOS /bin/bash.
     #
@@ -1420,7 +1466,7 @@ run_container() {
     # server, a shell that exits before its child) is reparented to it on
     # exit. Neither Claude Code nor node reaps children it did not spawn, so
     # each one would stay a zombie until the session ended.
-    exec docker run -it --rm --init \
+    exec docker run ${DOCKER_TTY_ARGS[@]+"${DOCKER_TTY_ARGS[@]}"} --rm --init \
         --name "$(container_name)" \
         -v "$src:$dst" \
         -w "$dst" \
@@ -1587,6 +1633,7 @@ TMUX_FORWARD=(
     SANDBOX_STATE_DIR SANDBOX_NO_UPDATE_CHECK CODEX_SANDBOX_SRC
     DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG
     SANDBOX_RUNTIME SANDBOX_HOST_SERVICES SANDBOX_SESSION_DIR
+    SANDBOX_ALLOW_HOME
 )
 
 # The settings above as assignments for the pane's command line, each one
@@ -1926,13 +1973,14 @@ doctor_apptainer_line() {
 }
 
 doctor() {
-    local vol owner label_uid sock gid others api reason rc
+    local vol owner label_uid sock gid others api reason rc info
     printf '%s sandbox — doctor\n' "$AGENT_NAME"
     printf '  launcher version    %s (%s)\n' "$SANDBOX_VERSION" "$(launcher_self)"
     printf '  user / uid          %s / %s\n' "$(sandbox_user)" "$(id -u)"
     printf '  login profile       %s\n' "${SANDBOX_PROFILE:-default}"
     DOCTOR_REFUSED=''; HOST_MOUNT_SEEN=''
     reason=$(workdir_refusal)
+    [ -n "$reason" ] || reason=$(home_refusal)
     if [ -z "$reason" ] && [ "$RUNTIME" = apptainer ]; then
         reason=$(apptainer_mount_refusal "$(host_workdir)")
     fi
@@ -1964,8 +2012,12 @@ doctor() {
     fi
 
     if ! have docker; then printf '  docker              NOT INSTALLED\n'; doctor_apptainer_line; return 1; fi
-    if ! docker info >/dev/null 2>&1; then printf '  docker              UNREACHABLE\n'; doctor_apptainer_line; return 1; fi
+    if ! info=$(docker info 2>/dev/null); then printf '  docker              UNREACHABLE\n'; doctor_apptainer_line; return 1; fi
     printf '  docker              ok (%s)\n' "$(docker version -f '{{.Server.Version}}' 2>/dev/null || printf 'unknown')"
+    if docker_rootless "$info"; then
+        printf '                      ROOTLESS: the agent can read your project and not change it.\n'
+        printf '                      Use an ordinary Docker, or --sandbox-runtime=apptainer\n'
+    fi
     doctor_apptainer_line
 
     if docker image inspect "$IMAGE" >/dev/null 2>&1; then
@@ -2345,6 +2397,8 @@ Environment:
   SANDBOX_WORKDIR=/workspace  mount the project at this fixed path instead
                               (its agent state is then shared with every
                               other project run the same way)
+  SANDBOX_ALLOW_HOME=1        start in your home directory, or above it, all the
+                              same; the agent gets everything in it
   SANDBOX_RUNTIME=apptainer   same as --sandbox-runtime apptainer; the flag wins
   SANDBOX_HOST_SERVICES=1     same as --sandbox-host-services
   SANDBOX_SESSION_DIR=DIR     under Apptainer, keep a session's home and /tmp
@@ -2450,6 +2504,7 @@ launcher_main() {
         --sandbox-upgrade)        shift; do_upgrade "$@"; exit $? ;;
     esac
     reason=$(workdir_refusal)
+    [ -n "$reason" ] || reason=$(home_refusal)
     [ -z "$reason" ] || ldie "$reason"
     case "${1:-}" in
         --sandbox-tmux)           shift; tmux_launch attach "$@"; exit $? ;;

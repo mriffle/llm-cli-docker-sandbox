@@ -18,6 +18,7 @@ checks those too.
 | Docker is not installed, not running, or refuses you | Follow the commands the installer prints. They differ in the three cases |
 | `docker: command not found` in WSL | Docker Desktop: *Settings → Resources → WSL integration*, and switch on your distribution |
 | You may not use Docker on this machine | [Use Apptainer](../get-started/engines.md) |
+| Docker cannot use your account name | A name with a capital letter or an `@` in it, say. [Use Apptainer](../get-started/engines.md) on Linux, and [tell us](https://github.com/mriffle/llm-cli-docker-sandbox/issues) |
 | Apptainer is refused | The installer says why. The common causes are in [](apptainer.md#requirements) |
 | An upgrade changed nothing | `--sandbox-doctor` shows which file runs. An older copy may come first on your `PATH`; the installer names it |
 
@@ -29,6 +30,7 @@ checks those too.
 | You are asked to log in again | Another engine or another [profile](../tasks/logins.md) has its own logins. Check `SANDBOX_RUNTIME` and `SANDBOX_PROFILE` |
 | The agent does not know an option beginning with `--sandbox-` | Put the sandbox's options first, before the agent's |
 | A Claude profile will not start | It needs Docker Engine 26 or later |
+| This is your home directory, or contains it | Go to a project first: the agent gets everything below the place you start in |
 | The project is at `/workspace` | You started in a system directory. Start in a project |
 
 ## In a session
@@ -36,6 +38,7 @@ checks those too.
 | What happens | Why, and what to do |
 | --- | --- |
 | The agent cannot push | Start with [`--sandbox-git`](../tasks/git.md), and use an `https://` remote |
+| The agent cannot change any file | `--sandbox-doctor` says `ROOTLESS`: the sandbox does not work with rootless Docker. Use an ordinary Docker, or [Apptainer](../get-started/engines.md) |
 | A file outside the project "does not exist" | It is not in the sandbox. [Share it](../tasks/files.md) |
 | `apt-get` or `sudo` fails | There is no root. [Install into the project](../tasks/tools.md) |
 | A tool installed yesterday is gone | It was in the session's home directory. Install it into the project |

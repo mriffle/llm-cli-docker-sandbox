@@ -279,8 +279,23 @@ docker_missing_help() {
                 "Log out and back in (or run: newgrp docker), then re-run this installer." ;;
     esac
     say "Note: membership in the \`docker\` group on a rootful daemon is root-equivalent."
-    say "On a shared machine where users are not mutually trusted, prefer rootless Docker:"
-    say "  https://docs.docker.com/engine/security/rootless/"
+}
+
+# Whether Docker takes this account's name as the end of an image's name, which
+# goes on from a dash: what Get-ImageUser asks in PowerShell. There a name that
+# it does not take is changed into one that it does; here the installer stops
+# and says so. Where it did not, the build failed, with advice about the network.
+docker_takes_user() {
+    printf 'x-%s\n' "$(sandbox_user)" | LC_ALL=C grep -qxE '[a-z0-9]+((\.|__?|-+)[a-z0-9]+)*'
+}
+
+# Said and not refused: an install is no harm, and the daemon may be another
+# one by the time a session is started.
+docker_rootless_note() {
+    docker_rootless "$1" || return 0
+    warn "this is a rootless Docker: a session will be able to read your project and not to change it"
+    warn_more "  Inside its containers your user ID belongs to somebody else. Use an ordinary"
+    warn_more "  Docker, or Apptainer, which needs no root either: --runtime apptainer"
 }
 
 # `docker info` failed. Say *why* rather than dumping the raw error.
@@ -324,7 +339,7 @@ docker_unreachable_help() {
 docker_check() {
     local out
     if ! have docker; then docker_missing_help; return 2; fi
-    if out=$(docker info 2>&1); then return 0; fi
+    if out=$(docker info 2>&1); then docker_rootless_note "$out"; return 0; fi
     docker_unreachable_help "$out"
     return 3
 }
@@ -792,6 +807,19 @@ preflight() {
             "Re-run as your normal user." \
             "If you really mean it, pass --allow-root."
         exit 77
+    fi
+
+    if wants_docker && ! docker_takes_user; then
+        oops "Docker cannot use your account name, \"$(sandbox_user)\", in the name of an image."
+        warn_more "  The image is named after your account, and Docker takes only lowercase letters and"
+        warn_more "  digits there, with a dot, a dash or an underscore between them."
+        if [ "$(os_kind)" = linux ]; then
+            remedy "Use Apptainer, which has no such rule: add --runtime apptainer" \
+                "Or tell us that you met this: $REPO_URL/issues"
+        else
+            remedy "Tell us that you met this: $REPO_URL/issues"
+        fi
+        exit 1
     fi
 
     # The runtime in force, and only that one: with no --runtime that is
@@ -2710,13 +2738,18 @@ agent_check_extra()    { :; }
 agent_uninstall_extra() { :; }
 
 # For files the user is *expected* to edit (Codex's config.toml): create it
-# once, then never touch it again unless --force.
+# once, then never touch it again unless --force, which keeps what was there
+# beside the new one.
 install_asset_if_absent() {
-    local dest=$1 mode=$2 content=$3
+    local dest=$1 mode=$2 content=$3 bak
     if [ -f "$dest" ] && [ -z "${FORCE:-}" ]; then
         info "keeping your $(basename "$dest")"
         FILE_ACTION=kept
         return 0
+    fi
+    if [ -f "$dest" ] && [ "$(sha256_file "$dest")" != "$(asset_sha "$content")" ]; then
+        bak=$(backup_file "$dest")
+        warn "$dest was modified locally — your version is saved as $(basename "$bak")"
     fi
     printf '%s\n' "$content" | atomic_write "$dest" "$mode"
     FILE_ACTION=created

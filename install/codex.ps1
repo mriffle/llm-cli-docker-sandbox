@@ -782,6 +782,10 @@ function Install-AssetIfAbsent {
         Info "keeping your $(Split-Path -Leaf $Path)"
         return 'kept'
     }
+    if ((Test-Path -LiteralPath $Path -PathType Leaf) -and (Get-FileSha $Path) -ne (Get-AssetSha $Content)) {
+        $bak = Backup-File $Path
+        Warn "$Path was modified locally — your version is saved as $(Split-Path -Leaf $bak)"
+    }
     Write-AtomicText $Path $Content
     Ok "wrote $Path"
     return 'created'
@@ -1749,6 +1753,24 @@ function Get-WorkdirRefusal {
     if (-not $j) { $j = '/' }
     if ($j -ceq '/opt' -or $j -ceq '/opt/agent-sandbox' -or $j -clike '/opt/agent-sandbox/*') {
         return "SANDBOX_WORKDIR=$w would mount the project over /opt/agent-sandbox, where the image keeps what the sandbox itself runs"
+    }
+    return ''
+}
+
+# Why a session may not start in this directory, or '' when it may: the mirror
+# of home_refusal. The agent gets the whole directory it is started in.
+function Get-HomeRefusal {
+    if ($env:SANDBOX_ALLOW_HOME -eq '1') { return '' }
+    $src = Get-HostWorkdir
+    foreach ($srcC in @(Get-ContainerForms $src)) {
+        foreach ($homeC in @(Get-ContainerForms (Get-SandboxHomeDir))) {
+            $what = ''
+            if ($homeC -eq $srcC) { $what = 'is your home directory' }
+            elseif (Test-PathBelow $homeC $srcC) { $what = 'contains your home directory' }
+            if ($what) {
+                return "$src $what, and the agent would get everything in it, ssh keys and logins included. Start in a project instead (SANDBOX_ALLOW_HOME=1 overrides this)"
+            }
+        }
     }
     return ''
 }
@@ -3138,6 +3160,20 @@ function Get-NestArgs {
     return ,$nestArgs
 }
 
+# What docker is told about the session's terminal and its input: the mirror of
+# docker_tty_args. SANDBOX_FAKE_TERMINALS names the descriptors that are one, for
+# the tests, which have none.
+function Get-TtyArgs {
+    if (Test-Path Env:SANDBOX_FAKE_TERMINALS) {
+        $fake = @("$env:SANDBOX_FAKE_TERMINALS" -split ' ')
+        $in = $fake -contains '0'; $out = $fake -contains '1'
+    } else {
+        $in = -not [Console]::IsInputRedirected; $out = -not [Console]::IsOutputRedirected
+    }
+    if (-not $in) { return '-i' }
+    if ($out) { return '-it' }
+}
+
 function Invoke-Container {
     param([string[]]$Passthrough)
     $profilePart = if ($script:SandboxProfile) { "-$($script:SandboxProfile)" } else { '' }
@@ -3149,8 +3185,8 @@ function Invoke-Container {
     # The finally is for the credential, on every way out of here: a refusal
     # after it was found (the GPU, nesting) as well as docker's own return.
     try {
-        $dockerArgs = @(
-            'run', '-it', '--rm', '--init',
+        $dockerArgs = @('run') + @(Get-TtyArgs) + @(
+            '--rm', '--init',
             '--name', $name,
             '-v', "$(Get-HostWorkdir):$workdir",
             '-w', $workdir
@@ -3245,6 +3281,7 @@ function Show-Doctor {
     Write-Host "  user                $(Get-SandboxUser)"
     Write-Host "  login profile       $(if ($script:SandboxProfile) { $script:SandboxProfile } else { 'default' })"
     $refusal = Get-WorkdirRefusal
+    if (-not $refusal) { $refusal = Get-HomeRefusal }
     if ($refusal) {
         Write-Host "  project mount       REFUSED — $refusal"
     } else {
@@ -3609,6 +3646,8 @@ Environment:
   SANDBOX_WORKDIR=/workspace  mount the project at this fixed path instead
                               (its agent state is then shared with every
                               other project run the same way)
+  SANDBOX_ALLOW_HOME=1        start in your home directory, or above it, all the
+                              same; the agent gets everything in it
 "@
 }
 
@@ -3835,6 +3874,7 @@ function Invoke-LauncherMain {
     # Resolve and refuse before anything slow or stateful (the image check, a
     # Codex rebuild): a bad path should fail at the prompt.
     $refusal = Get-WorkdirRefusal
+    if (-not $refusal) { $refusal = Get-HomeRefusal }
     if ($refusal) { Stop-Launcher $refusal }
     $script:HostMountArgs = @(Get-HostMountArgs)
     Assert-DockerAndImage
@@ -4021,6 +4061,20 @@ function Invoke-AgentPostBuild {
     & docker run --rm --user 0:0 -v "${vol}:/cfg" $script:Image test -f /cfg/config.toml 2>&1 | Out-Null
     $present = ($LASTEXITCODE -eq 0)
 
+    if ($script:Force) {
+        # A copy of the login's own settings first, as keep_volume_config does.
+        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+        $kept = (& docker run --rm --user 0:0 -v "${vol}:/cfg" -v "${cfg}:/src/config.toml:ro" `
+            $script:Image sh -c 'test ! -f /cfg/config.toml || cmp -s /cfg/config.toml /src/config.toml || { cp -p /cfg/config.toml "/cfg/config.toml.bak.$1" && echo saved; }' `
+            sh $stamp 2>$null | Out-String)
+        if ($LASTEXITCODE -ne 0) {
+            Warn "could not keep a copy of the settings in $vol, so they are left as they are"
+            return
+        }
+        if ($kept -match 'saved') {
+            Warn "the settings in $vol were modified — yours are saved beside them, as ~/.codex/config.toml.bak.$stamp in a session"
+        }
+    }
     if ($script:Force -or -not $present) {
         & docker run --rm --user 0:0 -v "${vol}:/cfg" -v "${cfg}:/src/config.toml:ro" `
             $script:Image cp /src/config.toml /cfg/config.toml 2>&1 | Out-Null

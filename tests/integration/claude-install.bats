@@ -323,7 +323,8 @@ make_v2_installer() {
     assert_output_contains 'Docker is not installed'
     assert_output_contains 'apt-get install -y docker.io'
     assert_output_contains 'usermod -aG docker'
-    assert_output_contains 'rootless'
+    # It was recommended here, and no session there can change a project.
+    refute_output_contains 'rootless'
 }
 
 @test "docker missing on Fedora gives dnf instructions" {
@@ -1097,4 +1098,45 @@ profile_fixture() {
     assert_output_contains 'login profile       claude-profile-personal-testuser'
     refute_output_contains 'claude-profile-a-work-testuser'
     refute_output_contains 'codex-profile'
+}
+
+# --- what Docker cannot do ---------------------------------------------------
+
+@test "rootless Docker: the installer says that a session cannot change the project, and goes on" {
+    FAKE_DOCKER_ROOTLESS=1 run_install claude --quiet
+    assert_success
+    assert_output_contains 'this is a rootless Docker'
+    assert_output_contains '--runtime apptainer'
+    run_install claude
+    refute_output_contains 'this is a rootless Docker'
+}
+
+@test "nothing we print or write recommends rootless Docker" {
+    local f
+    for f in "$REPO_ROOT"/install/*.sh "$REPO_ROOT"/docs/*.md "$REPO_ROOT"/docs/*/*.md "$REPO_ROOT"/MANUAL.md; do
+        if grep -qiE '(prefer|use|or) \[?rootless docker' "$f"; then
+            fail_with "$f: $(grep -niE '(prefer|use|or) \[?rootless docker' "$f")"
+        fi
+    done
+}
+
+@test "an account name that Docker does not take stops the install, with the reason, before anything is made" {
+    local u
+    for u in Bob 'jdoe@example.com' 'CORP\jdoe' 'John Smith' 'a..b' 'bob-'; do
+        : > "$FAKE_DOCKER_LOG"
+        SANDBOX_FAKE_USER="$u" run_install claude --quiet
+        assert_failure
+        assert_output_contains "Docker cannot use your account name, \"$u\""
+        assert_output_contains 'only lowercase letters'
+        refute_docker_ran 'docker build'
+        [ ! -e "$HOME/claude-sandbox" ] || fail_with "$u: files were written"
+    done
+}
+
+@test "an account name that Docker takes is no matter" {
+    local u
+    for u in bob a1 jane.doe j_doe j__doe a--b -a 1000; do
+        SANDBOX_FAKE_USER="$u" run_install claude --no-build
+        assert_success
+    done
 }
