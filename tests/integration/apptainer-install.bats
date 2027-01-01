@@ -2515,6 +2515,10 @@ EOF
 @test "image: one built by an older release that this one would build alike is left, and is not called old" {
     FAKE_APPTAINER=1 run_install claude --runtime apptainer
     assert_success
+    # One that this release built is as it was after a second run.
+    local was; was=$(cksum < "$(SIF).labels")
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    [ "$(cksum < "$(SIF).labels")" = "$was" ] || fail_with "the record was written again: $(cat "$(SIF).labels")"
     sed -e 's/^installer_version=.*/installer_version=1.9.0/' "$(SIF).labels" > "$TESTDIR/l" && mv "$TESTDIR/l" "$(SIF).labels"
     mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
     SANDBOX_RUNTIME=apptainer FAKE_APPTAINER=1 run bash "$HOME/.local/bin/claude-sandbox" --sandbox-doctor

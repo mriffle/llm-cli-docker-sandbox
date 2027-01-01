@@ -1549,6 +1549,7 @@ sif_is_current() {
 # image that a release left alone one of an older release.
 sif_good_for_this() {
     local labels
+    [ "$(sidecar_get installer_version)" != "$INSTALLER_VERSION" ] || return 0
     [ "$(sidecar_get good_for)" != "$INSTALLER_VERSION" ] || return 0
     labels=$(grep -v '^good_for=' "$(sif_path).labels" 2>/dev/null) || return 0
     printf '%s\ngood_for=%s\n' "$labels" "$INSTALLER_VERSION" | atomic_write "$(sif_path).labels" 644
