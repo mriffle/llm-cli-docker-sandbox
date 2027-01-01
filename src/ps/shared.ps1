@@ -112,3 +112,22 @@ function Get-BatchFile {
 }
 
 # --- end of what the installer and the launcher both need -------------------
+
+# How many whole days ago a time was, given in seconds since 1970, or '' for what
+# is no such number and for a time that has yet to come: the mirror of
+# days_since. And the words for it, as age_text has them.
+function Get-DaysSince {
+    param([string]$Seconds)
+    if ($Seconds -cnotmatch '^[0-9]{1,15}$') { return '' }
+    $ago = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$Seconds
+    if ($ago -lt 0) { return '' }
+    return "$([long][Math]::Floor($ago / 86400))"
+}
+
+function Get-AgeText {
+    param([string]$Days)
+    if ($Days -eq '') { return 'of unknown age' }
+    if ($Days -eq '0') { return 'fetched today' }
+    if ($Days -eq '1') { return 'fetched yesterday' }
+    return "fetched $Days days ago"
+}

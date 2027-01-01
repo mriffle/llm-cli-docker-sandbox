@@ -221,6 +221,22 @@ store_mounts() {
         || fail_with "the installed launcher is not this tree's"
 }
 
+@test "upgrade: an image whose system is old is built again on the newest base, and the one it replaces goes" {
+    local was
+    [ -n "$(image_label "$CLAUDE_IMAGE" sandbox.base_fetched)" ] || fail_with "the image does not say when its system was fetched"
+    # The same image, said to be from 1970.
+    printf 'FROM %s\n' "$CLAUDE_IMAGE" | docker build -q --label sandbox.base_fetched=1 -t "$CLAUDE_IMAGE" - >/dev/null
+    was=$(docker image inspect -f '{{.Id}}' "$CLAUDE_IMAGE")
+    run bash "$REPO_ROOT/install/claude.sh"
+    assert_success
+    assert_output_contains "for a newer system"
+    [ "$(image_label "$CLAUDE_IMAGE" sandbox.base_fetched)" -gt 1700000000 ] || fail_with "not fetched again"
+    ! docker image inspect "$was" >/dev/null 2>&1 || fail_with "the image that was replaced is still there"
+    run bash "$REPO_ROOT/install/claude.sh"
+    assert_success
+    assert_output_contains "is up to date"
+}
+
 @test "upgrade: the Claude image's mount points are owned as v1.8.1's were" {
     run mount_point_facts "$CLAUDE_IMAGE" "${CLAUDE_MOUNT_POINTS[@]}"
     assert_success

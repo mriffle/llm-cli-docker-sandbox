@@ -39,6 +39,7 @@
 #   FAKE_DOCKER_USERNS_RESTRICTED  non-empty: Ubuntu 23.10+'s restriction, under
 #                            which an unconfined process gets no capabilities
 #                            in a user namespace it creates
+#   FAKE_DOCKER_OLD_IMAGE_TAGS  how many names an image asked about by its ID has
 #   FAKE_DOCKER_ROOTLESS     non-empty: the daemon is a rootless one
 #   FAKE_DOCKER_CONFIG_EDITED  non-empty: a login's config.toml is not the shipped one
 #   FAKE_DOCKER_CONFIG_KEEP_RC  what keeping a copy of it ends with
@@ -164,6 +165,10 @@ image)
         f=$(img_file "${target:-}")
         [ -f "$f" ] || { printf 'Error: No such image: %s\n' "${target:-}" >&2; exit 1; }
         if [ -n "$fmt" ]; then
+            case "$fmt" in
+                '{{.Id}}') label_of "$f" .id; printf '\n'; exit 0 ;;
+                *RepoTags*) printf '%s\n' "${FAKE_DOCKER_OLD_IMAGE_TAGS:-0}"; exit 0 ;;
+            esac
             key=$(printf '%s' "$fmt" | sed -n 's/.*Labels "\([^"]*\)".*/\1/p')
             [ -n "$key" ] && label_of "$f" "$key" || printf ''
             printf '\n'
@@ -231,7 +236,13 @@ build)
     if [ -z "$ctx" ] || [ ! -f "$ctx/Dockerfile" ]; then
         printf 'fake build: no Dockerfile in %s\n' "$ctx" >&2; exit 1
     fi
-    printf '%s' "$labels" > "$(img_file "$tag")"
+    # The image that had the name until now goes on by its ID alone.
+    if [ -f "$(img_file "$tag")" ]; then
+        old=$(label_of "$(img_file "$tag")" .id)
+        [ -z "$old" ] || mv "$(img_file "$tag")" "$(img_file "$old")"
+    fi
+    n=$(($(cat "$S/build-count" 2>/dev/null || echo 0) + 1)); printf '%s' "$n" > "$S/build-count"
+    printf '.id=sha256:%s\n%s' "$n" "$labels" > "$(img_file "$tag")"
     exit 0
     ;;
 

@@ -688,6 +688,7 @@ ${C_BOLD}Usage${C_RESET}
 ${C_BOLD}Options${C_RESET}
   --check          Report what is installed and whether it is current; change nothing
   --force          Reinstall/rebuild even when everything looks current
+                   (the image from freshly fetched packages)
   --uninstall      Remove the launcher, Dockerfile and image (volumes/auth survive)
   --purge          With --uninstall, also delete the named volumes (destroys auth)
                    (after an --uninstall that kept them, too)
@@ -710,6 +711,7 @@ ${C_BOLD}Options${C_RESET}
 
 Re-running the install command is the upgrade path: it rewrites only what
 changed and rebuilds the image only when the Dockerfile changed.
+It also fetches the system in the image again when that is over 30 days old.
 It goes where the install went: --prefix and --src-dir are remembered, and
 are given again only to change them.
 
@@ -905,6 +907,26 @@ LABEL_SHA='sandbox.dockerfile_sha'
 LABEL_UID='sandbox.agent_uid'
 LABEL_VER='sandbox.installer_version'
 LABEL_APPTAINER='sandbox.apptainer'
+# When the base image was last asked for, in seconds since 1970. Not docker's
+# own date of the image: a build that replays its cache makes a new image out of
+# old layers.
+LABEL_BASE='sandbox.base_fetched'
+
+# The system in an image is as old as its base, which docker fetches once and
+# then keeps. An update fetches it again when it is older than this.
+BASE_MAX_DAYS=30
+base_is_old() {
+    local days
+    days=$(days_since "$1")
+    [ -z "$days" ] || [ "$days" -gt "$BASE_MAX_DAYS" ]
+}
+
+# What is said when a build that was for a newer system alone has failed: there
+# is an image, and it is as good as it was.
+refresh_failed() {
+    warn "could not fetch a newer system for the image; the one you have is kept, and works as before"
+    warn_more "  The next update tries again. (build log: $1)"
+}
 
 # Apptainer is an opt-in part of the image (--with-apptainer). Re-running the
 # installer is the upgrade path and is normally done with no flags at all, so
@@ -929,8 +951,20 @@ image_is_current() {
     return 0
 }
 
+image_id() { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || printf ''; }
+
+# The image that the one just built took the name of, $1, is of no use to
+# anybody, and is well over a gigabyte. Not one that has another name, which
+# somebody gave it, nor one that a session is running from: docker refuses that.
+drop_replaced_image() {
+    if [ -z "$1" ] || [ "$1" = "$(image_id "$IMAGE")" ]; then return 0; fi
+    [ "$(docker image inspect -f '{{len .RepoTags}}' "$1" 2>/dev/null)" = 0 ] || return 0
+    docker image rm "$1" >/dev/null 2>&1 || true
+}
+
 build_image() {
-    local want_sha reason log rc
+    local want_sha reason log rc base fetch only_age='' old_id
+    fetch=()
     want_sha=$(sha256_file "$SRC_DIR/Dockerfile")
 
     if [ -n "${NO_BUILD:-}" ]; then
@@ -938,9 +972,13 @@ build_image() {
         return 0
     fi
 
+    base=$(image_label "$IMAGE" "$LABEL_BASE")
     if image_is_current "$want_sha" && [ -z "${FORCE:-}" ] && [ -z "${FORCE_BUILD:-}" ]; then
-        info "image $IMAGE is up to date"
-        return 0
+        if ! base_is_old "$base"; then
+            info "image $IMAGE is up to date"
+            return 0
+        fi
+        only_age=1
     fi
 
     if ! image_exists "$IMAGE"; then
@@ -955,19 +993,31 @@ build_image() {
         reason="rebuilding $IMAGE: removing Apptainer"
     elif [ "$(image_label "$IMAGE" "$LABEL_SHA")" != "$want_sha" ]; then
         reason="rebuilding $IMAGE: the Dockerfile changed"
+    elif [ -n "$only_age" ]; then
+        reason="rebuilding $IMAGE for a newer system (the one in it: $(age_text "$(days_since "$base")"))"
     else
         reason="rebuilding $IMAGE (--force)"
     fi
     step "$reason — this can take a few minutes"
 
+    # A newer base makes docker build every step on it again, and with the same
+    # one there is nothing newer to be had.
+    if [ -n "${FORCE:-}" ]; then fetch=(--pull --no-cache)
+    elif base_is_old "$base"; then fetch=(--pull)
+    fi
+    [ "${#fetch[@]}" -eq 0 ] || base=$(date +%s)
+    old_id=$(image_id "$IMAGE")
+
     log=$(mktemp "${TMPDIR:-/tmp}/sandbox-build.XXXXXX")
     local args
     args=(
+        ${fetch[@]+"${fetch[@]}"}
         --build-arg "UID=$(host_uid)"
         --build-arg "GID=$(host_gid)"
         --label "$LABEL_SHA=$want_sha"
         --label "$LABEL_UID=$(host_uid)"
         --label "$LABEL_VER=$INSTALLER_VERSION"
+        --label "$LABEL_BASE=$base"
     )
     if [ -n "${WITH_APPTAINER:-}" ]; then
         args+=(--build-arg "WITH_APPTAINER=1" --label "$LABEL_APPTAINER=1")
@@ -984,6 +1034,10 @@ build_image() {
     fi
     set -e
 
+    if [ "$rc" -ne 0 ] && [ -n "$only_age" ]; then
+        refresh_failed "$log"
+        return 0
+    fi
     if [ "$rc" -ne 0 ]; then
         oops "docker build failed (exit $rc)"
         say ''
@@ -999,6 +1053,7 @@ build_image() {
     fi
     rm -f "$log"
     ok "built $IMAGE"
+    drop_replaced_image "$old_id"
 }
 
 # ---- volumes --------------------------------------------------------------
@@ -1204,6 +1259,16 @@ def_path() { printf '%s/%s.def' "$SRC_DIR" "$AGENT"; }
 
 sif_is_current() {
     [ -f "$(sif_path)" ] && [ "$(sidecar_get def_sha)" = "$1" ]
+}
+
+# The image that is there is what this release would build, whichever release
+# built it. The launcher goes by this line: without it, it would call every
+# image that a release left alone one of an older release.
+sif_good_for_this() {
+    local labels
+    [ "$(sidecar_get good_for)" != "$INSTALLER_VERSION" ] || return 0
+    labels=$(grep -v '^good_for=' "$(sif_path).labels" 2>/dev/null) || return 0
+    printf '%s\ngood_for=%s\n' "$labels" "$INSTALLER_VERSION" | atomic_write "$(sif_path).labels" 644
 }
 
 # Apptainer inside the image, for --sandbox-apptainer under this runtime. The
@@ -1666,7 +1731,7 @@ apptainer_preflight() {
 # ---- apptainer: the image, and where logins are kept ----------------------
 
 apptainer_build_image() {
-    local sif def want reason log rc out
+    local sif def want reason log rc out only_age=''
     sif=$(sif_path); def=$(def_path)
     want=$(sha256_file "$def")
 
@@ -1675,8 +1740,12 @@ apptainer_build_image() {
         return 0
     fi
     if [ -z "${FORCE:-}" ] && sif_is_current "$want"; then
-        info "image $sif is up to date"
-        return 0
+        sif_good_for_this
+        if ! base_is_old "$(sidecar_get base_fetched)"; then
+            info "image $sif is up to date"
+            return 0
+        fi
+        only_age=1
     fi
 
     if [ ! -f "$sif" ]; then
@@ -1687,6 +1756,8 @@ apptainer_build_image() {
         reason="rebuilding $sif: removing Apptainer"
     elif [ "$(sidecar_get def_sha)" != "$want" ]; then
         reason="rebuilding $sif: the definition file changed"
+    elif [ -n "$only_age" ]; then
+        reason="rebuilding $sif for a newer system (the one in it: $(age_text "$(days_since "$(sidecar_get base_fetched)")"))"
     else
         reason="rebuilding $sif (--force)"
     fi
@@ -1707,6 +1778,11 @@ apptainer_build_image() {
     fi
     set -e
 
+    if [ "$rc" -ne 0 ] && [ -n "$only_age" ]; then
+        rm -f "$SIF_NEW"; SIF_NEW=''
+        refresh_failed "$log"
+        return 0
+    fi
     if [ "$rc" -ne 0 ]; then
         oops "apptainer build failed (exit $rc)"
         say ''
@@ -1746,6 +1822,7 @@ def_sha=$want
 installer_version=$INSTALLER_VERSION
 apptainer=${SIF_NESTED:-}
 built_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+base_fetched=$(date +%s)
 EOF
     rm -f "$log"
     ok "built $sif"
@@ -2024,6 +2101,14 @@ do_check() {
     return $rc
 }
 
+# The age of an image's system, as --check has it. Not a fault, and no part of
+# its answer: an update sees to it.
+check_age() {
+    printf '  image system        %s' "$(age_text "$(days_since "$1")")"
+    if base_is_old "$1"; then printf ' (an update fetches it again)'; fi
+    printf '\n'
+}
+
 # The Docker half of --check: the daemon, the image, the volumes. Returns
 # non-zero when something is not as it should be, and sets DOCKER_CHECK_BLIND
 # when Docker could not be asked at all.
@@ -2047,6 +2132,7 @@ docker_check_report() {
         else
             printf '  image               %sneeds rebuild%s (%s)\n' "$C_YELLOW" "$C_RESET" "$IMAGE"; rc=1
         fi
+        check_age "$(image_label "$IMAGE" "$LABEL_BASE")"
         printf '  image agent UID     %s (you are %s)\n' "$(image_label "$IMAGE" "$LABEL_UID")" "$(host_uid)"
         if [ -n "$(image_label "$IMAGE" "$LABEL_APPTAINER")" ]; then
             printf '  Apptainer           in the image\n'
@@ -2127,6 +2213,7 @@ apptainer_check_report() {
         else
             printf '  image               %sneeds rebuild%s (%s)\n' "$C_YELLOW" "$C_RESET" "$sif"; rc=1
         fi
+        check_age "$(sidecar_get base_fetched)"
         if [ -n "$(sidecar_get apptainer)" ]; then
             printf '  Apptainer inside    in the image\n'
         else

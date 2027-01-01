@@ -239,15 +239,10 @@ teardown() { common_teardown; }
     same codex --sandbox-list-profiles
 }
 
-@test "parity: the Codex rebuild at launch, and each way it does not happen" {
-    # The image is labelled 1.2.3 (setup). A newer release rebuilds it.
-    FAKE_CODEX_VERSION=9.9.9 same codex
-    assert_session
-    grep -qxF -- "CODEX_VERSION=9.9.9" "$FAKE_DOCKER_ARGV" || fail_with "the scenario rebuilt nothing"
-    FAKE_CODEX_VERSION=9.9.9 FAKE_DOCKER_BUILD_RC=1 same codex
+@test "parity: each way in which Codex is not rebuilt at launch" {
+    # (The rebuild itself is in docker-differences.bats.)
     FAKE_NPM_FAIL=1 same codex
+    assert_session
     FAKE_CODEX_VERSION=9.9.9 CODEX_SANDBOX_SRC="$TESTDIR/nowhere" same codex
-    # An image that carries Apptainer keeps it through the rebuild.
-    printf 'sandbox.apptainer=1\n' >> "$WORLD/images/codex-sandbox-testuser.labels"
-    FAKE_CODEX_VERSION=9.9.9 same codex --sandbox-apptainer
+    assert_session
 }

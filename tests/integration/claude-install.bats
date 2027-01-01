@@ -1140,3 +1140,99 @@ profile_fixture() {
         assert_success
     done
 }
+
+# --- a newer system for the image ------------------------------------------------
+
+LABELS() { printf '%s/images/claude-sandbox-testuser.labels' "$FAKE_DOCKER_STATE"; }
+# The image's system was fetched $1 days ago.
+aged() {
+    sed "s/^sandbox.base_fetched=.*/sandbox.base_fetched=$(($(date +%s) - $1 * 86400 - 60))/" "$(LABELS)" > "$TESTDIR/l"
+    mv "$TESTDIR/l" "$(LABELS)"
+}
+fetched() { sed -n 's/^sandbox.base_fetched=//p' "$(LABELS)"; }
+
+@test "the first build asks for the newest base, and the image says when" {
+    run_install claude
+    assert_success
+    assert_docker_ran 'docker build --pull --build-arg'
+    [ "$(($(date +%s) - $(fetched)))" -lt 600 ] || fail_with "fetched at: $(fetched)"
+}
+
+@test "a run over an image of 30 days leaves it, and over an older one fetches its system again" {
+    run_install claude
+    aged 30
+    : > "$FAKE_DOCKER_LOG"
+    run_install claude
+    assert_output_contains 'is up to date'
+    refute_docker_ran 'docker build'
+    aged 31
+    run_install claude
+    assert_success
+    assert_output_contains 'for a newer system (the one in it: fetched 31 days ago)'
+    assert_docker_ran 'docker build --pull --build-arg'
+    [ "$(($(date +%s) - $(fetched)))" -lt 600 ] || fail_with "fetched at: $(fetched)"
+}
+
+@test "an image that does not say how old it is has its system fetched again" {
+    run_install claude
+    sed '/^sandbox.base_fetched=/d' "$(LABELS)" > "$TESTDIR/l" && mv "$TESTDIR/l" "$(LABELS)"
+    : > "$FAKE_DOCKER_LOG"
+    run_install claude
+    assert_success
+    assert_output_contains 'of unknown age'
+    assert_docker_ran 'docker build --pull'
+}
+
+@test "a build for another reason, over a system that is not old, leaves it and its date" {
+    run_install claude
+    aged 5
+    local was; was=$(fetched)
+    : > "$FAKE_DOCKER_LOG"
+    run_install claude --with-apptainer
+    assert_success
+    assert_docker_ran 'docker build'
+    refute_docker_ran '--pull'
+    [ "$(fetched)" = "$was" ] || fail_with "the date was $was and is $(fetched)"
+}
+
+@test "--force builds from nothing that docker kept" {
+    run_install claude
+    : > "$FAKE_DOCKER_LOG"
+    run_install claude --force
+    assert_success
+    assert_docker_ran 'docker build --pull --no-cache --build-arg'
+}
+
+@test "a refresh that fails leaves the image there is, and the run goes on" {
+    run_install claude
+    aged 90
+    local was; was=$(cat "$(LABELS)")
+    FAKE_DOCKER_BUILD_RC=1 run_install claude
+    assert_success
+    assert_output_contains 'the one you have is kept, and works as before'
+    [ "$(cat "$(LABELS)")" = "$was" ] || fail_with "the image was touched"
+    # Not so for one that is needed.
+    FAKE_DOCKER_BUILD_RC=1 run_install claude --with-apptainer
+    assert_failure
+}
+
+@test "the image that was replaced is removed, and one that somebody gave a name is not" {
+    run_install claude
+    aged 90
+    : > "$FAKE_DOCKER_LOG"
+    run_install claude
+    assert_docker_ran 'docker image rm sha256:1'
+    aged 90
+    : > "$FAKE_DOCKER_LOG"
+    FAKE_DOCKER_OLD_IMAGE_TAGS=1 run_install claude
+    assert_success
+    refute_docker_ran 'docker image rm'
+}
+
+@test "--check says how old the system is, and does not count it as a fault" {
+    run_install claude
+    aged 90
+    run_install claude --check
+    assert_output_contains 'image               current'
+    assert_output_contains 'image system        fetched 90 days ago (an update fetches it again)'
+}
