@@ -1730,6 +1730,12 @@ apptainer_preflight() {
 
 # ---- apptainer: the image, and where logins are kept ----------------------
 
+# The same for an Apptainer image, of which there is half a new one.
+sif_refresh_failed() {
+    rm -f "$SIF_NEW"; SIF_NEW=''
+    refresh_failed "$1"
+}
+
 apptainer_build_image() {
     local sif def want reason log rc out only_age=''
     sif=$(sif_path); def=$(def_path)
@@ -1779,8 +1785,7 @@ apptainer_build_image() {
     set -e
 
     if [ "$rc" -ne 0 ] && [ -n "$only_age" ]; then
-        rm -f "$SIF_NEW"; SIF_NEW=''
-        refresh_failed "$log"
+        sif_refresh_failed "$log"
         return 0
     fi
     if [ "$rc" -ne 0 ]; then
@@ -1801,6 +1806,7 @@ apptainer_build_image() {
     # in it. Run something from the image before it replaces a good one.
     # shellcheck disable=SC2086  # a command and its argument
     if ! out=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" "$SIF_NEW" $SIF_SELFTEST 2>&1); then
+        if [ -n "$only_age" ]; then sif_refresh_failed "$log"; return 0; fi
         oops "The image was built, but \`$SIF_SELFTEST\` does not run from it."
         apptainer_said "$out"
         say "$C_DIM(full build log: $log)$C_RESET"
@@ -1808,6 +1814,7 @@ apptainer_build_image() {
         exit 1
     fi
     if [ -n "${SIF_NESTED:-}" ] && ! out=$(apptainer_clean exec "${APPTAINER_FLAGS[@]}" "$SIF_NEW" apptainer --version 2>&1); then
+        if [ -n "$only_age" ]; then sif_refresh_failed "$log"; return 0; fi
         oops "The image was built with --with-apptainer, but Apptainer does not run from it."
         apptainer_said "$out"
         say "$C_DIM(full build log: $log)$C_RESET"

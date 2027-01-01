@@ -18,7 +18,7 @@ Most likely first.
 
 | Item | What happens | Who meets it |
 | --- | --- | --- |
-| F11 | A `--sandbox-tmux` session is named and found by the path as typed, so a project reached through a link can get a second session. | uncommon |
+| F11 | A `--sandbox-tmux` session is named and found by the path as typed, so a project reached through a link can get a second session. And of two directories with one name (`a/web` and `b/web`), the second's session is not found again once the first's has ended, and a new one is started beside it. | uncommon |
 | F15 | fish and tcsh users: the `PATH` line is written to `~/.profile`, which those shells do not read, and the installer says new terminals will have it. And a second agent installed with another `--prefix` gets no line of its own. **Left, on the owner's word of 2027-01-01**: he doubts that anybody meets it. | fish and tcsh users |
 | F09 | A Dockerfile that differs from ours and that we have no record of (a first build that failed and was then edited, or `--src-dir` at one's own) is replaced with no copy kept. The Dockerfile's own header calls `--src-dir` the way to customise it. | uncommon |
 | A08 | PowerShell: `--sandbox-tmux` is handed to the agent and not refused with a word, and doctor ends 0 whatever it finds. | uncommon |

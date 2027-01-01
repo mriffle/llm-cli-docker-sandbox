@@ -2535,11 +2535,17 @@ EOF
     FAKE_APPTAINER=1 run_install claude --runtime apptainer
     assert_success
     sed "s/^base_fetched=.*/base_fetched=$(($(date +%s) - 31 * 86400 - 60))/" "$(SIF).labels" > "$TESTDIR/l" && cp "$TESTDIR/l" "$(SIF).labels"
-    FAKE_APPTAINER=1 FAKE_APPTAINER_BUILD_RC=1 run_install claude --runtime apptainer
-    assert_success
-    assert_output_contains 'the one you have is kept, and works as before'
-    [ -f "$(SIF)" ]
-    [ -z "$(ls "$(STATE)" | grep -F '.new.')" ] || fail_with "left behind: $(ls "$(STATE)")"
+    # Where the build fails, and where what it built does not run.
+    local was how; was=$(cksum < "$(SIF)")
+    for how in FAKE_APPTAINER_BUILD_RC=1 FAKE_APPTAINER_SELFTEST_RC=127; do
+        export "${how?}"
+        FAKE_APPTAINER=1 run_install claude --runtime apptainer
+        unset "${how%%=*}"
+        assert_success
+        assert_output_contains 'the one you have is kept, and works as before'
+        [ "$(cksum < "$(SIF)")" = "$was" ] || fail_with "$how: the image was touched"
+        [ -z "$(ls "$(STATE)" | grep -F '.new.')" ] || fail_with "$how: left behind: $(ls "$(STATE)")"
+    done
     FAKE_APPTAINER=1 run_install claude --runtime apptainer
     assert_success
     assert_output_contains 'for a newer system (the one in it: fetched 31 days ago)'
