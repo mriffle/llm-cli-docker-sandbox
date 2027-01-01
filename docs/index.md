@@ -42,7 +42,7 @@ A coding agent is most useful when it can run commands, tests and installs witho
 stopping to ask. The sandbox makes that a reasonable thing to allow.
 :::
 
-:::{grid-item-card} A wall, not a promise
+:::{grid-item-card} A wall instead of a promise
 You could ask an agent to stay in one directory and hope. Here the rest of your
 files are not in the container at all.
 :::

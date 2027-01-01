@@ -9,7 +9,7 @@ LLM Sandbox runs [Claude Code](https://code.claude.com/docs) and [OpenAI Codex](
 ### 📖 [Read the documentation](https://llm-sandbox.readthedocs.io/)
 
 - **No more "May I?"** The agent runs commands, tests and installs without stopping to ask.
-- **A wall, not a promise.** The rest of your files are not in the container at all.
+- **A wall instead of a promise.** The rest of your files are not in the container at all.
 - **Docker or Apptainer.** Use Docker on your own machine, or Apptainer on a cluster that does not allow Docker. The commands are the same.
 - **Log in once.** You stay logged in across sessions and updates.
 
