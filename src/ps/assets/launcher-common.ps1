@@ -1418,6 +1418,8 @@ function Show-Doctor {
         $built = (& docker image inspect -f '{{index .Config.Labels "sandbox.installer_version"}}' $Image 2>&1 | Out-String).Trim()
         Write-Host "  image               $Image"
         Write-Host "  image built by      installer v$built"
+        $base = (& docker image inspect -f '{{index .Config.Labels "sandbox.base_fetched"}}' $Image 2>$null | Out-String).Trim()
+        Write-Host "  image system        $(Get-AgeText (Get-DaysSince $base))"
     } else {
         Write-Host "  image               MISSING ($Image)"
     }

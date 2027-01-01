@@ -161,7 +161,14 @@ filter_missing() { [ ! -r "$(filter_path)" ]; }
 # session from, or only older than the launcher, which still works.
 sif_built() { sidecar_get installer_version; }
 sif_too_old() { local b; b=$(sif_built); [ -n "$b" ] && version_gt "$SIF_OLDEST" "$b"; }
-sif_older() { local b; b=$(sif_built); [ -n "$b" ] && version_gt "$SANDBOX_VERSION" "$b"; }
+# Not by who built it alone: an image that a later release found to be what it
+# would build itself is that release's too (good_for, which the installer notes).
+sif_older() {
+    local b
+    b=$(sidecar_get good_for)
+    [ -n "$b" ] || b=$(sif_built)
+    [ -n "$b" ] && version_gt "$SANDBOX_VERSION" "$b"
+}
 
 # Everything about the image that can be told without starting a container.
 image_refusal() {
@@ -2135,6 +2142,7 @@ apptainer_doctor() {
     else
         printf '  image built by      installer v%s\n' "${built:-unknown (no record beside the image)}"
     fi
+    printf '  image system        %s\n' "$(age_text "$(days_since "$(sidecar_get base_fetched)")")"
     if sif_has_apptainer; then
         printf '  apptainer in image  yes\n'
     elif [ -n "${SANDBOX_APPTAINER:-}" ]; then

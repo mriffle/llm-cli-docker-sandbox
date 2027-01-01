@@ -12,8 +12,9 @@ logged in**. The install command itself does the same.
 | Claude Code | by itself, inside the sandbox |
 | Codex | at the next start after a release |
 | The sandbox | when you run the command above. The launcher tells you, at most once a day, when there is a newer one |
+| The system in the image (Linux, Python, Node.js, ...) | when you run the command above and it was fetched more than 30 days ago. This takes a few minutes |
 
-To see what you have, without changing anything:
+To see what you have and how old it is, without changing anything:
 
 ```{agent-tabs} bash
 claude-sandbox --sandbox-doctor

@@ -321,6 +321,11 @@
 > of 2026-12-31 ("Create a new release"). A new feature, so a new minor
 > number (D25). An Apptainer image from v1.9.0 on goes on working with its
 > launcher, without `gh` until it is rebuilt, so `SIF_OLDEST` stays.
+>
+> **v1.11.0** is what the clean-up of September's review list led to, gone
+> through with the owner one by one on 2027-01-01, and the site in `docs/`.
+> What a Docker user can notice of it is in §5.10. An Apptainer image from
+> v1.9.0 on goes on working with its launcher, so `SIF_OLDEST` stays.
 
 ---
 
@@ -2922,6 +2927,20 @@ against the v1.8.1 code on 2026-12-22; the detail is in the sections named.
   empty, and with a token the name of a file. `respawn-pane` of a session
   that was handed a token stops with a message. Without `--sandbox-git`
   nothing changes.
+- **In v1.11.0**, each on the owner's word of 2027-01-01, in both launchers and
+  installers where it applies:
+  - A session starts from a pipe, cron or CI, and its output in a file has no
+    carriage returns. With only the output redirected it reads nothing.
+  - None starts in the home directory or above it, but with
+    `SANDBOX_ALLOW_HOME=1`. Under Apptainer too, where its own refusal (the
+    logins are in there) does not come first.
+  - Rootless Docker is not recommended, and the installer and doctor name it.
+  - `--force` keeps a copy of Codex's `config.toml`.
+  - An account name that Docker does not take is said to be that, in bash.
+  - `--sandbox-tmux` works where the directory has a dot in its name.
+  - A release that changes nothing in an image rebuilds none; the system in one
+    is fetched again at an update when it is over 30 days old, and with
+    `--force`. Doctor and `--check` have a line for its age.
 - **In v1.10.0, `gh` (D55 to D57, §12)**, in both launchers:
   - **Both images have `gh`**, about 41 MB more. The upgrade fetches it
     (15 MB), and Claude Code or Codex again, once; the apt, Rust and

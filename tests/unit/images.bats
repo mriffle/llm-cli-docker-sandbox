@@ -782,3 +782,13 @@ EOF_DF
         [ "$(sed -n '/^Bootstrap: docker$/{n;p;}' "$def")" = 'From: node:24-slim' ] || fail_with "$def: not from the Dockerfile's base image"
     done
 }
+
+@test "images: a release's number is in nothing that an image is built from" {
+    # It was in a comment, and every release had every image built again.
+    local v f
+    v=$(tr -d ' \r\n' < "$REPO_ROOT/VERSION")
+    for f in "$CLAUDE_DF" "$CODEX_DF" "$REPO_ROOT"/src/assets/*.def.in "$REPO_ROOT"/src/assets/def-*.in; do
+        refute_file_contains "$f" '@@VERSION@@'
+    done
+    for f in "$REPO_ROOT"/install/*.def; do refute_file_contains "$f" "v$v"; done
+}

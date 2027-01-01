@@ -474,6 +474,27 @@ tty_words() {
     grep -qE 'new-session -d -s claude-shared-[0-9a-f]{6}' "$FAKE_TMUX_LOG"
 }
 
+@test "--sandbox-tmux in a directory with a dot in its name: started, attached to, and found again" {
+    # tmux makes an underscore of the dot. Up to v1.10.0 the launcher went on
+    # asking for the name with the dot, and the agent ran where nobody saw it.
+    mkdir -p "$TESTDIR/next.js" "$TESTDIR/next_js"
+    cd "$TESTDIR/next.js"
+    run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    tmux_log_has 'new-session -d -s claude-next_js '
+    tmux_log_has 'attach-session -t =claude-next_js'
+    run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    assert_output_contains 'attaching to the existing session claude-next_js'
+    [ "$(grep -c '^tmux new-session' "$FAKE_TMUX_LOG")" -eq 1 ] || fail_with "a second session: $(cat "$FAKE_TMUX_LOG")"
+    # The directory that has that name outright is another project.
+    cd "$TESTDIR/next_js"
+    run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    refute_output_contains 'attaching to the existing'
+    [ "$(grep -c '^tmux new-session' "$FAKE_TMUX_LOG")" -eq 2 ] || fail_with "no session of its own: $(cat "$FAKE_TMUX_LOG")"
+}
+
 @test "--sandbox-tmux-detached does not attach" {
     cd "$PROJECT"
     run bash "$LAUNCH" --sandbox-tmux-detached
@@ -3710,4 +3731,19 @@ old_git_in_front() {
     local proj; proj=$(cd "$PROJECT" && pwd -P)
     argv_has "$proj:$proj"
     ! grep -q -- "/$proj" "$FAKE_DOCKER_ARGV" || fail_with "the project has a second identity: $(grep -- "$proj" "$FAKE_DOCKER_ARGV")"
+}
+
+# --- the age of the system in the image ----------------------------------------
+
+@test "doctor says when the system in the image was fetched, or that it is not known" {
+    cd "$PROJECT"
+    local f="$FAKE_DOCKER_STATE/images/claude-sandbox-testuser.labels"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_output_contains '  image system        fetched today'
+    sed "s/^sandbox.base_fetched=.*/sandbox.base_fetched=$(($(date +%s) - 12 * 86400 - 60))/" "$f" > "$f.new" && mv "$f.new" "$f"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_output_contains '  image system        fetched 12 days ago'
+    sed '/^sandbox.base_fetched=/d' "$f" > "$f.new" && mv "$f.new" "$f"
+    run bash "$LAUNCH" --sandbox-doctor
+    assert_output_contains '  image system        of unknown age'
 }

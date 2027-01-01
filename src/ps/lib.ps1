@@ -696,14 +696,43 @@ function Test-ImageCurrent {
     return (Get-ImageLabel $script:Image 'sandbox.apptainer') -eq $want
 }
 
+# The system in an image is as old as its base: base_is_old and BASE_MAX_DAYS in
+# the bash installer say why, and when.
+$script:BaseMaxDays = 30
+function Test-BaseOld {
+    param([string]$Fetched)
+    $days = Get-DaysSince $Fetched
+    return ($days -eq '' -or [long]$days -gt $script:BaseMaxDays)
+}
+
+function Get-ImageId {
+    $id = (& docker image inspect -f '{{.Id}}' $script:Image 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { return '' }
+    return $id
+}
+
+# The mirror of drop_replaced_image.
+function Remove-ReplacedImage {
+    param([string]$OldId)
+    if (-not $OldId -or $OldId -eq (Get-ImageId)) { return }
+    $names = (& docker image inspect -f '{{len .RepoTags}}' $OldId 2>$null | Out-String).Trim()
+    if ($names -ne '0') { return }
+    & docker image rm $OldId 2>&1 | Out-Null
+}
+
 function Invoke-Build {
     param([string[]]$ExtraArgs = @())
+    $onlyAge = $false
     $wantSha = Get-FileSha (Join-Path $script:SrcDirPath 'Dockerfile')
 
     if ($script:NoBuild) { Warn "-NoBuild given; skipping docker build"; return }
+    $base = Get-ImageLabel $script:Image 'sandbox.base_fetched'
     if ((Test-ImageCurrent $wantSha) -and -not $script:Force -and -not $script:ForceBuild) {
-        Info "image $script:Image is up to date"
-        return
+        if (-not (Test-BaseOld $base)) {
+            Info "image $script:Image is up to date"
+            return
+        }
+        $onlyAge = $true
     }
     if (-not (Test-DockerImage $script:Image)) {
         Step "Building $script:Image for the first time — this can take a few minutes"
@@ -713,14 +742,22 @@ function Invoke-Build {
         Step "Rebuilding $script:Image`: adding Apptainer — this can take a few minutes"
     } elseif (-not $script:WithApptainer -and (Get-ImageLabel $script:Image 'sandbox.apptainer')) {
         Step "Rebuilding $script:Image`: removing Apptainer — this can take a few minutes"
+    } elseif ($onlyAge) {
+        Step "Rebuilding $script:Image for a newer system (the one in it: $(Get-AgeText (Get-DaysSince $base))) — this can take a few minutes"
     } else {
         Step "Rebuilding $script:Image — this can take a few minutes"
     }
 
-    $buildArgs = @(
-        'build',
+    $fetch = @()
+    if ($script:Force) { $fetch = @('--pull', '--no-cache') }
+    elseif (Test-BaseOld $base) { $fetch = @('--pull') }
+    if ($fetch.Count -gt 0) { $base = "$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" }
+    $oldId = Get-ImageId
+
+    $buildArgs = @('build') + $fetch + @(
         '--label', "sandbox.dockerfile_sha=$wantSha",
-        '--label', "sandbox.installer_version=$script:InstallerVersion"
+        '--label', "sandbox.installer_version=$script:InstallerVersion",
+        '--label', "sandbox.base_fetched=$base"
     )
     if ($script:WithApptainer) {
         $buildArgs += @('--build-arg', 'WITH_APPTAINER=1', '--label', 'sandbox.apptainer=1')
@@ -731,6 +768,10 @@ function Invoke-Build {
     # diagnostic here, so the success stream stays free for -PrintPath. Write-Host
     # would not do — with stdout redirected the host writes it there anyway.
     & docker @buildArgs | ForEach-Object { [Console]::Error.WriteLine($_) }
+    if ($LASTEXITCODE -ne 0 -and $onlyAge) {
+        Warn 'could not fetch a newer system for the image; the one you have is kept, and works as before. The next update tries again.'
+        return
+    }
     if ($LASTEXITCODE -ne 0) {
         Oops "docker build failed (exit $LASTEXITCODE)"
         Remedy @(
@@ -741,6 +782,7 @@ function Invoke-Build {
         Stop-Installer 1
     }
     Ok "built $script:Image"
+    Remove-ReplacedImage $oldId
 }
 
 # ---- confirmation ---------------------------------------------------------
@@ -952,6 +994,8 @@ function Invoke-Check {
     if (Test-DockerImage $script:Image) {
         if (Test-ImageCurrent (Get-FileSha $df)) { Write-Host "  image               current ($script:Image)" }
         else { Write-Host "  image               needs rebuild ($script:Image)"; $rc = 1 }
+        $base = Get-ImageLabel $script:Image 'sandbox.base_fetched'
+        Write-Host "  image system        $(Get-AgeText (Get-DaysSince $base))$(if (Test-BaseOld $base) { ' (an update fetches it again)' })"
         if (Get-ImageLabel $script:Image 'sandbox.apptainer') { Write-Host "  Apptainer           in the image" }
         else { Write-Host "  Apptainer           not in the image (-WithApptainer adds it)" }
     } else { Write-Host "  image               missing ($script:Image)"; $rc = 1 }

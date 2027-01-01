@@ -2,7 +2,7 @@
 #
 #  THIS FILE IS GENERATED — do not edit it directly.
 #  Source: src/, assembled by tools/build.sh. Edit there and rebuild.
-#  Version 1.10.0
+#  Version 1.11.0
 #
 #
 #   irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.ps1 | iex
@@ -31,7 +31,7 @@ param(
 # Whether -Runtime was given at all, for one that was given as nothing. Read
 # here, where the parameters above were bound.
 $script:RuntimeGiven     = [bool]($PSBoundParameters -and $PSBoundParameters.ContainsKey('Runtime'))
-$script:InstallerVersion = '1.10.0'
+$script:InstallerVersion = '1.11.0'
 $script:RawBase          = 'https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main'
 $script:RepoUrl          = 'https://github.com/mriffle/llm-cli-docker-sandbox'
 $script:Agent            = 'codex'
@@ -249,6 +249,25 @@ function Get-BatchFile {
 }
 
 # --- end of what the installer and the launcher both need -------------------
+
+# How many whole days ago a time was, given in seconds since 1970, or '' for what
+# is no such number and for a time that has yet to come: the mirror of
+# days_since. And the words for it, as age_text has them.
+function Get-DaysSince {
+    param([string]$Seconds)
+    if ($Seconds -cnotmatch '^[0-9]{1,15}$') { return '' }
+    $ago = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$Seconds
+    if ($ago -lt 0) { return '' }
+    return "$([long][Math]::Floor($ago / 86400))"
+}
+
+function Get-AgeText {
+    param([string]$Days)
+    if ($Days -eq '') { return 'of unknown age' }
+    if ($Days -eq '0') { return 'fetched today' }
+    if ($Days -eq '1') { return 'fetched yesterday' }
+    return "fetched $Days days ago"
+}
 
 # ---- the PowerShell this needs ----------------------------------------------
 # Which one, and why, is with $script:MinPowerShell above. Windows PowerShell
@@ -851,14 +870,43 @@ function Test-ImageCurrent {
     return (Get-ImageLabel $script:Image 'sandbox.apptainer') -eq $want
 }
 
+# The system in an image is as old as its base: base_is_old and BASE_MAX_DAYS in
+# the bash installer say why, and when.
+$script:BaseMaxDays = 30
+function Test-BaseOld {
+    param([string]$Fetched)
+    $days = Get-DaysSince $Fetched
+    return ($days -eq '' -or [long]$days -gt $script:BaseMaxDays)
+}
+
+function Get-ImageId {
+    $id = (& docker image inspect -f '{{.Id}}' $script:Image 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { return '' }
+    return $id
+}
+
+# The mirror of drop_replaced_image.
+function Remove-ReplacedImage {
+    param([string]$OldId)
+    if (-not $OldId -or $OldId -eq (Get-ImageId)) { return }
+    $names = (& docker image inspect -f '{{len .RepoTags}}' $OldId 2>$null | Out-String).Trim()
+    if ($names -ne '0') { return }
+    & docker image rm $OldId 2>&1 | Out-Null
+}
+
 function Invoke-Build {
     param([string[]]$ExtraArgs = @())
+    $onlyAge = $false
     $wantSha = Get-FileSha (Join-Path $script:SrcDirPath 'Dockerfile')
 
     if ($script:NoBuild) { Warn "-NoBuild given; skipping docker build"; return }
+    $base = Get-ImageLabel $script:Image 'sandbox.base_fetched'
     if ((Test-ImageCurrent $wantSha) -and -not $script:Force -and -not $script:ForceBuild) {
-        Info "image $script:Image is up to date"
-        return
+        if (-not (Test-BaseOld $base)) {
+            Info "image $script:Image is up to date"
+            return
+        }
+        $onlyAge = $true
     }
     if (-not (Test-DockerImage $script:Image)) {
         Step "Building $script:Image for the first time — this can take a few minutes"
@@ -868,14 +916,22 @@ function Invoke-Build {
         Step "Rebuilding $script:Image`: adding Apptainer — this can take a few minutes"
     } elseif (-not $script:WithApptainer -and (Get-ImageLabel $script:Image 'sandbox.apptainer')) {
         Step "Rebuilding $script:Image`: removing Apptainer — this can take a few minutes"
+    } elseif ($onlyAge) {
+        Step "Rebuilding $script:Image for a newer system (the one in it: $(Get-AgeText (Get-DaysSince $base))) — this can take a few minutes"
     } else {
         Step "Rebuilding $script:Image — this can take a few minutes"
     }
 
-    $buildArgs = @(
-        'build',
+    $fetch = @()
+    if ($script:Force) { $fetch = @('--pull', '--no-cache') }
+    elseif (Test-BaseOld $base) { $fetch = @('--pull') }
+    if ($fetch.Count -gt 0) { $base = "$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" }
+    $oldId = Get-ImageId
+
+    $buildArgs = @('build') + $fetch + @(
         '--label', "sandbox.dockerfile_sha=$wantSha",
-        '--label', "sandbox.installer_version=$script:InstallerVersion"
+        '--label', "sandbox.installer_version=$script:InstallerVersion",
+        '--label', "sandbox.base_fetched=$base"
     )
     if ($script:WithApptainer) {
         $buildArgs += @('--build-arg', 'WITH_APPTAINER=1', '--label', 'sandbox.apptainer=1')
@@ -886,6 +942,10 @@ function Invoke-Build {
     # diagnostic here, so the success stream stays free for -PrintPath. Write-Host
     # would not do — with stdout redirected the host writes it there anyway.
     & docker @buildArgs | ForEach-Object { [Console]::Error.WriteLine($_) }
+    if ($LASTEXITCODE -ne 0 -and $onlyAge) {
+        Warn 'could not fetch a newer system for the image; the one you have is kept, and works as before. The next update tries again.'
+        return
+    }
     if ($LASTEXITCODE -ne 0) {
         Oops "docker build failed (exit $LASTEXITCODE)"
         Remedy @(
@@ -896,6 +956,7 @@ function Invoke-Build {
         Stop-Installer 1
     }
     Ok "built $script:Image"
+    Remove-ReplacedImage $oldId
 }
 
 # ---- confirmation ---------------------------------------------------------
@@ -1107,6 +1168,8 @@ function Invoke-Check {
     if (Test-DockerImage $script:Image) {
         if (Test-ImageCurrent (Get-FileSha $df)) { Write-Host "  image               current ($script:Image)" }
         else { Write-Host "  image               needs rebuild ($script:Image)"; $rc = 1 }
+        $base = Get-ImageLabel $script:Image 'sandbox.base_fetched'
+        Write-Host "  image system        $(Get-AgeText (Get-DaysSince $base))$(if (Test-BaseOld $base) { ' (an update fetches it again)' })"
         if (Get-ImageLabel $script:Image 'sandbox.apptainer') { Write-Host "  Apptainer           in the image" }
         else { Write-Host "  Apptainer           not in the image (-WithApptainer adds it)" }
     } else { Write-Host "  image               missing ($script:Image)"; $rc = 1 }
@@ -1279,7 +1342,7 @@ $AssetDockerfile = @'
 # NOTE: Codex has no auto-updater — version is baked at build time.
 # The launcher rebuilds when a new version ships.
 #
-# Managed by the agent-sandbox installer (v1.10.0). Re-running the
+# Managed by the agent-sandbox installer. Re-running the
 # installer rewrites this file; local edits are backed up first.
 
 FROM node:24-slim
@@ -1403,7 +1466,7 @@ ENV PATH=/home/agent/.npm-global/bin:/opt/agent-sandbox/codex/bin:/home/agent/.c
 $AssetLauncher = @'
 # codex-sandbox.ps1 — run Codex CLI sandboxed in the current directory.
 #
-# Installed by the agent-sandbox installer (v1.10.0):
+# Installed by the agent-sandbox installer (v1.11.0):
 #   irm https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.ps1 | iex
 # Edits here are backed up, not preserved, when you upgrade.
 #
@@ -1412,7 +1475,7 @@ $AssetLauncher = @'
 # ~/.codex/config.toml in the config volume overrides it.
 $ErrorActionPreference = 'Stop'
 
-$SandboxVersion = '1.10.0'
+$SandboxVersion = '1.11.0'
 $RawBase        = 'https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main'
 $RepoUrl        = 'https://github.com/mriffle/llm-cli-docker-sandbox'
 $Agent          = 'codex'
@@ -1536,6 +1599,25 @@ function Get-BatchFile {
 }
 
 # --- end of what the installer and the launcher both need -------------------
+
+# How many whole days ago a time was, given in seconds since 1970, or '' for what
+# is no such number and for a time that has yet to come: the mirror of
+# days_since. And the words for it, as age_text has them.
+function Get-DaysSince {
+    param([string]$Seconds)
+    if ($Seconds -cnotmatch '^[0-9]{1,15}$') { return '' }
+    $ago = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$Seconds
+    if ($ago -lt 0) { return '' }
+    return "$([long][Math]::Floor($ago / 86400))"
+}
+
+function Get-AgeText {
+    param([string]$Days)
+    if ($Days -eq '') { return 'of unknown age' }
+    if ($Days -eq '0') { return 'fetched today' }
+    if ($Days -eq '1') { return 'fetched yesterday' }
+    return "fetched $Days days ago"
+}
 
 # --- the PowerShell this needs ---------------------------------------------
 # Which one, and why, is with $script:MinPowerShell above. Windows PowerShell
@@ -3319,6 +3401,8 @@ function Show-Doctor {
         $built = (& docker image inspect -f '{{index .Config.Labels "sandbox.installer_version"}}' $Image 2>&1 | Out-String).Trim()
         Write-Host "  image               $Image"
         Write-Host "  image built by      installer v$built"
+        $base = (& docker image inspect -f '{{index .Config.Labels "sandbox.base_fetched"}}' $Image 2>$null | Out-String).Trim()
+        Write-Host "  image system        $(Get-AgeText (Get-DaysSince $base))"
     } else {
         Write-Host "  image               MISSING ($Image)"
     }
@@ -3946,11 +4030,14 @@ function Invoke-PreRun {
     if (Test-ImageHasApptainer) {
         $apptainerArgs = @('--build-arg', 'WITH_APPTAINER=1', '--label', 'sandbox.apptainer=1')
     }
+    # As old as it was: this build replays all but its last step.
+    $base = (& docker image inspect -f '{{index .Config.Labels "sandbox.base_fetched"}}' $Image 2>$null | Out-String).Trim()
     & docker build -q `
         --build-arg "CODEX_VERSION=$latest" `
         --label "codex_version=$latest" `
         --label "sandbox.dockerfile_sha=$sha" `
         --label "sandbox.installer_version=$SandboxVersion" `
+        --label "sandbox.base_fetched=$base" `
         @apptainerArgs `
         -t $Image $src | Out-Null
     if ($LASTEXITCODE -eq 0) { Write-Note "now on Codex $latest" }
@@ -3978,7 +4065,7 @@ exit /b %ERRORLEVEL%
 exit /b 1
 
 rem Shim so `codex-sandbox` works from cmd.exe and never trips execution policy.
-rem Installed by the agent-sandbox installer (v1.10.0).
+rem Installed by the agent-sandbox installer (v1.11.0).
 rem
 rem The exit line after the pwsh line begins at byte 390 of this file, and
 rem has to in every release from now on. cmd.exe reads a batch file one
@@ -4006,7 +4093,7 @@ rem ends the block, and what comes after it is run as a command of its own.
 $AssetConfigToml = @'
 # Codex autonomy inside the container. The container is the security
 # boundary, so Codex's own OS-level sandbox is turned off and approvals
-# are disabled. Seeded by the agent-sandbox installer (v1.10.0);
+# are disabled. Seeded by the agent-sandbox installer (v1.11.0);
 # your edits here are preserved across upgrades.
 approval_policy = "never"
 sandbox_mode = "danger-full-access"

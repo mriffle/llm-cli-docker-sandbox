@@ -16,6 +16,9 @@ mkdir -p "$S/sessions"
 [ -z "${FAKE_TMUX_LOG:-}" ] || printf 'tmux %s\n' "$*" >> "$FAKE_TMUX_LOG"
 
 target() { printf '%s' "${1#=}"; }
+# As tmux does: a session gets its name without dots and colons, and one that is
+# asked for by a name with them in it is not found.
+named() { printf '%s' "$1" | tr '.:' '__'; }
 
 cmd=${1:-}; shift || true
 case "$cmd" in
@@ -35,7 +38,7 @@ show-environment)
 new-session)
     name=''; dir=''; pane=''
     while [ $# -gt 0 ]; do
-        case "$1" in -s) shift; name=${1:-} ;; -c) shift; dir=${1:-} ;; -d) ;; *) pane=$1 ;; esac
+        case "$1" in -s) shift; name=$(named "${1:-}") ;; -c) shift; dir=${1:-} ;; -d) ;; *) pane=$1 ;; esac
         shift
     done
     : > "$S/sessions/$name"
@@ -67,6 +70,9 @@ set-environment)
     done
     [ -n "$name" ] && printf '%s' "$val" > "$S/sessions/$name" ;;
 attach-session|attach)
+    name=''
+    while [ $# -gt 0 ]; do case "$1" in -t) shift; name=$(target "${1:-}") ;; esac; shift; done
+    [ -f "$S/sessions/$name" ] || { printf "can't find session: %s\n" "$name" >&2; exit 1; }
     exit 0 ;;
 esac
 exit 0

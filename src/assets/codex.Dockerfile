@@ -2,7 +2,7 @@
 # NOTE: Codex has no auto-updater — version is baked at build time.
 # The launcher rebuilds when a new version ships.
 #
-# Managed by the agent-sandbox installer (v@@VERSION@@). Re-running the
+# Managed by the agent-sandbox installer. Re-running the
 # installer rewrites this file; local edits are backed up first.
 
 FROM node:24-slim

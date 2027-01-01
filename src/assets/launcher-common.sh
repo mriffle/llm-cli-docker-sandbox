@@ -1598,7 +1598,10 @@ start_session() {
 # project slug, so "proj@work" is never also some directory's own name.
 tmux_session_for_pwd() {
     local base session stored
-    base="$AGENT-$(project_slug)${SANDBOX_PROFILE:+@$SANDBOX_PROFILE}"
+    # tmux has no dot in a name: it makes an underscore of it, and then knows no
+    # session by the name that was asked for. The session of `next.js` could
+    # not be attached to, and its agent ran on where nobody saw it.
+    base="$AGENT-$(project_slug | tr . _)${SANDBOX_PROFILE:+@$SANDBOX_PROFILE}"
     # And the runtime, or an Apptainer launch would attach to the Docker
     # session of the same directory, which has another login. Under Apptainer
     # only: a Docker session keeps the name it has always had, so that one
@@ -2025,6 +2028,8 @@ doctor() {
         printf '  image               %s\n' "$IMAGE"
         printf '  image built by      installer v%s\n' \
             "$(docker image inspect -f '{{index .Config.Labels "sandbox.installer_version"}}' "$IMAGE" 2>/dev/null)"
+        printf '  image system        %s\n' \
+            "$(age_text "$(days_since "$(docker image inspect -f '{{index .Config.Labels "sandbox.base_fetched"}}' "$IMAGE" 2>/dev/null)")")"
         if [ -n "$label_uid" ] && [ "$label_uid" != "$(id -u)" ]; then
             printf '  image agent UID     %s  MISMATCH (you are %s) — re-run the installer\n' "$label_uid" "$(id -u)"
         else

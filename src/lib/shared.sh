@@ -229,3 +229,24 @@ docker_rootless() {
     case "$1" in *rootless*) ;; *) return 1 ;; esac
     printf '%s\n' "$1" | grep -qx '[[:space:]]*rootless[[:space:]]*'
 }
+
+# How many whole days ago $1 was, in seconds since 1970. Nothing for what is no
+# such number, and for a time that has yet to come.
+days_since() {
+    local now
+    case "$1" in ''|*[!0-9]*) return 0 ;; esac
+    now=$(date +%s)
+    [ "$now" -ge "$1" ] || return 0
+    printf '%s' $(((now - $1) / 86400))
+}
+
+# When the system in an image was last fetched, in words, given those days.
+# An image from before v1.11.0 does not say.
+age_text() {
+    case "$1" in
+        '') printf 'of unknown age' ;;
+        0)  printf 'fetched today' ;;
+        1)  printf 'fetched yesterday' ;;
+        *)  printf 'fetched %s days ago' "$1" ;;
+    esac
+}

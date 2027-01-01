@@ -3871,3 +3871,36 @@ shim_ends_the_run_at() {
     assert_output_contains 'so they are left as they are'
     refute_docker_ran ' cp /src/config.toml /cfg/config.toml'
 }
+
+# --- a newer system for the image ------------------------------------------------
+
+@test "ps: the image's system is fetched again when it is older than 30 days, and always with -Force" {
+    local f="$FAKE_DOCKER_STATE/images/claude-sandbox-testuser.labels"
+    ps_install claude
+    assert_success
+    assert_docker_ran 'docker build --pull --label'
+    aged() { sed "s/^sandbox.base_fetched=.*/sandbox.base_fetched=$(($(date +%s) - $1 * 86400 - 60))/" "$f" > "$TESTDIR/l" && mv "$TESTDIR/l" "$f"; }
+    aged 30
+    : > "$FAKE_DOCKER_LOG"
+    ps_install claude
+    assert_output_contains 'is up to date'
+    refute_docker_ran 'docker build'
+    aged 31
+    FAKE_DOCKER_BUILD_RC=1 ps_install claude
+    assert_success
+    assert_output_contains 'the one you have is kept'
+    : > "$FAKE_DOCKER_LOG"
+    ps_install claude -Check
+    assert_output_contains 'image system        fetched 31 days ago (an update fetches it again)'
+    ps_install claude
+    assert_success
+    assert_output_contains 'for a newer system (the one in it: fetched 31 days ago)'
+    assert_docker_ran 'docker build --pull --label'
+    assert_docker_ran 'docker image rm sha256:1'
+    : > "$FAKE_DOCKER_LOG"
+    ps_install claude -Force
+    assert_docker_ran 'docker build --pull --no-cache --label'
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    run "$PWSH" -NoProfile -File "$LAUNCHER" --sandbox-doctor
+    assert_output_contains 'image system        fetched today'
+}

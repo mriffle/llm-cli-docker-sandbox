@@ -7,7 +7,7 @@
 # difference it is here for named, required to be present, and taken out
 # before the comparison.
 #
-# There are seven:
+# There are eight:
 #   --sandbox-help          describes two more flags and three more variables
 #   --sandbox-doctor        says one line about the Apptainer runtime, on Linux
 #   a tmux session's pane   is handed four more settings, each of them empty
@@ -15,6 +15,8 @@
 #                           and a credential that the launch would not pass
 #   --sandbox-git           gives the session a github.com token once more, as
 #                           GH_TOKEN, which logs in gh; doctor says so in a line
+#   an image's age          doctor says when the system in it was fetched, and a
+#                           rebuild for a new Codex keeps that date
 #   the home directory      is no place to start a session, nor is one above it
 #   no terminal             a session is started without one where the caller has
 #                           none (v1.8.1's docker refused to start it)
@@ -78,6 +80,12 @@ doctors_gh_line() {
 }
 doctors_two_lines() { doctors_apptainer_line | doctors_gh_line; }
 
+# And when the system in its image was fetched, which doctor says since then.
+doctors_apptainer_and_age() { doctors_apptainer_line | image_age; }
+doctors_two_and_age() { doctors_two_lines | image_age; }
+doctors_git_off_and_age() { doctors_git_off | image_age; }
+panes_settings_and_age() { panes_runtime_settings | image_age; }
+
 # --- help ------------------------------------------------------------------
 
 help_of() {
@@ -140,20 +148,20 @@ ADDED
 # --- doctor ----------------------------------------------------------------
 
 @test "differences: --sandbox-doctor says one line about Apptainer, and is otherwise v1.8.1's" {
-    same_except doctors_apptainer_line claude --sandbox-doctor
+    same_except doctors_apptainer_and_age claude --sandbox-doctor
     [ "$RAN_DOCKER" -gt 0 ] || fail_with "doctor asked docker nothing"
     mkdir -p "$TESTDIR/data one"
     export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
     stage docker volume create claude-profile-work-testuser >/dev/null
     # With a github.com credential, the line about gh too.
     FAKE_DOCKER_GPUS='NVIDIA A' FAKE_DOCKER_APPARMOR=1 FAKE_DOCKER_LEGACY_PROJECTS=1 \
-        same_except doctors_two_lines claude --sandbox-profile work --sandbox-ro "$TESTDIR/data one" --sandbox-rw /usr --sandbox-doctor
+        same_except doctors_two_and_age claude --sandbox-profile work --sandbox-ro "$TESTDIR/data one" --sandbox-rw /usr --sandbox-doctor
     grep -q '^  gh                  logged in to github.com by the same flag$' "$TESTDIR/new.record" \
         || fail_with "doctor does not say that gh is logged in"
-    FAKE_DOCKER_API_VERSION=1.44 same_except doctors_two_lines claude --sandbox-doctor
-    same_except doctors_two_lines codex --sandbox-doctor
+    FAKE_DOCKER_API_VERSION=1.44 same_except doctors_two_and_age claude --sandbox-doctor
+    same_except doctors_two_and_age codex --sandbox-doctor
     unset SANDBOX_NO_UPDATE_CHECK
-    FAKE_UPSTREAM_VERSION=99.0.0 same_except doctors_two_lines claude --sandbox-doctor
+    FAKE_UPSTREAM_VERSION=99.0.0 same_except doctors_two_and_age claude --sandbox-doctor
 }
 
 # With SANDBOX_NO_GIT set, the one line doctor says of git now, put back to
@@ -173,12 +181,12 @@ doctors_git_off() {
     # launch it reported on would pass neither.
     export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL="ada@example.com"
     export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
-    SANDBOX_NO_GIT=1 same_except doctors_git_off claude --sandbox-doctor
+    SANDBOX_NO_GIT=1 same_except doctors_git_off_and_age claude --sandbox-doctor
     grep -q '^  git                 switched off for this launch' "$TESTDIR/new.record" \
         || fail_with "this tree's doctor did not say git is switched off"
     grep -q '^  git identity        Ada Lovelace <ada@example.com>$' "$TESTDIR/old.record" \
         || fail_with "v1.8.1 did not list the identity; the test proves nothing"
-    SANDBOX_NO_GIT=1 same_except doctors_git_off codex --sandbox-doctor
+    SANDBOX_NO_GIT=1 same_except doctors_git_off_and_age codex --sandbox-doctor
 }
 
 @test "differences: the line is there when docker is not, and doctor still stops where it did" {
@@ -202,7 +210,7 @@ doctors_git_off() {
 
 @test "differences: on macOS doctor says nothing about Apptainer: it is v1.8.1's, whole" {
     export SANDBOX_FAKE_UNAME_S=Darwin
-    same claude --sandbox-doctor
+    same_except image_age claude --sandbox-doctor
     [ "$RAN_DOCKER" -gt 0 ] || fail_with "doctor asked docker nothing"
     FAKE_DOCKER_INFO_RC=1 same claude --sandbox-doctor
 }
@@ -265,7 +273,7 @@ panes_git_tokens() {
         same_except panes_runtime_settings claude --sandbox-profile work --sandbox-tmux
     unset FAKE_TMUX_SERVER_ENV
     same_except panes_runtime_settings claude --sandbox-tmux-detached
-    FAKE_CODEX_VERSION=9.9.9 FAKE_TMUX_SERVER_ENV='' same_except panes_runtime_settings codex --sandbox-tmux-detached
+    FAKE_CODEX_VERSION=9.9.9 FAKE_TMUX_SERVER_ENV='' same_except panes_settings_and_age codex --sandbox-tmux-detached
 }
 
 @test "differences: a tmux launch that does not ask for git is v1.8.1's with a token in the environment too" {
@@ -286,4 +294,16 @@ panes_git_tokens() {
     assert_session
     ! grep -q -e ' run ' -e ' exec ' "$FAKE_APPTAINER_LOG" || fail_with "the pane started an Apptainer container: $(cat "$FAKE_APPTAINER_LOG")"
     ! grep -q 'host-services' "$FAKE_TMUX_STATE/pane.out" || fail_with "the pane took the server's SANDBOX_HOST_SERVICES: $(cat "$FAKE_TMUX_STATE/pane.out")"
+}
+
+@test "differences: the Codex rebuild at launch carries the age of the image's system over, and is otherwise v1.8.1's" {
+    # The image is labelled 1.2.3 (setup). A newer release rebuilds it.
+    FAKE_CODEX_VERSION=9.9.9 same_except image_age codex
+    assert_session
+    grep -qxF -- "CODEX_VERSION=9.9.9" "$FAKE_DOCKER_ARGV" || fail_with "the scenario rebuilt nothing"
+    grep -qx -- 'sandbox.base_fetched=[0-9][0-9]*' "$FAKE_DOCKER_ARGV" || fail_with "the date was not carried over"
+    FAKE_CODEX_VERSION=9.9.9 FAKE_DOCKER_BUILD_RC=1 same_except image_age codex
+    # An image that carries Apptainer keeps it through the rebuild.
+    printf 'sandbox.apptainer=1\n' >> "$WORLD/images/codex-sandbox-testuser.labels"
+    FAKE_CODEX_VERSION=9.9.9 same_except image_age codex --sandbox-apptainer
 }

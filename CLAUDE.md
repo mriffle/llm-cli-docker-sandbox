@@ -252,10 +252,10 @@ they arrive above a launcher's last line and inside an installer. In bash:
 `APPTAINER_MIN`, `APPTAINER_FLAGS`, `apptainer_version`,
 `singularity_version`, `sidecar_get`, `probe_field`, `sif_path`,
 `mode_private`, `path_mode`, `own_dir`, `host_arch`, `apptainer_probe_script`,
-`profile_valid`, `path_within`, `link_trail`, `kept_beside`, `docker_rootless`. In PowerShell: `Get-SandboxUser`, `Get-NameHash`,
+`profile_valid`, `path_within`, `link_trail`, `kept_beside`, `docker_rootless`, `days_since`, `age_text`. In PowerShell: `Get-SandboxUser`, `Get-NameHash`,
 `Get-VolumeUser`, `Get-ImageUser`, `Compare-SandboxVersion`,
 `Get-PowerShellVersion`, `Get-PwshVersion`, `MinPowerShell`,
-`Get-BatchFile`, `Test-ProfileName`. **A rule that both sides need goes
+`Get-BatchFile`, `Test-ProfileName`, `Get-DaysSince`, `Get-AgeText`. **A rule that both sides need goes
 there, and is never written out a second time**: `tests/unit/copies.bats`
 fails when one of these names is defined anywhere else under `src/`, when
 either side stops including its file, or when a file gains anything that
@@ -1414,6 +1414,24 @@ beside the one in the bash file:
   a subordinate ID: nothing of the user's can be written. The docs and the
   installer recommended such a Docker up to v1.10.0, and nobody had run one
   (`docker:dind-rootless` is one). Try what you recommend.
+- **A tmux session does not have the name it was given.** tmux makes `_` of a dot
+  and of a colon, and looks nothing up under the name that was asked for. In
+  `next.js` the launcher could not attach to the session it had just started.
+  The stand-in took any name, and its `attach-session` any target; both do as
+  tmux does now.
+- **What decides on a rebuild must not change without a reason to.** The
+  release number was in a comment of the Dockerfile and the `.def`, so each
+  release built every image again: seconds under Docker, all of it under
+  Apptainer. Nothing an image is built from names the release
+  (`tests/unit/images.bats`). An image that a release leaves alone is noted as
+  good for it (`good_for` beside the `.sif`), or the launcher calls it old.
+- **Docker fetches a base image once.** Without `--pull` the system in an image
+  is as old as its first build, and `--force` replayed the same layers. It is
+  asked for again when the image says it is over 30 days old (`base_is_old`,
+  the label `sandbox.base_fetched`), at an install or update and never at a
+  launch. `docker image inspect`'s own date is no help: a build out of the cache
+  gets a new one. `--pull` alone is enough, since a newer base makes every step
+  on it run again, and it lets the accounts of one machine go on sharing layers.
 - **Two empty strings are equal.** `[ "$latest" != "$current" ] || return`
   skipped the Codex install when the registry could not be reached and
   nothing was installed yet: both were empty. Test for "nothing installed"

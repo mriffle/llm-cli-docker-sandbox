@@ -96,7 +96,7 @@ claude-sandbox --sandbox-upgrade --with-apptainer
 | --- | --- | --- |
 | `--runtime NAME` | `-Runtime` | Set up `docker` (the default), `apptainer`, or `all`. `-Runtime` takes `docker` only |
 | `--check` | `-Check` | Report what is installed and whether it is current. Changes nothing |
-| `--force` | `-Force` | Reinstall and rebuild, even when all looks current. Puts files you have changed back as shipped, and keeps your versions as `.bak` files |
+| `--force` | `-Force` | Reinstall and rebuild, even when all looks current, from freshly fetched packages. Puts files you have changed back as shipped, and keeps your versions as `.bak` files |
 | `--with-apptainer` | `-WithApptainer` | Put Apptainer *in* the image, for `--sandbox-apptainer`. Remembered |
 | `--without-apptainer` | `-WithoutApptainer` | Take it out again |
 | `--uninstall` | `-Uninstall` | Remove the launcher and the image. Keeps your logins |

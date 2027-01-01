@@ -2509,3 +2509,49 @@ EOF
     assert_success
     [ "$(printf '%s\n' "$output" | sed 's/v[0-9][0-9.]*//g')" = "$was" ] || fail_with "a Codex install under Docker does not read as in v1.8.1"
 }
+
+# --- a newer system for the image, and images that a release left alone ---------
+
+@test "image: one built by an older release that this one would build alike is left, and is not called old" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    # One that this release built is as it was after a second run.
+    local was; was=$(cksum < "$(SIF).labels")
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    [ "$(cksum < "$(SIF).labels")" = "$was" ] || fail_with "the record was written again: $(cat "$(SIF).labels")"
+    sed -e 's/^installer_version=.*/installer_version=1.9.0/' "$(SIF).labels" > "$TESTDIR/l" && mv "$TESTDIR/l" "$(SIF).labels"
+    mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
+    SANDBOX_RUNTIME=apptainer FAKE_APPTAINER=1 run bash "$HOME/.local/bin/claude-sandbox" --sandbox-doctor
+    assert_output_contains 'older than this launcher'
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    assert_output_contains 'is up to date'
+    SANDBOX_RUNTIME=apptainer FAKE_APPTAINER=1 run bash "$HOME/.local/bin/claude-sandbox" --sandbox-doctor
+    refute_output_contains 'older than this launcher'
+    assert_output_contains 'image system        fetched today'
+    # What built it is still said, and a second run adds nothing.
+    grep -qx 'installer_version=1.9.0' "$(SIF).labels"
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    [ "$(grep -c '^good_for=' "$(SIF).labels")" -eq 1 ]
+}
+
+@test "image: an Apptainer image older than 30 days is built again, and kept where that fails" {
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    sed "s/^base_fetched=.*/base_fetched=$(($(date +%s) - 31 * 86400 - 60))/" "$(SIF).labels" > "$TESTDIR/l" && cp "$TESTDIR/l" "$(SIF).labels"
+    # Where the build fails, and where what it built does not run.
+    local was how; was=$(cksum < "$(SIF)")
+    for how in FAKE_APPTAINER_BUILD_RC=1 FAKE_APPTAINER_SELFTEST_RC=127; do
+        export "${how?}"
+        FAKE_APPTAINER=1 run_install claude --runtime apptainer
+        unset "${how%%=*}"
+        assert_success
+        assert_output_contains 'the one you have is kept, and works as before'
+        [ "$(cksum < "$(SIF)")" = "$was" ] || fail_with "$how: the image was touched"
+        [ -z "$(ls "$(STATE)" | grep -F '.new.')" ] || fail_with "$how: left behind: $(ls "$(STATE)")"
+    done
+    FAKE_APPTAINER=1 run_install claude --runtime apptainer
+    assert_success
+    assert_output_contains 'for a newer system (the one in it: fetched 31 days ago)'
+    [ "$(($(date +%s) - $(sed -n 's/^base_fetched=//p' "$(SIF).labels")))" -lt 600 ]
+}
