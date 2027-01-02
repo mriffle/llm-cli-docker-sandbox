@@ -27,8 +27,9 @@ Both run v1.8.1 itself, from `tests/fixtures/v1.8.1` (never edit those):
 `curl`, `tmux`, `wsl.exe`, `git`, `gh`.
 
 - **`git` and `gh` are faked because the real ones hold real secrets**: unfaked, a
-  developer's own token lands in `$FAKE_DOCKER_ARGV`, which `fail_with` dumps into
-  the log. `common_setup` pins `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`,
+  developer's own name and token land in the stand-in's records
+  (`$FAKE_DOCKER_ARGV`, `$FAKE_DOCKER_ENV`), which a failed assertion dumps into the
+  log. `common_setup` pins `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`,
   `XDG_CONFIG_HOME` and `GIT_TERMINAL_PROMPT` too; a throwaway `HOME` is not enough.
 - **The fake `apptainer` and `singularity` are commands that are not there** (exit
   127) unless a test sets `FAKE_APPTAINER=1` or `FAKE_SINGULARITY=1`. Otherwise every

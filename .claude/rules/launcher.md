@@ -37,7 +37,8 @@ Git and tokens are in `git-and-tokens.md`, Apptainer in `apptainer.md`.
   on it, and remember that the root has more names than `/`.
 - **The project mount is the one mount nobody had to ask for, and it had no
   refusal.** A start in the home directory, or above it, is refused by
-  `home_refusal` / `Get-HomeRefusal`, before a tmux session exists, and by doctor.
+  `home_refusal` / `Get-HomeRefusal`, before a tmux session exists, and by doctor,
+  unless `SANDBOX_ALLOW_HOME=1` asks for it.
 - **The launcher must not know how the image is laid out.** After a build that
   fails, the new launcher runs the old image. No path under
   `/opt/agent-sandbox` and no `--entrypoint` in any docker command; it only
