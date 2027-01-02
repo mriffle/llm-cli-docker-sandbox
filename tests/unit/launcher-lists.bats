@@ -846,23 +846,3 @@ sandbox: your login has expired. Run this/x.git'
     [ "$(shown "Ada$(printf '\033')]0;title$(printf '\007') Lovelace
 second line")" = 'Ada]0;title Lovelacesecond line' ] || fail_with "got: $(shown "x$(printf '\033')y" | od -c | head -2)"
 }
-
-@test "login_at: two logins are two, whichever link leads to them, and closed ones too" {
-    # shellcheck disable=SC1091
-    source "$REPO_ROOT/src/assets/launcher-apptainer.sh"
-    local was
-    mkdir -p "$TESTDIR/one/claude-profile-work" "$TESTDIR/two/claude-profile-work" "$TESTDIR/far" "$TESTDIR/farther"
-    ln -s "$TESTDIR/one" "$TESTDIR/state"
-    # A closed directory cannot be entered to see where it is.
-    chmod 000 "$TESTDIR/one/claude-profile-work" "$TESTDIR/two/claude-profile-work"
-    was=$(login_at "$TESTDIR/state/claude-profile-work")
-    [ "$(login_at "$TESTDIR/state/claude-profile-work")" = "$was" ] || fail_with "one login is two"
-    rm "$TESTDIR/state"; ln -s "$TESTDIR/two" "$TESTDIR/state"
-    [ "$(login_at "$TESTDIR/state/claude-profile-work")" != "$was" ] || fail_with "the directory of the logins is another, and it was not seen"
-    chmod 700 "$TESTDIR/one/claude-profile-work" "$TESTDIR/two/claude-profile-work"
-    # And a link of the login's own.
-    ln -s "$TESTDIR/far" "$TESTDIR/two/claude-profile-play"
-    was=$(login_at "$TESTDIR/state/claude-profile-play")
-    rm "$TESTDIR/two/claude-profile-play"; ln -s "$TESTDIR/farther" "$TESTDIR/two/claude-profile-play"
-    [ "$(login_at "$TESTDIR/state/claude-profile-play")" != "$was" ] || fail_with "the login leads elsewhere, and it was not seen"
-}

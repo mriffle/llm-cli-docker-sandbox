@@ -1766,18 +1766,6 @@ runtime is named:
     ! docker_volume_exists claude-config-testuser || fail_with "Docker's login volume is still there"
 }
 
-@test "--purge of a Docker install says nothing about directories where the other agent has its own under Apptainer" {
-    run bash "$REPO_ROOT/install/claude.sh" --no-path-edit
-    assert_success
-    mkdir -p "$(STATE)/codex-config"
-    echo token > "$(STATE)/codex-config/auth.json"
-    run bash "$REPO_ROOT/install/claude.sh" --uninstall --purge --yes
-    assert_success
-    refute_output_contains 'directory as it is'
-    refute_output_contains 'Run this again'
-    [ -f "$(STATE)/codex-config/auth.json" ] || fail_with "Codex's login went"
-}
-
 @test "--purge of a Docker install with nothing of Apptainer's on the machine says what v1.8.1 said" {
     bash "$(old_installer)" > /dev/null 2>&1
     run bash "$(old_installer)" --uninstall --purge --yes

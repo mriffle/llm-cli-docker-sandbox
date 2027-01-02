@@ -79,11 +79,6 @@ layouts nobody has (the owner's word).
   anything above either is no login (`no_login_dir`). "Removed" is said only after
   looking. `remove_through` does the deleting, for the launcher as well. Links *inside* a login are not followed: a session can make those. A
   test needs a marker at the far end, or the lie passes.
-- **What is deleted is what the user said yes to.** While the question waits a
-  link can be put elsewhere, and with it what is deleted and what is left. The
-  list is worked out again directly before the deleting, whole (`purge_look`),
-  and where it differs nothing is deleted. Do not compare one thing at a time:
-  that was tried, and each review found the next one.
 - **A link that cannot be followed is not a plain directory, and not
   nothing.** A session can close its own login's directory, and scratch space may
   not be mounted here. `link_unread`: such a login is left, and said to be.

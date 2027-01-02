@@ -1609,11 +1609,7 @@ tmux_session_for_pwd() {
         printf '%s' "$base"; return 0
     fi
     stored=$(tmux show-environment -t "=$base" SANDBOX_PWD 2>/dev/null | cut -d= -f2-)
-    # -ef is for a session that a release up to v1.11.0 started: it noted the
-    # path as typed.
-    if [ "$stored" = "$here" ] || [ "$stored" -ef "$here" ]; then
-        printf '%s' "$base"; return 0
-    fi
+    if [ "$stored" -ef "$here" ]; then printf '%s' "$base"; return 0; fi
     printf '%s' "$own"
 }
 

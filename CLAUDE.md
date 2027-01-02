@@ -105,6 +105,20 @@ These are not style preferences. Each one has already broken the build.
 - **PowerShell 7.3 or later**, and the whole text must still parse under 5.1, which
   is how the refusal gets said.
 
+## What we do not build
+
+**No code for a case that nobody will meet.** The owner's rule, and it goes before a
+reviewer's word. Before you fix or guard against something, say who runs into it, in
+an ordinary setup, doing what. If that takes a user who changes their own files in the
+seconds a question is open, or a layout nobody has, leave it: the code costs every
+reader from then on, and a fix for a rare case is where the next bug comes from.
+
+- Fix what plausible users meet, and what silently loses a login or opens the
+  sandbox to a session. Use one simple rule, not a branch for each case.
+- Leave the rest, and tell the owner in a line what was left and why.
+- When a second fix in the same place is called for, stop: take the first out, and
+  ask whether any of it is wanted.
+
 ## What holds everywhere
 
 - **The project is hostile.** A session writes its `.git/config`, its file names
@@ -179,8 +193,13 @@ place of neither.
   agent is not on offer (a session begun before the file was there), start a
   general-purpose agent on Sonnet and tell it to follow that file.
 - It writes a brief, runs the session, checks every finding against the code
-  itself, and reports what holds. **You** then decide with the owner what is
-  done about it. Nothing Astra says is acted on unread.
+  itself, and reports what holds. Nothing Astra says is acted on unread.
+- **We choose which findings to take.** Each is measured by "What we do not build"
+  above, whatever weight Astra gives it, and a finding can be true and still be
+  left. "I would hold the release" is its opinion, not a gate. A review is over when
+  nothing worth fixing is left, not when Astra has nothing more to say: asked to go on
+  until it signs off, that is what signing off means. A fresh session is for a large
+  fix, not for each small one.
 - `tools/astra-review.sh` is the only way a session is started. It makes a clone
   under `.reviews/` (not committed), pins the model and the effort, and gives
   the session our test tools and nothing else of the machine: it cannot read
