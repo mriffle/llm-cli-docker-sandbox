@@ -218,7 +218,7 @@ teardown() { common_teardown; }
     same claude
     [ "$status" -ne 0 ] || fail_with "a launch with no image succeeded"
     FAKE_DOCKER_INFO_RC=1 same claude
-    FAKE_DOCKER_INFO_RC=1 same claude --sandbox-tmux
+    # (With --sandbox-tmux it is in docker-differences.bats.)
     local without
     without=$(path_without docker)
     LAUNCH_PATH="$without" same claude
