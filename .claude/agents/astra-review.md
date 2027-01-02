@@ -67,6 +67,9 @@ Read `result.json`. For every finding, look for yourself:
   whether it is as serious as it says. Check CLAUDE.md, the
   file in `.claude/rules/` for that code, and sections 2 and 5.10 of
   APPTAINER-PLAN.md: it may be a decision, or known.
+- Then say who meets it, in an ordinary setup. Where that is hardly anybody, say
+  "true, and too rare to fix": the project leaves those on purpose (CLAUDE.md,
+  "What we do not build"), whatever weight Astra gives them.
 - What it says it could not run, you may, where it is one of the project's own
   tests: `tools/test.sh e2e-apptainer` or `e2e`, one at a time, and only when a
   finding turns on it. Read a command that the session wrote before you run it

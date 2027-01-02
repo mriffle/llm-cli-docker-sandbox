@@ -2591,31 +2591,6 @@ EOF
     [ -e "$HOME/keep-me" ] || fail_with "the home directory was emptied"
 }
 
-@test "profile: a link that leads elsewhere by the time of the deleting deletes neither" {
-    # What was shown to the user is one login, and what the name leads to now
-    # another. tail is what the last look before the deleting runs.
-    local d bin="$TESTDIR/swap" real
-    real=$(command -v tail)
-    mkdir -p "$TESTDIR/scratch/work" "$TESTDIR/scratch/other" "$bin" "$STATE"
-    for d in work other; do echo token > "$TESTDIR/scratch/$d/.credentials.json"; done
-    ln -s "$TESTDIR/scratch/work" "$STATE/claude-profile-work"
-    cat > "$bin/tail" <<EOF
-#!/bin/sh
-rm -f "$STATE/claude-profile-work"; ln -s "$TESTDIR/scratch/other" "$STATE/claude-profile-work"
-echo swapped > "$TESTDIR/swapped"
-exec "$real" "\$@"
-EOF
-    chmod +x "$bin/tail"
-    PATH="$bin:$PATH" launch --sandbox-runtime=apptainer --sandbox-delete-profile work --yes
-    [ -e "$TESTDIR/swapped" ] || fail_with "the link was never changed: this shows nothing"
-    assert_status 1
-    assert_output_contains "did not delete $STATE/claude-profile-work: it does not lead where it did when you were shown it"
-    refute_output_contains 'deleted profile'
-    for d in work other; do
-        [ -f "$TESTDIR/scratch/$d/.credentials.json" ] || fail_with "the login in $d went"
-    done
-}
-
 @test "profile: one that cannot be deleted says why" {
     [ "$(id -u)" -ne 0 ] || skip "root can delete anything"
     mkdir -p "$STATE/claude-profile-work" "$STATE/locks"

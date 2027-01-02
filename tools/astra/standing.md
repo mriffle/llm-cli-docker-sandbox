@@ -54,6 +54,13 @@ claims to check.
 - Something that goes wrong for somebody: say who, doing what, and what they
   see. Show it: break it, run it, and give the command and its output. When
   you have only read it, say `read`.
+- It has to happen to somebody in an ordinary setup. This project does not add code for
+  very rare cases: one that needs the user to change their own files while a
+  question is open, or a layout that hardly anybody has, is left on purpose. Put
+  such a thing in `checked`, in a line, and not in the findings.
+- A fix you suggest should be the simplest there is, or the removal of something.
+  Code that is more than its purpose needs is a finding too, and so is a simple
+  way to make it better: those are welcome.
 - `significant` means it should hold a release. Do not inflate, and do not pad:
   a short list is a good result, and so is an empty one. No matters of style.
 - Before you write one down, try to prove yourself wrong.

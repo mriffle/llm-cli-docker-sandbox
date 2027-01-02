@@ -331,20 +331,14 @@ kept_beside() {
 }
 
 # Where PATH leads when it is a link to a directory: that directory, by its
-# physical name. Nothing when it is no link.
+# physical name. Nothing when it is no link, and nothing for a link that cannot be
+# followed from here: to a directory its owner has closed (a session can do that
+# to its own login, `chmod 000`), to scratch space that is not mounted on this
+# machine. `rm -rf` of that one removes the link alone, and whatever login it led
+# to is still there.
 led_to() {
     [ -L "$1" ] || return 0
     ( unset CDPATH; cd -- "$1" 2>/dev/null && pwd -P ) || true
-}
-
-# True for a link that cannot be followed to a directory from here, so that
-# nobody can say where it leads: to a directory its owner has closed (a
-# session can do that to its own login, `chmod 000`), to one below a
-# directory that is closed, to scratch space that is not mounted on this
-# machine, or to what is no directory. `rm -rf` of the name removes the link
-# alone, and whatever login it led to is still there.
-link_unread() {
-    [ -L "$1" ] && [ -z "$(led_to "$1")" ]
 }
 
 # True for a directory that the home directory is, or is in: the root, the
@@ -362,22 +356,17 @@ no_login_dir() {
     return 1
 }
 
-# Take a directory of the sandbox's own away, and with it what it leads to
-# when it is a link. A login kept on scratch space, by a home with a quota, is
-# a link in the state directory: `rm -rf` of the name removes the link alone,
-# and the credentials stay at the far end with nothing left that names them.
-# 0 when nothing of it is left. A link to the root or to something the home
-# directory is in is no login, and is left alone.
-# remove_through PATH LED: LED is what the caller's led_to said, and its checks
-# were made of: where PATH leads elsewhere by now, nothing is deleted. Where the
-# user was asked first, the caller looks again at the whole of it before this.
+# remove_through PATH LED: take a directory of the sandbox's own away, and with
+# it what it leads to when it is a link, which is LED, led_to's answer. A login
+# kept on scratch space, by a home with a quota, is a link in the state
+# directory: `rm -rf` of the name removes the link alone, and the credentials stay
+# at the far end with nothing left that names them. 0 when nothing of it is left.
+# A link that cannot be followed is left alone, and so is one to the root or to
+# something the home directory is in, which is no login.
 remove_through() {
-    local path=$1 target
-    ! link_unread "$path" || return 1
-    target=$(led_to "$path")
-    [ "$target" = "$2" ] || return 1
-    if [ -n "$target" ]; then
-        ! no_login_dir "$target" || return 1
+    local path=$1 target=$2
+    if [ -L "$path" ]; then
+        [ -n "$target" ] && ! no_login_dir "$target" || return 1
         # Files a session made read-only must not stop this.
         chmod -R u+rwX "$target" 2>/dev/null || true
         rm -rf "${target:?}" || true
@@ -4662,11 +4651,9 @@ apptainer_uninstall() {
 }
 
 # What a purge is about to delete: names of volumes, and of directories under
-# apptainer_state_dir. PURGE_SHOWN is what purge_look said of the directories
-# when the user was shown them.
+# apptainer_state_dir.
 PURGE_VOLS=''
 PURGE_DIRS=''
-PURGE_SHOWN=''
 
 # This user's volumes that are there, the login profiles' included, by their
 # names alone. 0 when Docker said which there are, 2 when there is no docker
@@ -4719,44 +4706,24 @@ purge_show_vols() {
 }
 
 purge_show_dirs() {
-    local line first=1
-    PURGE_SHOWN=$(purge_look)
-    while IFS= read -r line; do
-        [ -n "$first" ] || warn_more "$line"
-        first=''
-    done <<EOF
-$PURGE_SHOWN
-EOF
-}
-
-# What is to be deleted, in the words of the list: a line for each, with where it
-# leads and whether it is left.
-purge_list_dirs() {
     local dir state led other
     state=$(apptainer_state_dir)
     for dir in $PURGE_DIRS; do
         led=$(led_to "$state/$dir")
         other=''
         [ -z "$led" ] || other=$(kept_beside "$state" "$led" "$dir") || other=''
-        if link_unread "$state/$dir"; then
-            printf '    %s, a link that cannot be followed from here, which is left as it is\n' "$state/$dir"
+        if [ -L "$state/$dir" ] && [ -z "$led" ]; then
+            warn_more "    $state/$dir, a link that cannot be followed from here, which is left as it is"
         elif [ -n "$led" ] && no_login_dir "$led"; then
-            printf '    %s, a link to %s, which is no login and is left as it is\n' "$state/$dir" "$led"
+            warn_more "    $state/$dir, a link to $led, which is no login and is left as it is"
         elif [ -n "$other" ]; then
-            printf '    %s, a link to %s, which is left as it is: %s is kept in the same place\n' "$state/$dir" "$led" "$other"
+            warn_more "    $state/$dir, a link to $led, which is left as it is: $other is kept in the same place"
         elif [ -n "$led" ]; then
-            printf '    %s, a link to %s, which is deleted with it\n' "$state/$dir" "$led"
+            warn_more "    $state/$dir, a link to $led, which is deleted with it"
         else
-            printf '    %s\n' "$state/$dir"
+            warn_more "    $state/$dir"
         fi
     done
-}
-
-# A line with the directory that all of it is in, which may be reached by a link,
-# and then the list.
-purge_look() {
-    printf '%s\n' "$(unset CDPATH; cd -- "$(apptainer_state_dir)" 2>/dev/null && pwd -P)"
-    purge_list_dirs
 }
 
 # Delete what the two lists name. Only after the question.
@@ -4779,16 +4746,6 @@ purge_delete() {
         fi
         case "$nl$all$nl" in *"$nl$vol$nl"*) warn "could not remove volume $vol" ;; esac
     done
-    # Looked at again, whole, and nothing is deleted unless it is what the user
-    # said yes to: while a question waits, a link can be put elsewhere, and what
-    # is deleted or left goes by where each of them leads.
-    # Where no directory was shown there is none to look at: a Docker user has
-    # no use for a word about them.
-    [ -z "$PURGE_DIRS" ] || purge_find_dirs
-    if [ -n "$PURGE_SHOWN" ] && [ "$(purge_look)" != "$PURGE_SHOWN" ]; then
-        warn "left every directory as it is: what is there is not what you were shown. Run this again"
-        return 0
-    fi
     # A login that a session is running under stays, as a volume does
     # that a container has mounted; and with it what every session of
     # this agent uses.
@@ -4802,11 +4759,11 @@ purge_delete() {
             warn "could not remove $state/$dir — a session is still running"
             continue ;;
         esac
-        if link_unread "$state/$dir"; then
+        led=$(led_to "$state/$dir")
+        if [ -L "$state/$dir" ] && [ -z "$led" ]; then
             warn "left $state/$dir as it is: it is a link that cannot be followed from here — what it leads to is still there"
             continue
         fi
-        led=$(led_to "$state/$dir")
         if [ -n "$led" ] && ! no_login_dir "$led" && other=$(kept_beside "$state" "$led" "$dir"); then
             warn "left $state/$dir as it is: $other is kept in the same place, $led"
             continue
@@ -5568,20 +5525,14 @@ kept_beside() {
 }
 
 # Where PATH leads when it is a link to a directory: that directory, by its
-# physical name. Nothing when it is no link.
+# physical name. Nothing when it is no link, and nothing for a link that cannot be
+# followed from here: to a directory its owner has closed (a session can do that
+# to its own login, `chmod 000`), to scratch space that is not mounted on this
+# machine. `rm -rf` of that one removes the link alone, and whatever login it led
+# to is still there.
 led_to() {
     [ -L "$1" ] || return 0
     ( unset CDPATH; cd -- "$1" 2>/dev/null && pwd -P ) || true
-}
-
-# True for a link that cannot be followed to a directory from here, so that
-# nobody can say where it leads: to a directory its owner has closed (a
-# session can do that to its own login, `chmod 000`), to one below a
-# directory that is closed, to scratch space that is not mounted on this
-# machine, or to what is no directory. `rm -rf` of the name removes the link
-# alone, and whatever login it led to is still there.
-link_unread() {
-    [ -L "$1" ] && [ -z "$(led_to "$1")" ]
 }
 
 # True for a directory that the home directory is, or is in: the root, the
@@ -5599,22 +5550,17 @@ no_login_dir() {
     return 1
 }
 
-# Take a directory of the sandbox's own away, and with it what it leads to
-# when it is a link. A login kept on scratch space, by a home with a quota, is
-# a link in the state directory: `rm -rf` of the name removes the link alone,
-# and the credentials stay at the far end with nothing left that names them.
-# 0 when nothing of it is left. A link to the root or to something the home
-# directory is in is no login, and is left alone.
-# remove_through PATH LED: LED is what the caller's led_to said, and its checks
-# were made of: where PATH leads elsewhere by now, nothing is deleted. Where the
-# user was asked first, the caller looks again at the whole of it before this.
+# remove_through PATH LED: take a directory of the sandbox's own away, and with
+# it what it leads to when it is a link, which is LED, led_to's answer. A login
+# kept on scratch space, by a home with a quota, is a link in the state
+# directory: `rm -rf` of the name removes the link alone, and the credentials stay
+# at the far end with nothing left that names them. 0 when nothing of it is left.
+# A link that cannot be followed is left alone, and so is one to the root or to
+# something the home directory is in, which is no login.
 remove_through() {
-    local path=$1 target
-    ! link_unread "$path" || return 1
-    target=$(led_to "$path")
-    [ "$target" = "$2" ] || return 1
-    if [ -n "$target" ]; then
-        ! no_login_dir "$target" || return 1
+    local path=$1 target=$2
+    if [ -L "$path" ]; then
+        [ -n "$target" ] && ! no_login_dir "$target" || return 1
         # Files a session made read-only must not stop this.
         chmod -R u+rwX "$target" 2>/dev/null || true
         rm -rf "${target:?}" || true
@@ -9452,15 +9398,8 @@ apptainer_login_claim() {
     case "$rc" in 0|1) return "$rc" ;; *) return 2 ;; esac
 }
 
-# Where a login's directory is: the one it is in, which may itself be reached by a
-# link, and where a link of its own name leads. Not by entering it: a session can
-# close its own login's directory, and two that are closed would look alike.
-login_at() {
-    printf '%s\n%s\n' "$(unset CDPATH; cd -- "${1%/*}" 2>/dev/null && pwd -P)" "$(led_to "$1")"
-}
-
 apptainer_delete_profile() {
-    local name=${1:-} yes=${2:-} dir reply claim=0 led other at
+    local name=${1:-} yes=${2:-} dir reply claim=0 led other
     [ -n "$name" ] || ldie "--sandbox-delete-profile needs a name"
     if [ "$name" = default ]; then
         lwarn "the default login is not a profile, and is not deleted this way"
@@ -9480,9 +9419,8 @@ apptainer_delete_profile() {
     # leaves the account where nothing names it.
     # Where that cannot be read (a session can close its own login directory),
     # the link would go and the login stay.
-    ! link_unread "$dir" || ldie "could not delete $dir: it is a link, and where it leads cannot be read. The login is still there."
     led=$(led_to "$dir")
-    at=$(login_at "$dir")
+    [ ! -L "$dir" ] || [ -n "$led" ] || ldie "could not delete $dir: it is a link, and where it leads cannot be read. The login is still there."
     if [ "$yes" != --yes ]; then
         lwarn "this deletes the $AGENT_NAME login \"$name\": its account, and the settings and"
         if [ -n "$led" ]; then
@@ -9508,10 +9446,6 @@ apptainer_delete_profile() {
             ldie "could not delete $dir: it is a link to $led, and $other is kept in the same place"
         fi
     fi
-    # While the question waited, that link may have been put elsewhere, or one
-    # that the directory of all the logins is.
-    [ "$(login_at "$dir")" = "$at" ] \
-        || ldie "did not delete $dir: it does not lead where it did when you were shown it"
     if remove_through "$dir" "$led"; then
         lwarn "deleted profile $name${led:+, and $led, which its directory was a link to}"
         return 0
@@ -9973,11 +9907,7 @@ tmux_session_for_pwd() {
         printf '%s' "$base"; return 0
     fi
     stored=$(tmux show-environment -t "=$base" SANDBOX_PWD 2>/dev/null | cut -d= -f2-)
-    # -ef is for a session that a release up to v1.11.0 started: it noted the
-    # path as typed.
-    if [ "$stored" = "$here" ] || [ "$stored" -ef "$here" ]; then
-        printf '%s' "$base"; return 0
-    fi
+    if [ "$stored" -ef "$here" ]; then printf '%s' "$base"; return 0; fi
     printf '%s' "$own"
 }
 
