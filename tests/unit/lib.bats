@@ -98,6 +98,13 @@ teardown() { common_teardown; }
     version_gt v1.0.1 v1.0
 }
 
+@test "version_gt: what follows the number does not count, on either side" {
+    version_gt 1.2.3-rc1 1.2.2
+    ! version_gt 1.2.3-rc1 1.2.3
+    ! version_gt 1.2.3 1.2.3-rc1
+    version_gt 1.2.3 1.2.2-rc1
+}
+
 @test "version_gt: an empty or junk version never wins" {
     ! version_gt "" 1.0.0
     version_gt 1.0.0 ""
@@ -521,4 +528,24 @@ apptainer_says() {
     [ "$(manifest_get def_sha)" = "$def_sha" ]
     [ "$(manifest_get apptainer)" = '' ]
     [ "$(manifest_get dockerfile_sha)" != "$df_sha" ]
+}
+
+@test "purge: a login whose link is changed while the question waits is left, and so is what it led to" {
+    local state d
+    state=$(apptainer_state_dir)
+    mkdir -p "$state/claude-local" "$TESTDIR/shown" "$TESTDIR/other"
+    for d in shown other; do echo token > "$TESTDIR/$d/.credentials.json"; done
+    ln -s "$TESTDIR/shown" "$state/claude-config"
+    purge_find_dirs
+    purge_show_dirs 2> "$TESTDIR/list"
+    assert_file_contains "$TESTDIR/list" "a link to $(cd "$TESTDIR/shown" && pwd -P), which is deleted with it"
+    rm "$state/claude-config"; ln -s "$TESTDIR/other" "$state/claude-config"
+    run purge_delete
+    assert_success
+    assert_output_contains "left $state/claude-config as it is: it does not lead where it did when you were asked"
+    for d in shown other; do
+        [ -f "$TESTDIR/$d/.credentials.json" ] || fail_with "the login in $d went"
+    done
+    # What was not changed is deleted as it was said to be.
+    [ ! -e "$state/claude-local" ] || fail_with "nothing else was deleted either"
 }

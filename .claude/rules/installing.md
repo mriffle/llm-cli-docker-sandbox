@@ -91,7 +91,9 @@ layouts nobody has (the owner's word).
   such volume" and "no Docker" are the same exit status. So Docker is asked for the
   list of volumes once, before anything is removed (`purge_find_vols`), and a list
   that fails is a Docker that does not answer: an install that is Docker's stops
-  there. Nothing is asked again before each removal, and a failure is judged by the
+  there. With no record of an install, logins are found by their names, in Docker and
+  in the state directory: the manifest may be gone and the credentials not.
+  Nothing is asked again before each removal, and a failure is judged by the
   list. In tests use `stopped_docker` and `hollow_docker`: `FAKE_DOCKER_INFO_RC`
   alone leaves a Docker that still deletes volumes.
 

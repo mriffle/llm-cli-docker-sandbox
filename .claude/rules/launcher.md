@@ -92,8 +92,9 @@ Git and tokens are in `git-and-tokens.md`, Apptainer in `apptainer.md`.
   on the text of the command.
   A token (`TMUX_TOKENS`) cannot go on a command line: with `--sandbox-git` the
   pane gets the names, empty, and the name of a file only the user can read
-  (`tmux_tokens_put`, `file_safe_dir`), which `tmux_tokens_take` reads and removes
-  first thing. A file that is gone stops the launch, since what answered in its
+  (`tmux_tokens_put`), in a directory where nobody else can put another in its
+  place, which `file_safe_dir` asks of every directory down to it, as ssh does.
+  `tmux_tokens_take` reads and removes it first thing. A file that is gone stops the launch, since what answered in its
   place may be another account's. `--sandbox-git` may stand behind
   `--sandbox-tmux`: `tmux_wants_git` looks with the pane's own parser
   (`take_flags`), not for the word, which further on is the agent's.

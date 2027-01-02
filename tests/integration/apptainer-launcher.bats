@@ -2625,6 +2625,16 @@ EOF
     assert_status 1
     assert_output_contains 'ermission denied'
     assert_output_contains "could not delete $STATE/claude-profile-work"
+    # And one that is kept elsewhere, by a link.
+    rmdir "$STATE/claude-profile-work"
+    mkdir -p "$TESTDIR/scratch/work"
+    ln -s "$TESTDIR/scratch/work" "$STATE/claude-profile-work"
+    chmod 500 "$TESTDIR/scratch"
+    launch --sandbox-runtime=apptainer --sandbox-delete-profile work --yes
+    chmod 700 "$TESTDIR/scratch"
+    assert_status 1
+    assert_output_contains 'ermission denied'
+    assert_output_contains 'the login is still there'
 }
 
 @test "profile: one with a session running under it on this machine is not deleted" {

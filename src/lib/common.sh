@@ -2302,9 +2302,11 @@ apptainer_uninstall() {
 }
 
 # What a purge is about to delete: names of volumes, and of directories under
-# apptainer_state_dir.
+# apptainer_state_dir. PURGE_LED has where each of those directories led when it
+# was shown, in the same order, empty for one that is no link.
 PURGE_VOLS=''
 PURGE_DIRS=''
+PURGE_LED=()
 
 # This user's volumes that are there, the login profiles' included, by their
 # names alone. 0 when Docker said which there are, 2 when there is no docker
@@ -2359,8 +2361,10 @@ purge_show_vols() {
 purge_show_dirs() {
     local dir state led other
     state=$(apptainer_state_dir)
+    PURGE_LED=()
     for dir in $PURGE_DIRS; do
         led=$(led_to "$state/$dir")
+        PURGE_LED+=("$led")
         other=''
         [ -z "$led" ] || other=$(kept_beside "$state" "$led" "$dir") || other=''
         if link_unread "$state/$dir"; then
@@ -2377,9 +2381,9 @@ purge_show_dirs() {
     done
 }
 
-# Delete what the two lists name. Only after the question.
+# Delete what the two lists name, as they were shown. Only after the question.
 purge_delete() {
-    local vol all dir state busy led other nl='
+    local vol all dir state busy led other i=-1 nl='
 '
     state=$(apptainer_state_dir)
     for vol in $PURGE_VOLS; do
@@ -2406,6 +2410,7 @@ purge_delete() {
     done
     [ -z "$busy" ] || busy="$busy $AGENT-local $STORE_BASENAMES"
     for dir in $PURGE_DIRS; do
+        i=$((i + 1))
         case " $busy " in *" $dir "*)
             warn "could not remove $state/$dir — a session is still running"
             continue ;;
@@ -2415,6 +2420,10 @@ purge_delete() {
             continue
         fi
         led=$(led_to "$state/$dir")
+        if [ "$led" != "${PURGE_LED[$i]-}" ]; then
+            warn "left $state/$dir as it is: it does not lead where it did when you were asked"
+            continue
+        fi
         if [ -n "$led" ] && ! no_login_dir "$led" && other=$(kept_beside "$state" "$led" "$dir"); then
             warn "left $state/$dir as it is: $other is kept in the same place, $led"
             continue
