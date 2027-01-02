@@ -40,7 +40,10 @@ you can read what it said.
 :::{dropdown} Names, settings and tokens in tmux
 - From anywhere, a phone's SSH client too: `tmux ls` shows the sessions, named after the
   agent and the project, and `tmux attach -t NAME` opens one. A second login adds
-  `@<profile>` to the name, and Apptainer adds `+apptainer`.
+  `@<profile>` to the name, and Apptainer adds `+apptainer`. Where two projects have
+  folders of one name, the second's session has a short code at the end of its name.
+- A project you reach through a link is the same project: you get its one session, named
+  after the real folder.
 - A session has the options and `SANDBOX_*` variables of the command that started it,
   and none left over from an earlier one. Going back to a running session changes
   nothing about it.

@@ -18,9 +18,8 @@ Most likely first.
 
 | Item | What happens | Who meets it |
 | --- | --- | --- |
-| F11 | A `--sandbox-tmux` session is named and found by the path as typed, so a project reached through a link can get a second session. And of two directories with one name (`a/web` and `b/web`), the second's session is not found again once the first's has ended, and a new one is started beside it. | uncommon |
 | F15 | fish and tcsh users: the `PATH` line is written to `~/.profile`, which those shells do not read, and the installer says new terminals will have it. And a second agent installed with another `--prefix` gets no line of its own. **Left, on the owner's word of 2027-01-01**: he doubts that anybody meets it. | fish and tcsh users |
-| F09 | A Dockerfile that differs from ours and that we have no record of (a first build that failed and was then edited, or `--src-dir` at one's own) is replaced with no copy kept. The Dockerfile's own header calls `--src-dir` the way to customise it. | uncommon |
+| F09 | A Dockerfile that differs from ours and that we have no record of (a first build that failed and was then edited, or `--src-dir` at one's own) is replaced with no copy kept. The Dockerfile's own header calls `--src-dir` the way to customise it. **Left, on the owner's word of 2027-01-01**: customised Dockerfiles are not to be officially supported. | uncommon |
 | A08 | PowerShell: `--sandbox-tmux` is handed to the agent and not refused with a word, and doctor ends 0 whatever it finds. | uncommon |
 | A07 | PowerShell: a project reached through a junction or a `subst` drive is a second project, with a memory of its own. Whether `c:\users` and `C:\Users` differ too is not known. | uncommon |
 | A25 | While a new Codex release cannot be installed, every launch tries the build again before it starts the old one. | uncommon |
@@ -31,7 +30,7 @@ Most likely first.
 | U04 | PowerShell: the install time is local time and is labelled `Z`. | everybody there, cosmetic |
 | F03 | On Linux and macOS an account name that Docker does not take (`Bob`, `jdoe@example.com`) cannot install for Docker: the installer stops and says why. The owner's decision of 2027-01-01, until somebody meets it. PowerShell changes such a name into one that works. | rare |
 | F12 | `--sandbox-tmux` hands its command to the user's own shell in `sh` syntax. With fish or csh the session ends at once. Left, with F15. | fish and csh users of tmux |
-| F13 | WSL and PowerShell share one Docker and the same names. An uninstall on one side removes the other's image, and a build from PowerShell records no user ID, so a WSL session may then be unable to write the project. | people who use both routes |
+| F13 | WSL and PowerShell share one Docker and the same names. An uninstall on one side removes the other's image, and a build from PowerShell records no user ID, so a WSL session may then be unable to write the project. **Left for now, on the owner's word of 2027-01-01.** | people who use both routes |
 | A01 | If Docker cannot start the small container that reads a volume's owner, the install stops with no message, and `--check` calls that volume present. | rare |
 | A04 | PowerShell: a Hyper-V Docker Desktop is refused where the only WSL distributions are WSL1. | rare |
 | A05 | `FORCE`, `QUIET`, `NO_BUILD`, `PURGE` and the like, exported in the shell, act as the installer's flags (bash). | rare |

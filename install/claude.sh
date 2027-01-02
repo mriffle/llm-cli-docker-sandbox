@@ -5783,8 +5783,9 @@ require_image() {
 # Docker demands [a-zA-Z0-9][a-zA-Z0-9_.-]* — project directories do not.
 # Note the printf: piping `basename` into tr would turn its trailing newline
 # into another separator and leave every name with a stray dash.
-project_slug() {
-    local base=${PWD##*/}
+project_slug() {   # [DIRECTORY], the one the launch is made in if none is given
+    local base=${1:-$PWD}
+    base=${base##*/}
     [ -n "$base" ] || base=root
     printf '%s' "$base" | tr -c 'a-zA-Z0-9_.-' '-'
 }
@@ -9927,25 +9928,40 @@ start_session() {
 # name for the same reason: without it, a second login started in the same
 # directory would attach to the first one's session. The @ cannot appear in a
 # project slug, so "proj@work" is never also some directory's own name.
+# It goes by the directory itself and not by the path that was typed, as the
+# project's mount does: through a link it is the same project, and a second
+# session there is a second agent on the same files.
 tmux_session_for_pwd() {
-    local base session stored
+    local base own here stored
+    here=$(host_workdir)
     # tmux has no dot in a name: it makes an underscore of it, and then knows no
     # session by the name that was asked for. The session of `next.js` could
     # not be attached to, and its agent ran on where nobody saw it.
-    base="$AGENT-$(project_slug | tr . _)${SANDBOX_PROFILE:+@$SANDBOX_PROFILE}"
+    base="$AGENT-$(project_slug "$here" | tr . _)${SANDBOX_PROFILE:+@$SANDBOX_PROFILE}"
     # And the runtime, or an Apptainer launch would attach to the Docker
     # session of the same directory, which has another login. Under Apptainer
     # only: a Docker session keeps the name it has always had, so that one
     # left detached before an upgrade can still be found. The + cannot be in
     # a project slug or a profile name either.
     [ "$RUNTIME" != apptainer ] || base="$base+apptainer"
+    # The name with the hash first. It was given while another directory had
+    # the plain one, and that session may have ended since: asked for the other
+    # way round, the plain name was free, and this project got a second session
+    # while its first ran on where nobody saw it.
+    own="$base-$(short_hash "$here")"
+    if tmux has-session -t "=$own" 2>/dev/null; then
+        printf '%s' "$own"; return 0
+    fi
     if ! tmux has-session -t "=$base" 2>/dev/null; then
         printf '%s' "$base"; return 0
     fi
     stored=$(tmux show-environment -t "=$base" SANDBOX_PWD 2>/dev/null | cut -d= -f2-)
-    if [ "$stored" = "$PWD" ]; then printf '%s' "$base"; return 0; fi
-    session="$base-$(short_hash "$PWD")"
-    printf '%s' "$session"
+    # -ef is for a session that a release up to v1.11.0 started: it noted the
+    # path as typed.
+    if [ "$stored" = "$here" ] || [ "$stored" -ef "$here" ]; then
+        printf '%s' "$base"; return 0
+    fi
+    printf '%s' "$own"
 }
 
 # Every setting the session's own launch reads from its environment, whether a
@@ -10164,7 +10180,7 @@ tmux_launch() {
         [ -z "$tokens" ] || tmux_tokens_drop "$tokens" || true
         ldie "could not create the tmux session $session"
     fi
-    tmux set-environment -t "=$session" SANDBOX_PWD "$PWD" 2>/dev/null || true
+    tmux set-environment -t "=$session" SANDBOX_PWD "$(host_workdir)" 2>/dev/null || true
 
     if [ "$mode" = "detach" ]; then
         printf 'sandbox: started %s in the background; attach with: tmux attach -t %s\n' "$session" "$session" >&2
