@@ -1986,8 +1986,8 @@ apptainer_delete_profile() {
     # leaves the account where nothing names it.
     # Where that cannot be read (a session can close its own login directory),
     # the link would go and the login stay.
-    ! link_unread "$dir" || ldie "could not delete $dir: it is a link, and where it leads cannot be read. The login is still there."
     led=$(led_to "$dir")
+    [ ! -L "$dir" ] || [ -n "$led" ] || ldie "could not delete $dir: it is a link, and where it leads cannot be read. The login is still there."
     if [ "$yes" != --yes ]; then
         lwarn "this deletes the $AGENT_NAME login \"$name\": its account, and the settings and"
         if [ -n "$led" ]; then
@@ -2013,7 +2013,7 @@ apptainer_delete_profile() {
             ldie "could not delete $dir: it is a link to $led, and $other is kept in the same place"
         fi
     fi
-    if remove_through "$dir"; then
+    if remove_through "$dir" "$led"; then
         lwarn "deleted profile $name${led:+, and $led, which its directory was a link to}"
         return 0
     fi

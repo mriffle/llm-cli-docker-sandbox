@@ -489,6 +489,13 @@ tty_words() {
     assert_success
     assert_output_contains 'attaching to the existing session claude-shared-'
     refute_tmux_log 'new-session'
+    # The hash must also be the same through a link.
+    ln -s "$TESTDIR/b/shared" "$TESTDIR/current"
+    cd "$TESTDIR/current"
+    run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    assert_output_contains "attaching to the existing session claude-shared-"
+    refute_tmux_log "new-session"
     # And the first project has the plain name again, not the second's session.
     cd "$TESTDIR/a/shared"
     run bash "$LAUNCH" --sandbox-tmux

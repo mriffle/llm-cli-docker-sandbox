@@ -116,6 +116,10 @@ reader from then on, and a fix for a rare case is where the next bug comes from.
 - Fix what plausible users meet, and what silently loses a login or opens the
   sandbox to a session. Use one simple rule, not a branch for each case.
 - Leave the rest, and tell the owner in a line what was left and why.
+- **The other half of it: a suggestion that makes the code simpler or better is
+  considered on its merits**, however minor it was called. Something done once in
+  place of three times, a helper that can go, a test for what was just mended:
+  those are worth taking when they are easy.
 - When a second fix in the same place is called for, stop: take the first out, and
   ask whether any of it is wanted.
 
@@ -196,7 +200,8 @@ place of neither.
   itself, and reports what holds. Nothing Astra says is acted on unread.
 - **We choose which findings to take.** Each is measured by "What we do not build"
   above, whatever weight Astra gives it, and a finding can be true and still be
-  left. "I would hold the release" is its opinion, not a gate. A review is over when
+  left. What would simplify or improve the code is looked at too, the minor ones
+  included. "I would hold the release" is its opinion, not a gate. A review is over when
   nothing worth fixing is left, not when Astra has nothing more to say: asked to go on
   until it signs off, that is what signing off means. A fresh session is for a large
   fix, not for each small one.

@@ -2363,7 +2363,7 @@ purge_show_dirs() {
         led=$(led_to "$state/$dir")
         other=''
         [ -z "$led" ] || other=$(kept_beside "$state" "$led" "$dir") || other=''
-        if link_unread "$state/$dir"; then
+        if [ -L "$state/$dir" ] && [ -z "$led" ]; then
             warn_more "    $state/$dir, a link that cannot be followed from here, which is left as it is"
         elif [ -n "$led" ] && no_login_dir "$led"; then
             warn_more "    $state/$dir, a link to $led, which is no login and is left as it is"
@@ -2410,16 +2410,16 @@ purge_delete() {
             warn "could not remove $state/$dir — a session is still running"
             continue ;;
         esac
-        if link_unread "$state/$dir"; then
+        led=$(led_to "$state/$dir")
+        if [ -L "$state/$dir" ] && [ -z "$led" ]; then
             warn "left $state/$dir as it is: it is a link that cannot be followed from here — what it leads to is still there"
             continue
         fi
-        led=$(led_to "$state/$dir")
         if [ -n "$led" ] && ! no_login_dir "$led" && other=$(kept_beside "$state" "$led" "$dir"); then
             warn "left $state/$dir as it is: $other is kept in the same place, $led"
             continue
         fi
-        if remove_through "$state/$dir"; then
+        if remove_through "$state/$dir" "$led"; then
             if [ -n "$led" ]; then ok "removed $state/$dir, and $led, which it was a link to"
             else ok "removed $state/$dir"; fi
         elif [ -n "$led" ]; then

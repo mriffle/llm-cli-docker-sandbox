@@ -332,20 +332,14 @@ kept_beside() {
 }
 
 # Where PATH leads when it is a link to a directory: that directory, by its
-# physical name. Nothing when it is no link.
+# physical name. Nothing when it is no link, and nothing for a link that cannot be
+# followed from here: to a directory its owner has closed (a session can do that
+# to its own login, `chmod 000`), to scratch space that is not mounted on this
+# machine. `rm -rf` of that one removes the link alone, and whatever login it led
+# to is still there.
 led_to() {
     [ -L "$1" ] || return 0
     ( unset CDPATH; cd -- "$1" 2>/dev/null && pwd -P ) || true
-}
-
-# True for a link that cannot be followed to a directory from here, so that
-# nobody can say where it leads: to a directory its owner has closed (a
-# session can do that to its own login, `chmod 000`), to one below a
-# directory that is closed, to scratch space that is not mounted on this
-# machine, or to what is no directory. `rm -rf` of the name removes the link
-# alone, and whatever login it led to is still there.
-link_unread() {
-    [ -L "$1" ] && [ -z "$(led_to "$1")" ]
 }
 
 # True for a directory that the home directory is, or is in: the root, the
@@ -363,18 +357,17 @@ no_login_dir() {
     return 1
 }
 
-# Take a directory of the sandbox's own away, and with it what it leads to
-# when it is a link. A login kept on scratch space, by a home with a quota, is
-# a link in the state directory: `rm -rf` of the name removes the link alone,
-# and the credentials stay at the far end with nothing left that names them.
-# 0 when nothing of it is left. A link to the root or to something the home
-# directory is in is no login, and is left alone.
+# remove_through PATH LED: take a directory of the sandbox's own away, and with
+# it what it leads to when it is a link, which is LED, led_to's answer. A login
+# kept on scratch space, by a home with a quota, is a link in the state
+# directory: `rm -rf` of the name removes the link alone, and the credentials stay
+# at the far end with nothing left that names them. 0 when nothing of it is left.
+# A link that cannot be followed is left alone, and so is one to the root or to
+# something the home directory is in, which is no login.
 remove_through() {
-    local path=$1 target
-    ! link_unread "$path" || return 1
-    target=$(led_to "$path")
-    if [ -n "$target" ]; then
-        ! no_login_dir "$target" || return 1
+    local path=$1 target=$2
+    if [ -L "$path" ]; then
+        [ -n "$target" ] && ! no_login_dir "$target" || return 1
         # Files a session made read-only must not stop this.
         chmod -R u+rwX "$target" 2>/dev/null || true
         rm -rf "${target:?}" || true
@@ -4720,7 +4713,7 @@ purge_show_dirs() {
         led=$(led_to "$state/$dir")
         other=''
         [ -z "$led" ] || other=$(kept_beside "$state" "$led" "$dir") || other=''
-        if link_unread "$state/$dir"; then
+        if [ -L "$state/$dir" ] && [ -z "$led" ]; then
             warn_more "    $state/$dir, a link that cannot be followed from here, which is left as it is"
         elif [ -n "$led" ] && no_login_dir "$led"; then
             warn_more "    $state/$dir, a link to $led, which is no login and is left as it is"
@@ -4767,16 +4760,16 @@ purge_delete() {
             warn "could not remove $state/$dir — a session is still running"
             continue ;;
         esac
-        if link_unread "$state/$dir"; then
+        led=$(led_to "$state/$dir")
+        if [ -L "$state/$dir" ] && [ -z "$led" ]; then
             warn "left $state/$dir as it is: it is a link that cannot be followed from here — what it leads to is still there"
             continue
         fi
-        led=$(led_to "$state/$dir")
         if [ -n "$led" ] && ! no_login_dir "$led" && other=$(kept_beside "$state" "$led" "$dir"); then
             warn "left $state/$dir as it is: $other is kept in the same place, $led"
             continue
         fi
-        if remove_through "$state/$dir"; then
+        if remove_through "$state/$dir" "$led"; then
             if [ -n "$led" ]; then ok "removed $state/$dir, and $led, which it was a link to"
             else ok "removed $state/$dir"; fi
         elif [ -n "$led" ]; then
@@ -5608,20 +5601,14 @@ kept_beside() {
 }
 
 # Where PATH leads when it is a link to a directory: that directory, by its
-# physical name. Nothing when it is no link.
+# physical name. Nothing when it is no link, and nothing for a link that cannot be
+# followed from here: to a directory its owner has closed (a session can do that
+# to its own login, `chmod 000`), to scratch space that is not mounted on this
+# machine. `rm -rf` of that one removes the link alone, and whatever login it led
+# to is still there.
 led_to() {
     [ -L "$1" ] || return 0
     ( unset CDPATH; cd -- "$1" 2>/dev/null && pwd -P ) || true
-}
-
-# True for a link that cannot be followed to a directory from here, so that
-# nobody can say where it leads: to a directory its owner has closed (a
-# session can do that to its own login, `chmod 000`), to one below a
-# directory that is closed, to scratch space that is not mounted on this
-# machine, or to what is no directory. `rm -rf` of the name removes the link
-# alone, and whatever login it led to is still there.
-link_unread() {
-    [ -L "$1" ] && [ -z "$(led_to "$1")" ]
 }
 
 # True for a directory that the home directory is, or is in: the root, the
@@ -5639,18 +5626,17 @@ no_login_dir() {
     return 1
 }
 
-# Take a directory of the sandbox's own away, and with it what it leads to
-# when it is a link. A login kept on scratch space, by a home with a quota, is
-# a link in the state directory: `rm -rf` of the name removes the link alone,
-# and the credentials stay at the far end with nothing left that names them.
-# 0 when nothing of it is left. A link to the root or to something the home
-# directory is in is no login, and is left alone.
+# remove_through PATH LED: take a directory of the sandbox's own away, and with
+# it what it leads to when it is a link, which is LED, led_to's answer. A login
+# kept on scratch space, by a home with a quota, is a link in the state
+# directory: `rm -rf` of the name removes the link alone, and the credentials stay
+# at the far end with nothing left that names them. 0 when nothing of it is left.
+# A link that cannot be followed is left alone, and so is one to the root or to
+# something the home directory is in, which is no login.
 remove_through() {
-    local path=$1 target
-    ! link_unread "$path" || return 1
-    target=$(led_to "$path")
-    if [ -n "$target" ]; then
-        ! no_login_dir "$target" || return 1
+    local path=$1 target=$2
+    if [ -L "$path" ]; then
+        [ -n "$target" ] && ! no_login_dir "$target" || return 1
         # Files a session made read-only must not stop this.
         chmod -R u+rwX "$target" 2>/dev/null || true
         rm -rf "${target:?}" || true
@@ -9509,8 +9495,8 @@ apptainer_delete_profile() {
     # leaves the account where nothing names it.
     # Where that cannot be read (a session can close its own login directory),
     # the link would go and the login stay.
-    ! link_unread "$dir" || ldie "could not delete $dir: it is a link, and where it leads cannot be read. The login is still there."
     led=$(led_to "$dir")
+    [ ! -L "$dir" ] || [ -n "$led" ] || ldie "could not delete $dir: it is a link, and where it leads cannot be read. The login is still there."
     if [ "$yes" != --yes ]; then
         lwarn "this deletes the $AGENT_NAME login \"$name\": its account, and the settings and"
         if [ -n "$led" ]; then
@@ -9536,7 +9522,7 @@ apptainer_delete_profile() {
             ldie "could not delete $dir: it is a link to $led, and $other is kept in the same place"
         fi
     fi
-    if remove_through "$dir"; then
+    if remove_through "$dir" "$led"; then
         lwarn "deleted profile $name${led:+, and $led, which its directory was a link to}"
         return 0
     fi
