@@ -301,6 +301,16 @@ docker_rootless() {
     printf '%s\n' "$1" | grep -qx '[[:space:]]*rootless[[:space:]]*'
 }
 
+# Into BASE_ARGS, the options that build an image on exactly the published images
+# that its label names, `node:24-slim@sha256:...` and so on, whatever those names
+# stand for by now, here or at the registry. None for an image with no such label.
+# shellcheck disable=SC2317  # the installers and Codex's launcher call it
+base_args() {
+    local b
+    BASE_ARGS=()
+    for b in $1; do BASE_ARGS+=(--build-context "${b%@*}=docker-image://$b"); done
+}
+
 # How many whole days ago $1 was, in seconds since 1970. Nothing for what is no
 # such number, and for a time that has yet to come.
 days_since() {

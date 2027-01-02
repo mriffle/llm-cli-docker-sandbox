@@ -1063,6 +1063,29 @@ SH
     assert_docker_ran '--label sandbox.agent_uid='
 }
 
+@test "a codex rebuild at launch is on the images the last one was on, whatever their names stand for by now" {
+    FAKE_CODEX_VERSION=1.2.3 bash "$(installer codex)" >/dev/null 2>&1
+    cd "$PROJECT"
+    export FAKE_DOCKER_DIGEST=sha256:2222
+    local v
+    # Twice: the second goes by what the first wrote down.
+    for v in 9.9.8 9.9.9; do
+        : > "$FAKE_DOCKER_LOG"
+        FAKE_CODEX_VERSION=$v run bash "$HOME/.local/bin/codex-sandbox"
+        assert_success
+        assert_docker_ran '--build-context node:24-slim=docker-image://node:24-slim@sha256:1111 --build-context docker:29-cli=docker-image://docker:29-cli@sha256:3333'
+        refute_docker_ran 'imagetools'
+    done
+    # An image from before that was written down: by the names.
+    sed '/^sandbox.base_images=/d' "$FAKE_DOCKER_STATE/images/codex-sandbox-testuser.labels" > "$TESTDIR/l"
+    mv "$TESTDIR/l" "$FAKE_DOCKER_STATE/images/codex-sandbox-testuser.labels"
+    : > "$FAKE_DOCKER_LOG"
+    FAKE_CODEX_VERSION=9.9.10 run bash "$HOME/.local/bin/codex-sandbox"
+    assert_success
+    assert_docker_ran 'docker build'
+    refute_docker_ran '--build-context'
+}
+
 @test "the codex launcher survives an unreachable npm registry" {
     bash "$(installer codex)" >/dev/null 2>&1
     cd "$PROJECT"

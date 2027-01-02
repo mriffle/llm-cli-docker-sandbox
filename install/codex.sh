@@ -2,7 +2,7 @@
 #
 #  THIS FILE IS GENERATED — do not edit it directly.
 #  Source: src/, assembled by tools/build.sh. Edit there and rebuild.
-#  Version 1.11.0
+#  Version 1.11.1
 #
 #
 # Codex CLI sandbox installer.
@@ -13,7 +13,7 @@
 # a per-user image, and the named volume that holds your login. Re-run to upgrade.
 set -euo pipefail
 
-INSTALLER_VERSION="1.11.0"
+INSTALLER_VERSION="1.11.1"
 RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
 REPO_URL="https://github.com/mriffle/llm-cli-docker-sandbox"
 
@@ -387,6 +387,16 @@ remove_through() {
 docker_rootless() {
     case "$1" in *rootless*) ;; *) return 1 ;; esac
     printf '%s\n' "$1" | grep -qx '[[:space:]]*rootless[[:space:]]*'
+}
+
+# Into BASE_ARGS, the options that build an image on exactly the published images
+# that its label names, `node:24-slim@sha256:...` and so on, whatever those names
+# stand for by now, here or at the registry. None for an image with no such label.
+# shellcheck disable=SC2317  # the installers and Codex's launcher call it
+base_args() {
+    local b
+    BASE_ARGS=()
+    for b in $1; do BASE_ARGS+=(--build-context "${b%@*}=docker-image://$b"); done
 }
 
 # How many whole days ago $1 was, in seconds since 1970. Nothing for what is no
@@ -1241,6 +1251,25 @@ LABEL_APPTAINER='sandbox.apptainer'
 # own date of the image: a build that replays its cache makes a new image out of
 # old layers.
 LABEL_BASE='sandbox.base_fetched'
+# And which they were: the two published images ours are built on, each with its
+# digest. The launcher's rebuild for a new Codex goes by this (base_args). By the
+# names alone it took a copy of the user's own, which may be old, or what had been
+# published since, and then built the whole image at a launch.
+LABEL_IMAGES='sandbox.base_images'
+BASE_IMAGES='node:24-slim docker:29-cli'
+
+# What those names stand for at the registry now, with nothing downloaded and the
+# user's own copies left alone. Nothing where that cannot be asked (no buildx, no
+# network): the build goes by the names then.
+current_bases() {
+    local b digest all=''
+    for b in $BASE_IMAGES; do
+        digest=$(docker buildx imagetools inspect "$b" 2>/dev/null | sed -n 's/^Digest: *//p' | head -1) || digest=''
+        [ -n "$digest" ] || return 0
+        all="$all${all:+ }$b@$digest"
+    done
+    printf '%s' "$all"
+}
 
 # The system in an image is as old as its base, which docker fetches once and
 # then keeps. An update fetches it again when it is older than this.
@@ -1293,7 +1322,7 @@ drop_replaced_image() {
 }
 
 build_image() {
-    local want_sha reason log rc base fetch only_age='' old_id
+    local want_sha reason log rc base images fetch only_age='' old_id
     fetch=()
     want_sha=$(sha256_file "$SRC_DIR/Dockerfile")
 
@@ -1335,7 +1364,13 @@ build_image() {
     if [ -n "${FORCE:-}" ]; then fetch=(--pull --no-cache)
     elif base_is_old "$base"; then fetch=(--pull)
     fi
-    [ "${#fetch[@]}" -eq 0 ] || base=$(date +%s)
+    if [ "${#fetch[@]}" -gt 0 ]; then
+        base=$(date +%s)
+        images=$(current_bases)
+    else
+        images=$(image_label "$IMAGE" "$LABEL_IMAGES")
+    fi
+    base_args "$images"
     old_id=$(image_id "$IMAGE")
 
     log=$(mktemp "${TMPDIR:-/tmp}/sandbox-build.XXXXXX")
@@ -1348,6 +1383,8 @@ build_image() {
         --label "$LABEL_UID=$(host_uid)"
         --label "$LABEL_VER=$INSTALLER_VERSION"
         --label "$LABEL_BASE=$base"
+        --label "$LABEL_IMAGES=$images"
+        ${BASE_ARGS[@]+"${BASE_ARGS[@]}"}
     )
     if [ -n "${WITH_APPTAINER:-}" ]; then
         args+=(--build-arg "WITH_APPTAINER=1" --label "$LABEL_APPTAINER=1")
@@ -5253,7 +5290,7 @@ cat <<'__SANDBOX_ASSET_EOF__'
 #!/usr/bin/env bash
 # codex-sandbox — run Codex CLI sandboxed in the current directory.
 #
-# Installed by the agent-sandbox installer (v1.11.0):
+# Installed by the agent-sandbox installer (v1.11.1):
 #   curl -fsSL https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main/install/codex.sh | bash
 # Edits here are backed up, not preserved, when you upgrade.
 #
@@ -5272,7 +5309,7 @@ LAUNCHER_NAME=codex-sandbox
 AGENT_API_HOST=api.openai.com
 
 # --- shared launcher machinery (generated; see https://github.com/mriffle/llm-cli-docker-sandbox) ----------------
-SANDBOX_VERSION="1.11.0"
+SANDBOX_VERSION="1.11.1"
 RAW_BASE="https://raw.githubusercontent.com/mriffle/llm-cli-docker-sandbox/main"
 REPO_URL="https://github.com/mriffle/llm-cli-docker-sandbox"
 
@@ -5581,6 +5618,16 @@ remove_through() {
 docker_rootless() {
     case "$1" in *rootless*) ;; *) return 1 ;; esac
     printf '%s\n' "$1" | grep -qx '[[:space:]]*rootless[[:space:]]*'
+}
+
+# Into BASE_ARGS, the options that build an image on exactly the published images
+# that its label names, `node:24-slim@sha256:...` and so on, whatever those names
+# stand for by now, here or at the registry. None for an image with no such label.
+# shellcheck disable=SC2317  # the installers and Codex's launcher call it
+base_args() {
+    local b
+    BASE_ARGS=()
+    for b in $1; do BASE_ARGS+=(--build-context "${b%@*}=docker-image://$b"); done
 }
 
 # How many whole days ago $1 was, in seconds since 1970. Nothing for what is no
@@ -10866,7 +10913,7 @@ codex_src_dir() {
 # an image label, so an up-to-date launch does no work at all). The other
 # labels are re-applied so the installer's own freshness check stays accurate.
 pre_run_hook() {
-    local latest current src dockerfile_sha apptainer_args base
+    local latest current src dockerfile_sha apptainer_args base images
     have curl || return 0
     latest=$(curl -fsSL --max-time 5 https://registry.npmjs.org/@openai/codex/latest 2>/dev/null \
         | { jq -r .version 2>/dev/null || grep -o '"version":"[^"]*"' | head -1 | cut -d'"' -f4; })
@@ -10901,8 +10948,11 @@ pre_run_hook() {
     fi
 
     # This build replays all but its last step, so the system in the image stays
-    # as old as it was, and goes on saying so.
+    # as old as it was, and goes on saying so. On the very images it was built on:
+    # the names in the Dockerfile may stand for others by now.
     base=$(docker image inspect -f '{{index .Config.Labels "sandbox.base_fetched"}}' "$IMAGE" 2>/dev/null)
+    images=$(docker image inspect -f '{{index .Config.Labels "sandbox.base_images"}}' "$IMAGE" 2>/dev/null)
+    base_args "$images"
 
     if docker build -q \
         --build-arg "CODEX_VERSION=$latest" \
@@ -10913,6 +10963,8 @@ pre_run_hook() {
         --label "sandbox.agent_uid=$(id -u)" \
         --label "sandbox.installer_version=$SANDBOX_VERSION" \
         --label "sandbox.base_fetched=$base" \
+        --label "sandbox.base_images=$images" \
+        ${BASE_ARGS[@]+"${BASE_ARGS[@]}"} \
         -t "$IMAGE" "$src" >/dev/null; then
         printf 'sandbox: now on Codex %s\n' "$latest" >&2
     else
@@ -12102,7 +12154,7 @@ __asset_ASSET_CONFIG_TOML() {
 cat <<'__SANDBOX_ASSET_EOF__'
 # Codex autonomy inside the container. The container is the security
 # boundary, so Codex's own OS-level sandbox is turned off and approvals
-# are disabled. Seeded by the agent-sandbox installer (v1.11.0);
+# are disabled. Seeded by the agent-sandbox installer (v1.11.1);
 # your edits here are preserved across upgrades.
 approval_policy = "never"
 sandbox_mode = "danger-full-access"

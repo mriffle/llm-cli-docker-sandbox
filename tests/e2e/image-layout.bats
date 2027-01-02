@@ -139,7 +139,13 @@ shared_steps() {
     local before after n same
     before=$(docker image inspect -f '{{range .RootFS.Layers}}{{println .}}{{end}}' "$CODEX_IMAGE")
     # Any release other than the one in the image; this one will always exist.
-    run docker build -q --build-arg CODEX_VERSION=0.178.0 \
+    # On the images it was built on, as the launcher does: the machine may have a
+    # node:24-slim of its own, which is another.
+    # shellcheck disable=SC1091
+    source "$REPO_ROOT/src/lib/shared.sh"
+    base_args "$(docker image inspect -f '{{index .Config.Labels "sandbox.base_images"}}' "$CODEX_IMAGE")"
+    [ "${#BASE_ARGS[@]}" -eq 4 ] || fail_with "the image does not say what it was built on"
+    run docker build -q "${BASE_ARGS[@]}" --build-arg CODEX_VERSION=0.178.0 \
         --build-arg "UID=$(id -u)" --build-arg "GID=$(id -g)" \
         -t "$CODEX_IMAGE-bump" "$HOME/codex-sandbox"
     assert_success

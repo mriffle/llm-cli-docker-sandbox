@@ -888,6 +888,25 @@ LABEL_APPTAINER='sandbox.apptainer'
 # own date of the image: a build that replays its cache makes a new image out of
 # old layers.
 LABEL_BASE='sandbox.base_fetched'
+# And which they were: the two published images ours are built on, each with its
+# digest. The launcher's rebuild for a new Codex goes by this (base_args). By the
+# names alone it took a copy of the user's own, which may be old, or what had been
+# published since, and then built the whole image at a launch.
+LABEL_IMAGES='sandbox.base_images'
+BASE_IMAGES='node:24-slim docker:29-cli'
+
+# What those names stand for at the registry now, with nothing downloaded and the
+# user's own copies left alone. Nothing where that cannot be asked (no buildx, no
+# network): the build goes by the names then.
+current_bases() {
+    local b digest all=''
+    for b in $BASE_IMAGES; do
+        digest=$(docker buildx imagetools inspect "$b" 2>/dev/null | sed -n 's/^Digest: *//p' | head -1) || digest=''
+        [ -n "$digest" ] || return 0
+        all="$all${all:+ }$b@$digest"
+    done
+    printf '%s' "$all"
+}
 
 # The system in an image is as old as its base, which docker fetches once and
 # then keeps. An update fetches it again when it is older than this.
@@ -940,7 +959,7 @@ drop_replaced_image() {
 }
 
 build_image() {
-    local want_sha reason log rc base fetch only_age='' old_id
+    local want_sha reason log rc base images fetch only_age='' old_id
     fetch=()
     want_sha=$(sha256_file "$SRC_DIR/Dockerfile")
 
@@ -982,7 +1001,13 @@ build_image() {
     if [ -n "${FORCE:-}" ]; then fetch=(--pull --no-cache)
     elif base_is_old "$base"; then fetch=(--pull)
     fi
-    [ "${#fetch[@]}" -eq 0 ] || base=$(date +%s)
+    if [ "${#fetch[@]}" -gt 0 ]; then
+        base=$(date +%s)
+        images=$(current_bases)
+    else
+        images=$(image_label "$IMAGE" "$LABEL_IMAGES")
+    fi
+    base_args "$images"
     old_id=$(image_id "$IMAGE")
 
     log=$(mktemp "${TMPDIR:-/tmp}/sandbox-build.XXXXXX")
@@ -995,6 +1020,8 @@ build_image() {
         --label "$LABEL_UID=$(host_uid)"
         --label "$LABEL_VER=$INSTALLER_VERSION"
         --label "$LABEL_BASE=$base"
+        --label "$LABEL_IMAGES=$images"
+        ${BASE_ARGS[@]+"${BASE_ARGS[@]}"}
     )
     if [ -n "${WITH_APPTAINER:-}" ]; then
         args+=(--build-arg "WITH_APPTAINER=1" --label "$LABEL_APPTAINER=1")
