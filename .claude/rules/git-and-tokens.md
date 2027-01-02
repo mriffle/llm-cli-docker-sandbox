@@ -53,12 +53,15 @@ functions are `git_*` in `launcher-common.sh` and `Get-Git*` in
   (`git_url_host`); doctor shows a name without them (`shown`).
 - **A remote's URL can name the account, and git reads it before any
   setting.** `https://work@host/...` asks for `work`; dropping the name forwarded
-  the other account's token. `git_url_user` decodes it as git does, without a
+  the other account's token. `git_url_user` takes it from the origin of the
+  launch directory alone, and decodes it as git does, without a
   password, and never one with a control character. Look for that before `$( )`
   has had the text: it drops a line break at the end, and `work%0A` was `work`.
 - **The launch directory is not always a repository.** `git_find_hosts` falls back
   to the repositories directly below, but only when the launch directory has no
-  origin at all: a repository answers for itself and is never widened. Each
+  origin at all: a repository answers for itself, an ssh origin included, and is
+  never widened. Those below give hosts only, never an account. A host nobody
+  typed is announced on stderr. Each
   further host gets its own numbered pair (`SANDBOX_GIT_USER_2`) and a helper that
   names only that pair, or the second host is offered the first one's token. In
   tests use `fake_clone` and give hosts different tokens

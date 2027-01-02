@@ -2013,7 +2013,7 @@ apptainer_delete_profile() {
             ldie "could not delete $dir: it is a link to $led, and $other is kept in the same place"
         fi
     fi
-    if remove_through "$dir"; then
+    if remove_through "$dir" "$led"; then
         lwarn "deleted profile $name${led:+, and $led, which its directory was a link to}"
         return 0
     fi

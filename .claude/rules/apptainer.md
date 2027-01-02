@@ -115,7 +115,9 @@ follows no link, mounts nothing and applies no filter
   leaves `/sys/fs/cgroup` writable, where `cgroup.kill` ends processes outside
   the container. Every filesystem below is bound in turn, for `/sys`
   (`apptainer_sys_args`) and for `--sandbox-ro` (`apptainer_binds_below`), where
-  Docker's bind is read-only all the way down. What is mounted there later
+  Docker's bind is read-only all the way down; but not one that is below the
+  project, or below a `--sandbox-rw` path given inside the read-only one: those
+  stay writable. What is mounted there later
   cannot be helped; an automounter's directory is said.
 - **`--containall` is a request, and a site's `apptainer.conf` can refuse
   it.** Apptainer only warns. `allow pid ns = no` and `allow ipc ns = no` leave a

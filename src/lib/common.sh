@@ -2419,7 +2419,7 @@ purge_delete() {
             warn "left $state/$dir as it is: $other is kept in the same place, $led"
             continue
         fi
-        if remove_through "$state/$dir"; then
+        if remove_through "$state/$dir" "$led"; then
             if [ -n "$led" ]; then ok "removed $state/$dir, and $led, which it was a link to"
             else ok "removed $state/$dir"; fi
         elif [ -n "$led" ]; then

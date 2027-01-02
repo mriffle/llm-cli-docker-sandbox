@@ -368,20 +368,25 @@ no_login_dir() {
 # and the credentials stay at the far end with nothing left that names them.
 # 0 when nothing of it is left. A link to the root or to something the home
 # directory is in is no login, and is left alone.
+#
+# remove_through PATH LED: LED is what led_to said when PATH was looked at, and
+# shown to the user, empty for a plain directory. Where PATH leads somewhere
+# else by now, nothing is deleted: it is not what was asked about.
 remove_through() {
     local path=$1 target
     ! link_unread "$path" || return 1
     target=$(led_to "$path")
+    [ "$target" = "$2" ] || return 1
     if [ -n "$target" ]; then
         ! no_login_dir "$target" || return 1
         # Files a session made read-only must not stop this.
         chmod -R u+rwX "$target" 2>/dev/null || true
-        rm -rf "${target:?}" 2>/dev/null || true
+        rm -rf "${target:?}" || true
         [ ! -e "$target" ] || return 1
-        rm -f "$path" 2>/dev/null || true
+        rm -f "$path" || true
     else
         chmod -R u+rwX "$path" 2>/dev/null || true
-        rm -rf "${path:?}" 2>/dev/null || true
+        rm -rf "${path:?}" || true
     fi
     [ ! -e "$path" ] && [ ! -L "$path" ]
 }
@@ -4775,7 +4780,7 @@ purge_delete() {
             warn "left $state/$dir as it is: $other is kept in the same place, $led"
             continue
         fi
-        if remove_through "$state/$dir"; then
+        if remove_through "$state/$dir" "$led"; then
             if [ -n "$led" ]; then ok "removed $state/$dir, and $led, which it was a link to"
             else ok "removed $state/$dir"; fi
         elif [ -n "$led" ]; then
@@ -5569,20 +5574,25 @@ no_login_dir() {
 # and the credentials stay at the far end with nothing left that names them.
 # 0 when nothing of it is left. A link to the root or to something the home
 # directory is in is no login, and is left alone.
+#
+# remove_through PATH LED: LED is what led_to said when PATH was looked at, and
+# shown to the user, empty for a plain directory. Where PATH leads somewhere
+# else by now, nothing is deleted: it is not what was asked about.
 remove_through() {
     local path=$1 target
     ! link_unread "$path" || return 1
     target=$(led_to "$path")
+    [ "$target" = "$2" ] || return 1
     if [ -n "$target" ]; then
         ! no_login_dir "$target" || return 1
         # Files a session made read-only must not stop this.
         chmod -R u+rwX "$target" 2>/dev/null || true
-        rm -rf "${target:?}" 2>/dev/null || true
+        rm -rf "${target:?}" || true
         [ ! -e "$target" ] || return 1
-        rm -f "$path" 2>/dev/null || true
+        rm -f "$path" || true
     else
         chmod -R u+rwX "$path" 2>/dev/null || true
-        rm -rf "${path:?}" 2>/dev/null || true
+        rm -rf "${path:?}" || true
     fi
     [ ! -e "$path" ] && [ ! -L "$path" ]
 }
@@ -9460,7 +9470,7 @@ apptainer_delete_profile() {
             ldie "could not delete $dir: it is a link to $led, and $other is kept in the same place"
         fi
     fi
-    if remove_through "$dir"; then
+    if remove_through "$dir" "$led"; then
         lwarn "deleted profile $name${led:+, and $led, which its directory was a link to}"
         return 0
     fi
@@ -12306,7 +12316,7 @@ agent_uninstall_extra() {
     dir=$(codex_bin_dir)
     if [ -d "$dir" ]; then
         led=$(led_to "$dir")
-        if remove_through "$dir"; then
+        if remove_through "$dir" "$led"; then
             if [ -n "$led" ]; then ok "removed $dir, and $led, which it was a link to"
             else ok "removed $dir"; fi
         elif [ -n "$led" ]; then

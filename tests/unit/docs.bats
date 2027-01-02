@@ -255,6 +255,10 @@ RULES="$REPO_ROOT/.claude/rules"
     for r in "$RULES"/*.md; do
         [ "$(head -2 "$r" | tr '\n' ' ')" = '--- paths: ' ] || fail_with "${r##*/} does not begin with its paths, and would be loaded in every session"
         n=0
+        # The whole head, closed, and nothing in it but patterns: one that
+        # does not parse is ignored, and the file loaded in every session.
+        awk 'NR > 2 && $0 == "---" { closed = 1; exit } NR > 2 && !/^  - "[^"]+"$/ { exit } END { exit !closed }' "$r" \
+            || fail_with "the paths at the head of ${r##*/} are not a closed list of quoted patterns"
         sed -n '1d; /^---$/q; s/^  - "\(.*\)"$/\1/p' "$r" > "$TESTDIR/paths"
         while IFS= read -r pat; do
             n=$((n + 1))
