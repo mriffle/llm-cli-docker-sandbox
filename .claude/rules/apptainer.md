@@ -106,7 +106,9 @@ follows no link, mounts nothing and applies no filter
   A check is good for its moment: paths are resolved again directly before the
   start (`apptainer_mount_recheck`). And a login kept on scratch space is a link
   in the state directory: `state_far_ends` and `link_trail` give the far end and
-  every link on the way to it, and `apptainer_mount_refusal` judges them all.
+  every link on the way to it, and `apptainer_mount_refusal` judges them all: a
+  link on the way by the directory it is *in*, since whoever can write that can
+  put another in its place, and one that cannot be followed by what the link says.
 - **A session's own files must not be inside what a session is given.**
   `SANDBOX_SESSION_DIR` in a login's directory would put the script its terminal
   runs and its copy of the filter where the session writes:

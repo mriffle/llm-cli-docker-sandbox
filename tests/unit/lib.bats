@@ -530,39 +530,73 @@ apptainer_says() {
     [ "$(manifest_get dockerfile_sha)" != "$df_sha" ]
 }
 
-@test "purge: a login whose link is changed while the question waits is left, and so is what it led to" {
-    local state d
-    state=$(apptainer_state_dir)
-    mkdir -p "$state/claude-local" "$TESTDIR/shown" "$TESTDIR/other"
-    for d in shown other; do echo token > "$TESTDIR/$d/.credentials.json"; done
-    ln -s "$TESTDIR/shown" "$state/claude-config"
+# What a purge was shown, something else there by the time of the yes, and the
+# purge. Each login has a file in it that says whose it is.
+purge_after() {
     purge_find_dirs
     purge_show_dirs 2> "$TESTDIR/list"
-    assert_file_contains "$TESTDIR/list" "a link to $(cd "$TESTDIR/shown" && pwd -P), which is deleted with it"
-    rm "$state/claude-config"; ln -s "$TESTDIR/other" "$state/claude-config"
+    "$@"
     run purge_delete
     assert_success
-    assert_output_contains "left $state/claude-config as it is: what you were shown of it is not so any more"
-    for d in shown other; do
-        [ -f "$TESTDIR/$d/.credentials.json" ] || fail_with "the login in $d went"
-    done
-    # What was not changed is deleted as it was said to be.
-    [ ! -e "$state/claude-local" ] || fail_with "nothing else was deleted either"
+    assert_output_contains 'left every directory as it is: what is there is not what you were shown'
+}
+login() { mkdir -p "$1"; echo token > "$1/.credentials.json"; }
+kept() { [ -f "$1/.credentials.json" ] || fail_with "the login in $1 went"; }
+
+@test "purge: what is there is deleted, where it is what was shown" {
+    local state; state=$(apptainer_state_dir)
+    login "$state/claude-local"; login "$TESTDIR/far"
+    ln -s "$TESTDIR/far" "$state/claude-config"
+    purge_find_dirs
+    purge_show_dirs 2> "$TESTDIR/list"
+    assert_file_contains "$TESTDIR/list" "a link to $(cd "$TESTDIR/far" && pwd -P), which is deleted with it"
+    run purge_delete
+    assert_success
+    [ ! -e "$TESTDIR/far" ] && [ ! -L "$state/claude-config" ] && [ ! -e "$state/claude-local" ] || fail_with "something is left: $output"
 }
 
-@test "purge: a login the list said is left is left, whatever became of the reason while the question waited" {
-    local state
-    state=$(apptainer_state_dir)
-    mkdir -p "$state" "$TESTDIR/shared" "$TESTDIR/other"
-    echo token > "$TESTDIR/shared/.credentials.json"
+@test "purge: nothing is deleted when a login's link leads elsewhere by then" {
+    local state; state=$(apptainer_state_dir)
+    login "$state/claude-local"; login "$TESTDIR/shown"; login "$TESTDIR/other"
+    ln -s "$TESTDIR/shown" "$state/claude-config"
+    turn() { rm "$state/claude-config"; ln -s "$TESTDIR/other" "$state/claude-config"; }
+    purge_after turn
+    kept "$TESTDIR/shown"; kept "$TESTDIR/other"; kept "$state/claude-local"
+}
+
+@test "purge: nothing is deleted when what the list said is left would not be any more" {
+    local state; state=$(apptainer_state_dir)
+    # Left because another is kept in the same place.
+    login "$TESTDIR/shared"; login "$TESTDIR/other"; mkdir -p "$state"
     ln -s "$TESTDIR/shared" "$state/claude-config"
     ln -s "$TESTDIR/shared" "$state/codex-config"
-    purge_find_dirs
-    purge_show_dirs 2> "$TESTDIR/list"
-    assert_file_contains "$TESTDIR/list" 'which is left as it is'
-    rm "$state/codex-config"; ln -s "$TESTDIR/other" "$state/codex-config"
-    run purge_delete
-    assert_success
-    assert_output_contains "left $state/claude-config as it is"
-    [ -f "$TESTDIR/shared/.credentials.json" ] || fail_with "a login went that the list said is left"
+    turn() { rm "$state/codex-config"; ln -s "$TESTDIR/other" "$state/codex-config"; }
+    purge_after turn
+    assert_file_contains "$TESTDIR/list" 'is kept in the same place'
+    kept "$TESTDIR/shared"
+    # Left because it is the home directory.
+    rm "$state/claude-config" "$state/codex-config"
+    login "$TESTDIR/home-was"; mkdir -p "$TESTDIR/home-now"
+    export SANDBOX_STATE_DIR="$TESTDIR/apart"; state=$(apptainer_state_dir); mkdir -p "$state"
+    ln -s "$TESTDIR/home-was" "$TESTDIR/home-link"; HOME="$TESTDIR/home-link"
+    ln -s "$TESTDIR/home-was" "$state/claude-config"
+    turn() { rm "$TESTDIR/home-link"; ln -s "$TESTDIR/home-now" "$TESTDIR/home-link"; }
+    purge_after turn
+    assert_file_contains "$TESTDIR/list" 'which is no login'
+    kept "$TESTDIR/home-was"
+    # Left because it could not be followed.
+    rm "$state/claude-config"; ln -s "$TESTDIR/nowhere" "$state/claude-config"
+    turn() { login "$TESTDIR/nowhere"; }
+    purge_after turn
+    assert_file_contains "$TESTDIR/list" 'cannot be followed'
+    kept "$TESTDIR/nowhere"
+}
+
+@test "purge: nothing is deleted when the directory of all the logins is another by then" {
+    local state; state=$(apptainer_state_dir)
+    login "$TESTDIR/one/claude-config"; login "$TESTDIR/two/claude-config"
+    mkdir -p "${state%/*}"; ln -s "$TESTDIR/one" "$state"
+    turn() { rm "$state"; ln -s "$TESTDIR/two" "$state"; }
+    purge_after turn
+    kept "$TESTDIR/one/claude-config"; kept "$TESTDIR/two/claude-config"
 }

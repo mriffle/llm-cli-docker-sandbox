@@ -64,8 +64,8 @@ edited: `tools/gen-def.sh` makes it, and stops at an instruction it does not kno
   in `~/.local`, the volume. Existing volumes never see the image's `~/.local`, so
   the entrypoint runs `claude install` from a seed outside the volumes when
   `~/.local/bin/claude` is missing. It acts only on `claude`, since probes run other
-  commands in the same image. `autoUpdates: false` beside `installMethod: native`
-  is harmless.
+  commands in the same image. `autoUpdates: false` is harmless beside
+  `installMethod: native` and `autoUpdatesProtectedForNative: true`.
 - **The Claude Code seed is a hard link, and only while one step makes both
   names.** It is 300 MB. A later `chmod -R` or `chown -R` over either name copies it
   into that layer, and so does making the seed first and filling `~/.local` from

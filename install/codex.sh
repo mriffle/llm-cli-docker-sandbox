@@ -368,15 +368,12 @@ no_login_dir() {
 # and the credentials stay at the far end with nothing left that names them.
 # 0 when nothing of it is left. A link to the root or to something the home
 # directory is in is no login, and is left alone.
-#
-# remove_through PATH LED: LED is what led_to said when PATH was looked at, and
-# shown to the user, empty for a plain directory. Where PATH leads somewhere
-# else by now, nothing is deleted: it is not what was asked about.
+# Where the user was asked first, the caller looks again directly before this:
+# what PATH leads to may not be what was shown.
 remove_through() {
     local path=$1 target
     ! link_unread "$path" || return 1
     target=$(led_to "$path")
-    [ "$target" = "$2" ] || return 1
     if [ -n "$target" ]; then
         ! no_login_dir "$target" || return 1
         # Files a session made read-only must not stop this.
@@ -4663,12 +4660,11 @@ apptainer_uninstall() {
 }
 
 # What a purge is about to delete: names of volumes, and of directories under
-# apptainer_state_dir. PURGE_LED has where each of those directories led when it
-# was shown, in the same order, empty for one that is no link, and "-" for one
-# that the list said is left.
+# apptainer_state_dir. PURGE_SHOWN is what purge_look said of the directories
+# when the user was shown them.
 PURGE_VOLS=''
 PURGE_DIRS=''
-PURGE_LED=()
+PURGE_SHOWN=''
 
 # This user's volumes that are there, the login profiles' included, by their
 # names alone. 0 when Docker said which there are, 2 when there is no docker
@@ -4721,34 +4717,49 @@ purge_show_vols() {
 }
 
 purge_show_dirs() {
-    local dir state led other shown
+    local line first=1
+    PURGE_SHOWN=$(purge_look)
+    while IFS= read -r line; do
+        [ -n "$first" ] || warn_more "$line"
+        first=''
+    done <<EOF
+$PURGE_SHOWN
+EOF
+}
+
+# What is to be deleted, in the words of the list: a line for each, with where it
+# leads and whether it is left.
+purge_list_dirs() {
+    local dir state led other
     state=$(apptainer_state_dir)
-    PURGE_LED=()
     for dir in $PURGE_DIRS; do
         led=$(led_to "$state/$dir")
         other=''
         [ -z "$led" ] || other=$(kept_beside "$state" "$led" "$dir") || other=''
-        shown=$led
         if link_unread "$state/$dir"; then
-            shown=-
-            warn_more "    $state/$dir, a link that cannot be followed from here, which is left as it is"
+            printf '    %s, a link that cannot be followed from here, which is left as it is\n' "$state/$dir"
         elif [ -n "$led" ] && no_login_dir "$led"; then
-            warn_more "    $state/$dir, a link to $led, which is no login and is left as it is"
+            printf '    %s, a link to %s, which is no login and is left as it is\n' "$state/$dir" "$led"
         elif [ -n "$other" ]; then
-            shown=-
-            warn_more "    $state/$dir, a link to $led, which is left as it is: $other is kept in the same place"
+            printf '    %s, a link to %s, which is left as it is: %s is kept in the same place\n' "$state/$dir" "$led" "$other"
         elif [ -n "$led" ]; then
-            warn_more "    $state/$dir, a link to $led, which is deleted with it"
+            printf '    %s, a link to %s, which is deleted with it\n' "$state/$dir" "$led"
         else
-            warn_more "    $state/$dir"
+            printf '    %s\n' "$state/$dir"
         fi
-        PURGE_LED+=("$shown")
     done
 }
 
-# Delete what the two lists name, as they were shown. Only after the question.
+# A line with the directory that all of it is in, which may be reached by a link,
+# and then the list.
+purge_look() {
+    printf '%s\n' "$(unset CDPATH; cd -- "$(apptainer_state_dir)" 2>/dev/null && pwd -P)"
+    purge_list_dirs
+}
+
+# Delete what the two lists name. Only after the question.
 purge_delete() {
-    local vol all dir state busy led other i=-1 nl='
+    local vol all dir state busy led other nl='
 '
     state=$(apptainer_state_dir)
     for vol in $PURGE_VOLS; do
@@ -4766,6 +4777,13 @@ purge_delete() {
         fi
         case "$nl$all$nl" in *"$nl$vol$nl"*) warn "could not remove volume $vol" ;; esac
     done
+    # Looked at again, whole, and nothing is deleted unless it is what the user
+    # said yes to: while a question waits, a link can be put elsewhere, and what
+    # is deleted or left goes by where each of them leads.
+    if [ "$(purge_look)" != "$PURGE_SHOWN" ]; then
+        warn "left every directory as it is: what is there is not what you were shown. Run this again"
+        return 0
+    fi
     # A login that a session is running under stays, as a volume does
     # that a container has mounted; and with it what every session of
     # this agent uses.
@@ -4775,7 +4793,6 @@ purge_delete() {
     done
     [ -z "$busy" ] || busy="$busy $AGENT-local $STORE_BASENAMES"
     for dir in $PURGE_DIRS; do
-        i=$((i + 1))
         case " $busy " in *" $dir "*)
             warn "could not remove $state/$dir — a session is still running"
             continue ;;
@@ -4789,11 +4806,7 @@ purge_delete() {
             warn "left $state/$dir as it is: $other is kept in the same place, $led"
             continue
         fi
-        if [ "$led" != "${PURGE_LED[$i]-}" ]; then
-            warn "left $state/$dir as it is: what you were shown of it is not so any more"
-            continue
-        fi
-        if remove_through "$state/$dir" "$led"; then
+        if remove_through "$state/$dir"; then
             if [ -n "$led" ]; then ok "removed $state/$dir, and $led, which it was a link to"
             else ok "removed $state/$dir"; fi
         elif [ -n "$led" ]; then
@@ -5587,15 +5600,12 @@ no_login_dir() {
 # and the credentials stay at the far end with nothing left that names them.
 # 0 when nothing of it is left. A link to the root or to something the home
 # directory is in is no login, and is left alone.
-#
-# remove_through PATH LED: LED is what led_to said when PATH was looked at, and
-# shown to the user, empty for a plain directory. Where PATH leads somewhere
-# else by now, nothing is deleted: it is not what was asked about.
+# Where the user was asked first, the caller looks again directly before this:
+# what PATH leads to may not be what was shown.
 remove_through() {
     local path=$1 target
     ! link_unread "$path" || return 1
     target=$(led_to "$path")
-    [ "$target" = "$2" ] || return 1
     if [ -n "$target" ]; then
         ! no_login_dir "$target" || return 1
         # Files a session made read-only must not stop this.
@@ -9436,7 +9446,7 @@ apptainer_login_claim() {
 }
 
 apptainer_delete_profile() {
-    local name=${1:-} yes=${2:-} dir reply claim=0 led other
+    local name=${1:-} yes=${2:-} dir reply claim=0 led other at
     [ -n "$name" ] || ldie "--sandbox-delete-profile needs a name"
     if [ "$name" = default ]; then
         lwarn "the default login is not a profile, and is not deleted this way"
@@ -9458,6 +9468,7 @@ apptainer_delete_profile() {
     # the link would go and the login stay.
     ! link_unread "$dir" || ldie "could not delete $dir: it is a link, and where it leads cannot be read. The login is still there."
     led=$(led_to "$dir")
+    at=$(unset CDPATH; cd -- "$dir" 2>/dev/null && pwd -P) || at=''
     if [ "$yes" != --yes ]; then
         lwarn "this deletes the $AGENT_NAME login \"$name\": its account, and the settings and"
         if [ -n "$led" ]; then
@@ -9483,14 +9494,15 @@ apptainer_delete_profile() {
             ldie "could not delete $dir: it is a link to $led, and $other is kept in the same place"
         fi
     fi
-    if remove_through "$dir" "$led"; then
+    # While the question waited, that link may have been put elsewhere, or one
+    # that the directory of all the logins is.
+    [ "$(unset CDPATH; cd -- "$dir" 2>/dev/null && pwd -P)" = "$at" ] \
+        || ldie "did not delete $dir: it does not lead where it did when you were shown it"
+    if remove_through "$dir"; then
         lwarn "deleted profile $name${led:+, and $led, which its directory was a link to}"
         return 0
     fi
-    if [ -n "$led" ] && [ -e "$led" ]; then
-        [ "$(led_to "$dir")" = "$led" ] || ldie "did not delete $dir: it does not lead where it did when you were shown it"
-        ldie "could not delete $led, which $dir is a link to — the login is still there"
-    fi
+    { [ -z "$led" ] || [ ! -e "$led" ]; } || ldie "could not delete $led, which $dir is a link to — the login is still there"
     ldie "could not delete $dir"
 }
 
@@ -12332,7 +12344,7 @@ agent_uninstall_extra() {
     dir=$(codex_bin_dir)
     if [ -d "$dir" ]; then
         led=$(led_to "$dir")
-        if remove_through "$dir" "$led"; then
+        if remove_through "$dir"; then
             if [ -n "$led" ]; then ok "removed $dir, and $led, which it was a link to"
             else ok "removed $dir"; fi
         elif [ -n "$led" ]; then

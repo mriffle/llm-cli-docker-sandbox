@@ -1966,7 +1966,7 @@ apptainer_login_claim() {
 }
 
 apptainer_delete_profile() {
-    local name=${1:-} yes=${2:-} dir reply claim=0 led other
+    local name=${1:-} yes=${2:-} dir reply claim=0 led other at
     [ -n "$name" ] || ldie "--sandbox-delete-profile needs a name"
     if [ "$name" = default ]; then
         lwarn "the default login is not a profile, and is not deleted this way"
@@ -1988,6 +1988,7 @@ apptainer_delete_profile() {
     # the link would go and the login stay.
     ! link_unread "$dir" || ldie "could not delete $dir: it is a link, and where it leads cannot be read. The login is still there."
     led=$(led_to "$dir")
+    at=$(unset CDPATH; cd -- "$dir" 2>/dev/null && pwd -P) || at=''
     if [ "$yes" != --yes ]; then
         lwarn "this deletes the $AGENT_NAME login \"$name\": its account, and the settings and"
         if [ -n "$led" ]; then
@@ -2013,14 +2014,15 @@ apptainer_delete_profile() {
             ldie "could not delete $dir: it is a link to $led, and $other is kept in the same place"
         fi
     fi
-    if remove_through "$dir" "$led"; then
+    # While the question waited, that link may have been put elsewhere, or one
+    # that the directory of all the logins is.
+    [ "$(unset CDPATH; cd -- "$dir" 2>/dev/null && pwd -P)" = "$at" ] \
+        || ldie "did not delete $dir: it does not lead where it did when you were shown it"
+    if remove_through "$dir"; then
         lwarn "deleted profile $name${led:+, and $led, which its directory was a link to}"
         return 0
     fi
-    if [ -n "$led" ] && [ -e "$led" ]; then
-        [ "$(led_to "$dir")" = "$led" ] || ldie "did not delete $dir: it does not lead where it did when you were shown it"
-        ldie "could not delete $led, which $dir is a link to — the login is still there"
-    fi
+    { [ -z "$led" ] || [ ! -e "$led" ]; } || ldie "could not delete $led, which $dir is a link to — the login is still there"
     ldie "could not delete $dir"
 }
 

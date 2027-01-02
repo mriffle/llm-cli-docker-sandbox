@@ -50,7 +50,8 @@ functions are `git_*` in `launcher-common.sh` and `Get-Git*` in
 - **What the project's git config says is printed by the launcher, and a
   session writes it.** A newline in the URL made a line of its own that began
   `sandbox:`. A host with a control character or a space is no host
-  (`git_url_host`); doctor shows a name without them (`shown`).
+  (`git_url_host`); doctor shows a name without its control characters
+  (`shown`), and the session is given it whole.
 - **A remote's URL can name the account, and git reads it before any
   setting.** `https://work@host/...` asks for `work`; dropping the name forwarded
   the other account's token. `git_url_user` takes it from the origin of the
