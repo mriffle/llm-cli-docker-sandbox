@@ -234,6 +234,51 @@ dockerfiles_differ() {
     refute_file_contains "$GUIDE" '| `/workspace` | bind mount'
 }
 
+# What was learned about each area is in a file of its own, and CLAUDE.md, which
+# every session loads whole, says which to read.
+RULES="$REPO_ROOT/.claude/rules"
+
+@test "CLAUDE.md names each file of rules there is, and is short enough to be followed" {
+    local f="$REPO_ROOT/CLAUDE.md" r
+    for r in "$RULES"/*.md; do
+        grep '^| ' "$f" | grep -qF "| \`.claude/rules/${r##*/}\` |" || fail_with "CLAUDE.md does not say when to read ${r##*/}"
+    done
+    for r in $(grep -oE '\.claude/rules/[a-z-]+\.md' "$f"); do
+        [ -f "$REPO_ROOT/$r" ] || fail_with "CLAUDE.md names $r, which is not there"
+    done
+    # What goes in here is read in every session: a lesson goes to its area.
+    [ "$(grep -c '' "$f")" -le 300 ] || fail_with "CLAUDE.md is over 300 lines: what belongs to one area goes into .claude/rules/"
+}
+
+@test "each file of rules says which files it is for, and they are there" {
+    local r pat n hit
+    for r in "$RULES"/*.md; do
+        [ "$(head -2 "$r" | tr '\n' ' ')" = '--- paths: ' ] || fail_with "${r##*/} does not begin with its paths, and would be loaded in every session"
+        n=0
+        sed -n '1d; /^---$/q; s/^  - "\(.*\)"$/\1/p' "$r" > "$TESTDIR/paths"
+        while IFS= read -r pat; do
+            n=$((n + 1))
+            # A * of find's goes through a slash, which is near enough to **.
+            hit=$(cd "$REPO_ROOT" && find ./* ./.github -type f -path "./$pat" | sed -n 1p)
+            [ -n "$hit" ] || fail_with "${r##*/} is for $pat, which is no file here"
+        done < "$TESTDIR/paths"
+        [ "$n" -gt 0 ] || fail_with "${r##*/} names no path"
+    done
+}
+
+@test "what the files of rules name is in the code" {
+    # A function that has gone, or has another name now, sends the next reader
+    # looking for it. (This file is not asked: it names what it looks for.)
+    local r name
+    find "$REPO_ROOT/src" "$REPO_ROOT/tools" "$REPO_ROOT/tests" "$REPO_ROOT/.github" -type f \
+        ! -path '*/fixtures/v1.8.1/*' ! -path '*/unit/docs.bats' -exec cat {} + > "$TESTDIR/code"
+    for r in "$RULES"/*.md; do
+        for name in $(grep -oE '`[A-Za-z]+(_[A-Za-z0-9]+)+`|`[A-Z][a-z]+-[A-Z][A-Za-z]+`' "$r" | tr -d '`' | LC_ALL=C sort -u); do
+            grep -qF -- "$name" "$TESTDIR/code" || fail_with "${r##*/} names $name, which is nowhere in the code"
+        done
+    done
+}
+
 @test "CLAUDE.md documents the constraints that have actually broken the build" {
     local f="$REPO_ROOT/CLAUDE.md"
     assert_file_exists "$f"
@@ -253,12 +298,14 @@ dockerfiles_differ() {
         assert_file_contains "$f" "$t"
         [ -x "$REPO_ROOT/$t" ] || fail_with "CLAUDE.md names $t but it is not executable"
     done
-    # Every SANDBOX_FAKE_* seam it advertises must exist in the shipped code.
+    # Every SANDBOX_FAKE_* seam the rules for tests advertise must exist in the
+    # shipped code.
     local seam
+    f="$RULES/tests.md"
     for seam in SANDBOX_FAKE_UID SANDBOX_FAKE_UNAME_S SANDBOX_OS_RELEASE SANDBOX_PROC_VERSION SANDBOX_FAKE_EUID; do
-        grep -qF "$seam" "$f" || fail_with "CLAUDE.md should mention the $seam seam"
+        grep -qF "$seam" "$f" || fail_with "the rules for tests should mention the $seam seam"
         grep -qF "$seam" "$REPO_ROOT/install/claude.sh" \
-            || fail_with "CLAUDE.md documents $seam but the installer has no such seam"
+            || fail_with "the rules for tests document $seam but the installer has no such seam"
     done
 }
 
@@ -270,7 +317,7 @@ dockerfiles_differ() {
     done
 }
 
-@test "CLAUDE.md says what else is generated, and how the Apptainer tests are kept off other machines" {
+@test "CLAUDE.md says what else is generated, and the rules for tests how Apptainer's are kept off other machines" {
     local f="$REPO_ROOT/CLAUDE.md" t
     # The definition files are generated like the installers, and the
     # translator is a tool that exists.
@@ -287,6 +334,7 @@ dockerfiles_differ() {
     assert_file_contains "$f" 'e2e-apptainer'
     grep -q 'e2e-apptainer' "$REPO_ROOT/tools/test.sh"
     [ -d "$REPO_ROOT/tests/e2e-apptainer" ]
+    f="$RULES/tests.md"
     for t in FAKE_APPTAINER=1 FAKE_SINGULARITY=1; do
         assert_file_contains "$f" "$t"
     done
@@ -829,11 +877,12 @@ host=other.invalid'
     assert_file_contains "$GUIDE" '`-Runtime` takes `docker` only'
 }
 
-@test "CLAUDE.md says where the Apptainer path lives and how its tests are kept honest" {
+@test "CLAUDE.md says where the Apptainer path lives, and the rules how its tests are kept honest" {
     local f="$REPO_ROOT/CLAUDE.md" t
     assert_file_contains "$f" 'src/assets/launcher-apptainer.sh'
     [ -f "$REPO_ROOT/src/assets/launcher-apptainer.sh" ]
     grep -q '^# @include assets/launcher-apptainer.sh$' "$REPO_ROOT/src/assets/launcher-common.sh"
+    f="$RULES/tests.md"
     for t in docker-differences.bats same_except SANDBOX_FAKE_KEEP_ENV SANDBOX_SESSION_DIR \
              SANDBOX_FAKE_WSL_GPU SANDBOX_FAKE_DEV_FUSE real-apptainer.bats; do
         assert_file_contains "$f" "$t"
@@ -842,10 +891,11 @@ host=other.invalid'
     [ -f "$REPO_ROOT/tests/e2e-apptainer/real-apptainer.bats" ]
     grep -q '^same_except() {' "$REPO_ROOT/tests/integration/parity-helper.bash"
     for t in SANDBOX_FAKE_KEEP_ENV SANDBOX_FAKE_WSL_GPU SANDBOX_FAKE_DEV_FUSE; do
-        grep -q "$t" "$REPO_ROOT/src/assets/launcher-apptainer.sh" || fail_with "CLAUDE.md names the seam $t, which the launcher does not have"
+        grep -q "$t" "$REPO_ROOT/src/assets/launcher-apptainer.sh" || fail_with "the rules for tests name the seam $t, which the launcher does not have"
         grep -q "$t" "$REPO_ROOT/tests/helper.bash" || fail_with "common_setup does not pin $t"
     done
     # The two findings a real session made, and the mechanisms that answer them.
+    f="$RULES/apptainer.md"
     assert_file_contains "$f" 'setsid'
     grep -q 'pre=(setsid)' "$REPO_ROOT/src/assets/launcher-apptainer.sh"
     grep -q "process.on('SIGINT'" "$REPO_ROOT/src/assets/egress-relay.js"

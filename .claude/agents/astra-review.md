@@ -64,8 +64,9 @@ Read `result.json`. For every finding, look for yourself:
   `tools/astra-review.sh sandbox RUN_DIR -- COMMAND` runs a command where the
   session was, held in the same way, at no cost.
 - Decide: **holds**, **does not hold** (and why), or **could not tell**. Then
-  whether it is as serious as it says. Check CLAUDE.md and sections 2 and 5.10
-  of APPTAINER-PLAN.md: it may be a decision, or known.
+  whether it is as serious as it says. Check CLAUDE.md, the
+  file in `.claude/rules/` for that code, and sections 2 and 5.10 of
+  APPTAINER-PLAN.md: it may be a decision, or known.
 - What it says it could not run, you may, where it is one of the project's own
   tests: `tools/test.sh e2e-apptainer` or `e2e`, one at a time, and only when a
   finding turns on it. Read a command that the session wrote before you run it
