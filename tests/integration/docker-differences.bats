@@ -46,9 +46,25 @@ doctors_apptainer_line() {
         { print; prev = $0 }'
 }
 
+# The session notes the project's directory by its physical path, where v1.8.1
+# noted it as typed. From a directory that is no link's the two are one, and
+# that is where these start: macOS has its temporary files behind a link.
+# (launcher.bats has what a link does.)
+from_the_real_directory() { cd "$(pwd -P)" || return 1; }
+
+# A project's tmux session is looked for by its own name, the one with a hash,
+# before the plain one: one more question to tmux. Says so where it is not asked.
+session_looked_for() {
+    awk '
+        !found && /^tmux has-session -t =[^ ]*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]$/ { found = 1; next }
+        { print }
+        END { if (!found) print "the session was not looked for by its own name" }
+    '
+}
+
 # The settings a pane is handed, after the ones it was always handed.
 panes_runtime_settings() {
-    sed "s/ DOCKER_CONFIG='' SANDBOX_RUNTIME='' SANDBOX_HOST_SERVICES='' SANDBOX_SESSION_DIR='' SANDBOX_ALLOW_HOME='' / DOCKER_CONFIG='' /"
+    session_looked_for | sed "s/ DOCKER_CONFIG='' SANDBOX_RUNTIME='' SANDBOX_HOST_SERVICES='' SANDBOX_SESSION_DIR='' SANDBOX_ALLOW_HOME='' / DOCKER_CONFIG='' /"
 }
 
 # The login gh reads: one more name on docker's command line, and its value in
@@ -259,6 +275,7 @@ panes_git_tokens() {
 }
 
 @test "differences: a tmux pane is handed four more settings, empty, and the session is v1.8.1's" {
+    from_the_real_directory
     mkdir -p "$TESTDIR/data one"
     export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL="ada@example.com"
     export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
@@ -277,11 +294,19 @@ panes_git_tokens() {
 }
 
 @test "differences: a tmux launch that does not ask for git is v1.8.1's with a token in the environment too" {
+    from_the_real_directory
     export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" GH_TOKEN=ghp_parity_token FAKE_TMUX_SERVER_ENV=''
     same_except panes_runtime_settings claude --sandbox-tmux-detached
     # The flag's name where it is a word for the agent.
     same_except panes_runtime_settings claude --sandbox-tmux-detached -p --sandbox-git
     assert_session
+}
+
+@test "differences: with no image and no daemon a tmux launch looks for the session by its own name, and is refused as v1.8.1's" {
+    rm -f "$WORLD/images/claude-sandbox-testuser.labels"
+    FAKE_DOCKER_INFO_RC=1 same_except session_looked_for claude --sandbox-tmux
+    [ "$status" -ne 0 ] || fail_with "a launch with no daemon succeeded"
+    ! grep -q '^tmux new-session' "$FAKE_TMUX_LOG" || fail_with "a session was started with no daemon"
 }
 
 @test "differences: a tmux server started by an Apptainer launch does not make the next plain launch one" {

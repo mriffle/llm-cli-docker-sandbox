@@ -474,6 +474,74 @@ tty_words() {
     grep -qE 'new-session -d -s claude-shared-[0-9a-f]{6}' "$FAKE_TMUX_LOG"
 }
 
+@test "two projects with the same basename: the second finds its session after the first's has ended" {
+    mkdir -p "$TESTDIR/a/shared" "$TESTDIR/b/shared"
+    cd "$TESTDIR/a/shared"
+    run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    cd "$TESTDIR/b/shared"
+    run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    # Up to v1.11.0 the plain name was looked at first, was free, and was taken.
+    rm "$FAKE_TMUX_STATE/sessions/claude-shared"
+    : > "$FAKE_TMUX_LOG"
+    run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    assert_output_contains 'attaching to the existing session claude-shared-'
+    refute_tmux_log 'new-session'
+    # And the first project has the plain name again, not the second's session.
+    cd "$TESTDIR/a/shared"
+    run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    tmux_log_has 'new-session -d -s claude-shared '
+}
+
+@test "--sandbox-tmux through a link goes back to the project's own session" {
+    mkdir -p "$TESTDIR/links"
+    ln -s "$PROJECT" "$TESTDIR/links/my-project"
+    ln -s "$PROJECT" "$TESTDIR/links/other-name"
+    local d
+    # Started through the link, and by a name that is not the project's.
+    cd "$TESTDIR/links/other-name"
+    run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    tmux_log_has 'new-session -d -s claude-my-project '
+    : > "$FAKE_TMUX_LOG"
+    for d in "$PROJECT" "$TESTDIR/links/my-project" "$TESTDIR/links/other-name"; do
+        cd "$d"
+        run bash "$LAUNCH" --sandbox-tmux
+        assert_success
+        assert_output_contains 'attaching to the existing session claude-my-project'
+    done
+    refute_tmux_log 'new-session'
+}
+
+@test "--sandbox-tmux: a link that leads to another project now does not open the first one's session" {
+    mkdir -p "$TESTDIR/a/shared" "$TESTDIR/b/shared"
+    ln -s "$TESTDIR/a/shared" "$TESTDIR/current"
+    cd "$TESTDIR/current"
+    run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    rm "$TESTDIR/current"
+    ln -s "$TESTDIR/b/shared" "$TESTDIR/current"
+    cd "$TESTDIR/current"
+    run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    refute_output_contains 'attaching to the existing'
+    [ "$(grep -c '^tmux new-session' "$FAKE_TMUX_LOG")" -eq 2 ] || fail_with "no session of its own: $(cat "$FAKE_TMUX_LOG")"
+}
+
+@test "--sandbox-tmux: a session an earlier release started through a link of the same name is found" {
+    mkdir -p "$TESTDIR/links" "$FAKE_TMUX_STATE/sessions"
+    ln -s "$PROJECT" "$TESTDIR/links/my-project"
+    printf '%s' "$TESTDIR/links/my-project" > "$FAKE_TMUX_STATE/sessions/claude-my-project"
+    cd "$PROJECT"
+    run bash "$LAUNCH" --sandbox-tmux
+    assert_success
+    assert_output_contains 'attaching to the existing session claude-my-project'
+    refute_tmux_log 'new-session'
+}
+
 @test "--sandbox-tmux in a directory with a dot in its name: started, attached to, and found again" {
     # tmux makes an underscore of the dot. Up to v1.10.0 the launcher went on
     # asking for the name with the dot, and the agent ran where nobody saw it.

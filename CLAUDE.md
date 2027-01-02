@@ -1419,6 +1419,9 @@ beside the one in the bash file:
   `next.js` the launcher could not attach to the session it had just started.
   The stand-in took any name, and its `attach-session` any target; both do as
   tmux does now.
+  And a project's session is looked for by its own name, the one with the hash,
+  before the plain one, and by the directory's physical path: a plain name that
+  has come free is not a sign that the project has no session.
 - **What decides on a rebuild must not change without a reason to.** The
   release number was in a comment of the Dockerfile and the `.def`, so each
   release built every image again: seconds under Docker, all of it under
