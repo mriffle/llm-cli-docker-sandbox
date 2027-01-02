@@ -1965,6 +1965,13 @@ apptainer_login_claim() {
     case "$rc" in 0|1) return "$rc" ;; *) return 2 ;; esac
 }
 
+# Where a login's directory is: the one it is in, which may itself be reached by a
+# link, and where a link of its own name leads. Not by entering it: a session can
+# close its own login's directory, and two that are closed would look alike.
+login_at() {
+    printf '%s\n%s\n' "$(unset CDPATH; cd -- "${1%/*}" 2>/dev/null && pwd -P)" "$(led_to "$1")"
+}
+
 apptainer_delete_profile() {
     local name=${1:-} yes=${2:-} dir reply claim=0 led other at
     [ -n "$name" ] || ldie "--sandbox-delete-profile needs a name"
@@ -1988,7 +1995,7 @@ apptainer_delete_profile() {
     # the link would go and the login stay.
     ! link_unread "$dir" || ldie "could not delete $dir: it is a link, and where it leads cannot be read. The login is still there."
     led=$(led_to "$dir")
-    at=$(unset CDPATH; cd -- "$dir" 2>/dev/null && pwd -P) || at=''
+    at=$(login_at "$dir")
     if [ "$yes" != --yes ]; then
         lwarn "this deletes the $AGENT_NAME login \"$name\": its account, and the settings and"
         if [ -n "$led" ]; then
@@ -2016,7 +2023,7 @@ apptainer_delete_profile() {
     fi
     # While the question waited, that link may have been put elsewhere, or one
     # that the directory of all the logins is.
-    [ "$(unset CDPATH; cd -- "$dir" 2>/dev/null && pwd -P)" = "$at" ] \
+    [ "$(login_at "$dir")" = "$at" ] \
         || ldie "did not delete $dir: it does not lead where it did when you were shown it"
     if remove_through "$dir" "$led"; then
         lwarn "deleted profile $name${led:+, and $led, which its directory was a link to}"

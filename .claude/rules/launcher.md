@@ -126,7 +126,9 @@ Git and tokens are in `git-and-tokens.md`, Apptainer in `apptainer.md`.
   one account's credentials inside another's. Docker refuses a subpath that does
   not exist, so `agent_profile_prepare` makes the four at every profile launch.
   Docker with an API older than 1.45 refuses the profile: running unshared would
-  quietly give that login a second memory. Codex shares nothing. In tests assert
+  quietly give that login a second memory. Codex shares nothing: its memory
+  needs its session database, it refuses a memory root that is a link, and the owner
+  shelved it. In tests assert
   with `session_argv`: the preparing container does mount the default volume.
 - **Who a profile is logged in as is the agent's answer, not a file's.**
   `claude auth status` / `codex login status`, with Claude's binary volume mounted

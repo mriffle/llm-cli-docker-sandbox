@@ -83,4 +83,6 @@ edited: `tools/gen-def.sh` makes it, and stops at an instruction it does not kno
   install or update when the image says its base is over 30 days old
   (`base_is_old`, the label `sandbox.base_fetched`), and never at a launch.
   `docker image inspect`'s own date is no help: a build out of the cache gets a new
-  one. `--pull` alone is enough, and lets the accounts of a machine share layers.
+  one. `--pull` alone is enough there, and lets the accounts of a machine share
+  layers. The rebuild for a new Codex at launch has none, and can go back to an
+  older copy on the machine: N01 in `CODE-REVIEW-AUDIT.md`, open.
