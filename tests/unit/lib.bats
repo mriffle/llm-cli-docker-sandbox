@@ -600,3 +600,36 @@ kept() { [ -f "$1/.credentials.json" ] || fail_with "the login in $1 went"; }
     purge_after turn
     kept "$TESTDIR/one/claude-config"; kept "$TESTDIR/two/claude-config"
 }
+
+@test "purge: nothing is deleted when there is a login more, or one less, than was shown" {
+    local state; state=$(apptainer_state_dir)
+    login "$state/claude-config"; login "$state/claude-local"
+    turn() { login "$state/claude-profile-new"; }
+    purge_after turn
+    kept "$state/claude-config"; kept "$state/claude-profile-new"
+    turn() { mv "$state/claude-local" "$state/put-away"; }
+    purge_after turn
+    kept "$state/claude-config"; kept "$state/put-away"
+}
+
+@test "purge: where no directory was shown, not a word about directories" {
+    # Claude under Docker, on a machine that has Codex under Apptainer.
+    local state; state=$(apptainer_state_dir)
+    login "$state/codex-config"
+    purge_find_dirs
+    [ -z "$PURGE_DIRS" ] || fail_with "Codex's login is not Claude's to purge: $PURGE_DIRS"
+    run purge_delete
+    assert_success
+    refute_output_contains 'director'
+    kept "$state/codex-config"
+}
+
+@test "remove_through: a path that leads elsewhere than the caller found is left" {
+    login "$TESTDIR/found"; login "$TESTDIR/other"
+    ln -s "$TESTDIR/other" "$TESTDIR/link"
+    ! remove_through "$TESTDIR/link" "$(cd "$TESTDIR/found" && pwd -P)" || fail_with "said to be deleted"
+    ! remove_through "$TESTDIR/link" '' || fail_with "a link was taken for a directory"
+    kept "$TESTDIR/found"; kept "$TESTDIR/other"
+    remove_through "$TESTDIR/link" "$(cd "$TESTDIR/other" && pwd -P)"
+    [ ! -e "$TESTDIR/other" ] && [ ! -L "$TESTDIR/link" ]
+}

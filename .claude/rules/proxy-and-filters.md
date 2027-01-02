@@ -22,7 +22,9 @@ A mistake here is a session that reaches what it was promised not to.
   nothing sent, and the source address read back. That alone is not enough
   either (a second address in one subnet is sent from the first), so "sent from
   elsewhere" is checked by binding a socket to the address. No answer is a
-  refusal, and so is everything until loopback is known to be local. `table
+  refusal, and so is everything until loopback is known to be local.
+  `--sandbox-host-services` (`allowHost`) is the one way past these questions, and
+  not past the refusal of loopback and the other special ranges. `table
   route` in `proxy.bats` runs the real proxy against an interface that is down,
   where a network namespace can be made, and notes when it could not.
 - **The kernel answers "which address would you send from" with whatever it

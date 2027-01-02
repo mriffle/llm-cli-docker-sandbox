@@ -148,6 +148,8 @@ follows no link, mounts nothing and applies no filter
   its idle device in every new network namespace. The question is what
   connects and what is routed: no route in `/proc/net/route`, nor, off `lo`, in
   `/proc/net/ipv6_route`. A count missing from the answer is not a pass.
+  A list the container could not read counts as empty, and the connection that was
+  tried is what stands behind it.
 
 ## Doctor and a launch
 

@@ -2018,7 +2018,7 @@ apptainer_delete_profile() {
     # that the directory of all the logins is.
     [ "$(unset CDPATH; cd -- "$dir" 2>/dev/null && pwd -P)" = "$at" ] \
         || ldie "did not delete $dir: it does not lead where it did when you were shown it"
-    if remove_through "$dir"; then
+    if remove_through "$dir" "$led"; then
         lwarn "deleted profile $name${led:+, and $led, which its directory was a link to}"
         return 0
     fi

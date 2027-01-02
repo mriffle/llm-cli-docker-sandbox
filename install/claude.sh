@@ -369,12 +369,14 @@ no_login_dir() {
 # and the credentials stay at the far end with nothing left that names them.
 # 0 when nothing of it is left. A link to the root or to something the home
 # directory is in is no login, and is left alone.
-# Where the user was asked first, the caller looks again directly before this:
-# what PATH leads to may not be what was shown.
+# remove_through PATH LED: LED is what the caller's led_to said, and its checks
+# were made of: where PATH leads elsewhere by now, nothing is deleted. Where the
+# user was asked first, the caller looks again at the whole of it before this.
 remove_through() {
     local path=$1 target
     ! link_unread "$path" || return 1
     target=$(led_to "$path")
+    [ "$target" = "$2" ] || return 1
     if [ -n "$target" ]; then
         ! no_login_dir "$target" || return 1
         # Files a session made read-only must not stop this.
@@ -4781,7 +4783,10 @@ purge_delete() {
     # Looked at again, whole, and nothing is deleted unless it is what the user
     # said yes to: while a question waits, a link can be put elsewhere, and what
     # is deleted or left goes by where each of them leads.
-    if [ "$(purge_look)" != "$PURGE_SHOWN" ]; then
+    # Where no directory was shown there is none to look at: a Docker user has
+    # no use for a word about them.
+    [ -z "$PURGE_DIRS" ] || purge_find_dirs
+    if [ -n "$PURGE_SHOWN" ] && [ "$(purge_look)" != "$PURGE_SHOWN" ]; then
         warn "left every directory as it is: what is there is not what you were shown. Run this again"
         return 0
     fi
@@ -4807,7 +4812,7 @@ purge_delete() {
             warn "left $state/$dir as it is: $other is kept in the same place, $led"
             continue
         fi
-        if remove_through "$state/$dir"; then
+        if remove_through "$state/$dir" "$led"; then
             if [ -n "$led" ]; then ok "removed $state/$dir, and $led, which it was a link to"
             else ok "removed $state/$dir"; fi
         elif [ -n "$led" ]; then
@@ -5676,12 +5681,14 @@ no_login_dir() {
 # and the credentials stay at the far end with nothing left that names them.
 # 0 when nothing of it is left. A link to the root or to something the home
 # directory is in is no login, and is left alone.
-# Where the user was asked first, the caller looks again directly before this:
-# what PATH leads to may not be what was shown.
+# remove_through PATH LED: LED is what the caller's led_to said, and its checks
+# were made of: where PATH leads elsewhere by now, nothing is deleted. Where the
+# user was asked first, the caller looks again at the whole of it before this.
 remove_through() {
     local path=$1 target
     ! link_unread "$path" || return 1
     target=$(led_to "$path")
+    [ "$target" = "$2" ] || return 1
     if [ -n "$target" ]; then
         ! no_login_dir "$target" || return 1
         # Files a session made read-only must not stop this.
@@ -9574,7 +9581,7 @@ apptainer_delete_profile() {
     # that the directory of all the logins is.
     [ "$(unset CDPATH; cd -- "$dir" 2>/dev/null && pwd -P)" = "$at" ] \
         || ldie "did not delete $dir: it does not lead where it did when you were shown it"
-    if remove_through "$dir"; then
+    if remove_through "$dir" "$led"; then
         lwarn "deleted profile $name${led:+, and $led, which its directory was a link to}"
         return 0
     fi

@@ -280,12 +280,14 @@ no_login_dir() {
 # and the credentials stay at the far end with nothing left that names them.
 # 0 when nothing of it is left. A link to the root or to something the home
 # directory is in is no login, and is left alone.
-# Where the user was asked first, the caller looks again directly before this:
-# what PATH leads to may not be what was shown.
+# remove_through PATH LED: LED is what the caller's led_to said, and its checks
+# were made of: where PATH leads elsewhere by now, nothing is deleted. Where the
+# user was asked first, the caller looks again at the whole of it before this.
 remove_through() {
     local path=$1 target
     ! link_unread "$path" || return 1
     target=$(led_to "$path")
+    [ "$target" = "$2" ] || return 1
     if [ -n "$target" ]; then
         ! no_login_dir "$target" || return 1
         # Files a session made read-only must not stop this.

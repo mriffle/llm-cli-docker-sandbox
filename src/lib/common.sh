@@ -2422,7 +2422,10 @@ purge_delete() {
     # Looked at again, whole, and nothing is deleted unless it is what the user
     # said yes to: while a question waits, a link can be put elsewhere, and what
     # is deleted or left goes by where each of them leads.
-    if [ "$(purge_look)" != "$PURGE_SHOWN" ]; then
+    # Where no directory was shown there is none to look at: a Docker user has
+    # no use for a word about them.
+    [ -z "$PURGE_DIRS" ] || purge_find_dirs
+    if [ -n "$PURGE_SHOWN" ] && [ "$(purge_look)" != "$PURGE_SHOWN" ]; then
         warn "left every directory as it is: what is there is not what you were shown. Run this again"
         return 0
     fi
@@ -2448,7 +2451,7 @@ purge_delete() {
             warn "left $state/$dir as it is: $other is kept in the same place, $led"
             continue
         fi
-        if remove_through "$state/$dir"; then
+        if remove_through "$state/$dir" "$led"; then
             if [ -n "$led" ]; then ok "removed $state/$dir, and $led, which it was a link to"
             else ok "removed $state/$dir"; fi
         elif [ -n "$led" ]; then
