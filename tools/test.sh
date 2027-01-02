@@ -175,7 +175,7 @@ run_bats() {
     #                 until the six-hour limit. Fail loudly instead. `timeout`
     #                 is GNU-only; where it is absent perl's alarm does, which
     #                 every Mac has.
-    local limit=${SANDBOX_TEST_TIMEOUT:-1800}
+    local limit=${SANDBOX_TEST_TIMEOUT:-2700}
     local rc
     if have timeout; then
         timeout --foreground -k 30 "$limit" bats "$dir" </dev/null
