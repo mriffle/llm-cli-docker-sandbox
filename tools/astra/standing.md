@@ -10,8 +10,8 @@ claims to check.
 ## Before you start
 
 - Read in `CLAUDE.md` "The one rule", "Hard constraints" and "Tests", and
-  whatever else the brief names. "Bugs worth not reintroducing" is long:
-  search it for the functions you are looking at.
+  whatever else the brief names. Its table says which file in `.claude/rules/`
+  is for the code you are looking at: read that one whole.
 - What the owner has decided is in `APPTAINER-PLAN.md`, sections 2 and 5.10.
   It is settled. Work that departs from it is a finding; the decision is not.
 

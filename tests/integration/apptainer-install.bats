@@ -1124,7 +1124,7 @@ runtime is named:
     # Exactly the one line differs from the shipped file.
     [ "$(diff "$REPO_ROOT/install/claude.def" "$(DEF)" | grep -c '^[<>]')" -eq 2 ]
     grep -q -x '    export WITH_APPTAINER="1"' "$(DEF)"
-    ! grep -q -x '    export WITH_APPTAINER=""' "$(DEF)"
+    ! grep -q -x '    export WITH_APPTAINER=""' "$(DEF)" || false
     grep -q '^apptainer=1$' "$(SIF).labels"
     [ "$(manifest_value apptainer_nested)" = 1 ]
     # The new image was asked for its Apptainer before it was installed.
@@ -1764,6 +1764,18 @@ runtime is named:
     assert_output_contains "--purge will delete these directories too, left by an earlier install under Apptainer, your Claude Code login there included:"
     [ ! -e "$(STATE)/claude-config" ] || fail_with "Apptainer's login directory is still there"
     ! docker_volume_exists claude-config-testuser || fail_with "Docker's login volume is still there"
+}
+
+@test "--purge of a Docker install says nothing about directories where the other agent has its own under Apptainer" {
+    run bash "$REPO_ROOT/install/claude.sh" --no-path-edit
+    assert_success
+    mkdir -p "$(STATE)/codex-config"
+    echo token > "$(STATE)/codex-config/auth.json"
+    run bash "$REPO_ROOT/install/claude.sh" --uninstall --purge --yes
+    assert_success
+    refute_output_contains 'directory as it is'
+    refute_output_contains 'Run this again'
+    [ -f "$(STATE)/codex-config/auth.json" ] || fail_with "Codex's login went"
 }
 
 @test "--purge of a Docker install with nothing of Apptainer's on the machine says what v1.8.1 said" {

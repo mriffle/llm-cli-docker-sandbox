@@ -93,22 +93,6 @@ ensure_profile_volume() {
         || ldie "could not create the docker volume $CONFIG_VOL"
 }
 
-version_gt() {
-    local a=${1#v} b=${2#v} i a_i b_i
-    [ -n "$a" ] || return 1
-    [ -n "$b" ] || return 0
-    i=1
-    while [ "$i" -le 4 ]; do
-        a_i=$(printf '%s' "$a" | cut -d. -f"$i"); b_i=$(printf '%s' "$b" | cut -d. -f"$i")
-        case "$a_i" in ''|*[!0-9]*) a_i=0 ;; esac
-        case "$b_i" in ''|*[!0-9]*) b_i=0 ;; esac
-        [ "$a_i" -gt "$b_i" ] && return 0
-        [ "$a_i" -lt "$b_i" ] && return 1
-        i=$((i + 1))
-    done
-    return 1
-}
-
 cache_dir() { printf '%s' "${XDG_CACHE_HOME:-$HOME/.cache}/agent-sandbox"; }
 state_dir() { printf '%s' "${SANDBOX_STATE_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox}"; }
 

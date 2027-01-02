@@ -209,7 +209,7 @@ agent_uninstall_extra() {
     dir=$(codex_bin_dir)
     if [ -d "$dir" ]; then
         led=$(led_to "$dir")
-        if remove_through "$dir"; then
+        if remove_through "$dir" "$led"; then
             if [ -n "$led" ]; then ok "removed $dir, and $led, which it was a link to"
             else ok "removed $dir"; fi
         elif [ -n "$led" ]; then

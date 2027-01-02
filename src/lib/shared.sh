@@ -9,6 +9,28 @@
 # Each side supplies what these call and do not define: `have`, AGENT, and
 # its own apptainer_state_dir.
 
+# --- versions --------------------------------------------------------------
+# version_gt A B -> true when A is strictly newer than B. Numeric per part,
+# tolerant of "1.2" vs "1.2.0" and of a leading "v".
+version_gt() {
+    local a=${1#v} b=${2#v} i a_i b_i
+    [ -n "$a" ] || return 1
+    [ -n "$b" ] || return 0
+    a=$(printf '%s' "$a" | tr -c '0-9.' ' '); a=${a%% *}
+    b=$(printf '%s' "$b" | tr -c '0-9.' ' '); b=${b%% *}
+    i=1
+    while [ "$i" -le 4 ]; do
+        a_i=$(printf '%s' "$a" | cut -d. -f"$i"); a_i=${a_i:-0}
+        b_i=$(printf '%s' "$b" | cut -d. -f"$i"); b_i=${b_i:-0}
+        case "$a_i" in ''|*[!0-9]*) a_i=0 ;; esac
+        case "$b_i" in ''|*[!0-9]*) b_i=0 ;; esac
+        [ "$a_i" -gt "$b_i" ] && return 0
+        [ "$a_i" -lt "$b_i" ] && return 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
 # --- login profiles --------------------------------------------------------
 # Whether NAME is a profile's name: lowercase letters, digits and _, not
 # beginning with _, at most 32 characters. The characters are spelled out,
@@ -218,6 +240,66 @@ kept_beside() {
         fi
     done
     return 1
+}
+
+# Where PATH leads when it is a link to a directory: that directory, by its
+# physical name. Nothing when it is no link.
+led_to() {
+    [ -L "$1" ] || return 0
+    ( unset CDPATH; cd -- "$1" 2>/dev/null && pwd -P ) || true
+}
+
+# True for a link that cannot be followed to a directory from here, so that
+# nobody can say where it leads: to a directory its owner has closed (a
+# session can do that to its own login, `chmod 000`), to one below a
+# directory that is closed, to scratch space that is not mounted on this
+# machine, or to what is no directory. `rm -rf` of the name removes the link
+# alone, and whatever login it led to is still there.
+link_unread() {
+    [ -L "$1" ] && [ -z "$(led_to "$1")" ]
+}
+
+# True for a directory that the home directory is, or is in: the root, the
+# home, anything above it. And the same for the directory the logins are kept
+# in, which need not be in the home. A link of a login's name that leads to
+# one of those is no login, and is never emptied.
+no_login_dir() {
+    local d p
+    for d in "$HOME" "$(apptainer_state_dir)"; do
+        p=$(unset CDPATH; cd -- "$d" 2>/dev/null && pwd -P) || p=$d
+        # Not by a pattern: path_within knows the root, and a directory that
+        # has two names.
+        ! path_within "$p" "$1" || return 0
+    done
+    return 1
+}
+
+# Take a directory of the sandbox's own away, and with it what it leads to
+# when it is a link. A login kept on scratch space, by a home with a quota, is
+# a link in the state directory: `rm -rf` of the name removes the link alone,
+# and the credentials stay at the far end with nothing left that names them.
+# 0 when nothing of it is left. A link to the root or to something the home
+# directory is in is no login, and is left alone.
+# remove_through PATH LED: LED is what the caller's led_to said, and its checks
+# were made of: where PATH leads elsewhere by now, nothing is deleted. Where the
+# user was asked first, the caller looks again at the whole of it before this.
+remove_through() {
+    local path=$1 target
+    ! link_unread "$path" || return 1
+    target=$(led_to "$path")
+    [ "$target" = "$2" ] || return 1
+    if [ -n "$target" ]; then
+        ! no_login_dir "$target" || return 1
+        # Files a session made read-only must not stop this.
+        chmod -R u+rwX "$target" 2>/dev/null || true
+        rm -rf "${target:?}" || true
+        [ ! -e "$target" ] || return 1
+        rm -f "$path" || true
+    else
+        chmod -R u+rwX "$path" 2>/dev/null || true
+        rm -rf "${path:?}" || true
+    fi
+    [ ! -e "$path" ] && [ ! -L "$path" ]
 }
 
 # True when what `docker info` printed, $1, is of a rootless Docker: it has a line
