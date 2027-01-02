@@ -2017,7 +2017,10 @@ apptainer_delete_profile() {
         lwarn "deleted profile $name${led:+, and $led, which its directory was a link to}"
         return 0
     fi
-    { [ -z "$led" ] || [ ! -e "$led" ]; } || ldie "could not delete $led, which $dir is a link to — the login is still there"
+    if [ -n "$led" ] && [ -e "$led" ]; then
+        [ "$(led_to "$dir")" = "$led" ] || ldie "did not delete $dir: it does not lead where it did when you were shown it"
+        ldie "could not delete $led, which $dir is a link to — the login is still there"
+    fi
     ldie "could not delete $dir"
 }
 

@@ -261,7 +261,7 @@ apptainer_fragment() {
     path_within /a/b /a/b
     path_within /a/b/c /a/b
     path_within /a/b /
-    ! path_within /a/bc /a/b
+    ! path_within /a/bc /a/b || false
     ! path_within /a /a/b
 }
 

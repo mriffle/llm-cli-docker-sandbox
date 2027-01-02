@@ -123,6 +123,6 @@ versions of the tools first, then the bytes of the checkout.
 - **cmd.exe looks in the current directory before `PATH`, and the current
   directory is the project**, where a session can leave a `pwsh.bat`. The shim
   sets `NoDefaultCurrentDirectoryInExePath` and asks `where $PATH:pwsh`. A
-  planted `claude-sandbox.bat` cannot be helped; `WINDOWS.md` says so.
+  planted `claude-sandbox.bat` cannot be helped; `docs/reference/windows.md` says so.
 - **In a batch file, a `)` in `%*` ends the parenthesised block it is in**
   (`Bash(git:*)`). `pwsh` is on a line of its own, reached by labels and `goto`.

@@ -278,7 +278,7 @@ RULES="$REPO_ROOT/.claude/rules"
         ! -path '*/fixtures/v1.8.1/*' ! -path '*/unit/docs.bats' -exec cat {} + > "$TESTDIR/code"
     for r in "$RULES"/*.md; do
         for name in $(grep -oE '`[A-Za-z]+(_[A-Za-z0-9]+)+`|`[A-Z][a-z]+-[A-Z][A-Za-z]+`' "$r" | tr -d '`' | LC_ALL=C sort -u); do
-            grep -qF -- "$name" "$TESTDIR/code" || fail_with "${r##*/} names $name, which is nowhere in the code"
+            grep -qE -- "(^|[^A-Za-z0-9_-])$name(\$|[^A-Za-z0-9_-])" "$TESTDIR/code" || fail_with "${r##*/} names $name, which is nowhere in the code"
         done
     done
 }

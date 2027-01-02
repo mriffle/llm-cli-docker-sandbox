@@ -88,25 +88,25 @@ teardown() { common_teardown; }
 @test "version_gt: basic ordering" {
     version_gt 1.2.0 1.1.9
     version_gt 2.0.0 1.99.99
-    ! version_gt 1.0.0 1.0.0
+    ! version_gt 1.0.0 1.0.0 || false
     ! version_gt 1.0.0 1.0.1
 }
 
 @test "version_gt: tolerates short versions and a v prefix" {
     version_gt 1.2 1.1.9
-    ! version_gt v1.0 v1.0.0
+    ! version_gt v1.0 v1.0.0 || false
     version_gt v1.0.1 v1.0
 }
 
 @test "version_gt: what follows the number does not count, on either side" {
     version_gt 1.2.3-rc1 1.2.2
-    ! version_gt 1.2.3-rc1 1.2.3
-    ! version_gt 1.2.3 1.2.3-rc1
+    ! version_gt 1.2.3-rc1 1.2.3 || false
+    ! version_gt 1.2.3 1.2.3-rc1 || false
     version_gt 1.2.3 1.2.2-rc1
 }
 
 @test "version_gt: an empty or junk version never wins" {
-    ! version_gt "" 1.0.0
+    ! version_gt "" 1.0.0 || false
     version_gt 1.0.0 ""
     ! version_gt "not-a-version" 1.0.0
 }
@@ -197,7 +197,7 @@ teardown() { common_teardown; }
 }
 
 @test "is_installed reflects the manifest" {
-    ! is_installed
+    ! is_installed || false
     mkdir -p "$(manifest_dir)"; printf 'schema=1\n' > "$(manifest_path)"
     is_installed
 }
@@ -388,17 +388,17 @@ apptainer_says() {
     # The fake on PATH is a file, and is not an Apptainer: having the name
     # on PATH proves nothing.
     command -v apptainer >/dev/null
-    ! apptainer_version
+    ! apptainer_version || false
     apptainer_says 'apptainer version 1.4.5' 1
-    ! apptainer_version
+    ! apptainer_version || false
     apptainer_says 'command not found'
     ! apptainer_version
 }
 
 @test "the oldest usable Apptainer is 1.2" {
-    ! version_gt "$APPTAINER_MIN" 1.2
-    ! version_gt "$APPTAINER_MIN" 1.2.0
-    ! version_gt "$APPTAINER_MIN" 1.10.0
+    ! version_gt "$APPTAINER_MIN" 1.2 || false
+    ! version_gt "$APPTAINER_MIN" 1.2.0 || false
+    ! version_gt "$APPTAINER_MIN" 1.10.0 || false
     version_gt "$APPTAINER_MIN" 1.1.9
     version_gt "$APPTAINER_MIN" 1.0.3
 }
@@ -413,12 +413,12 @@ apptainer_says() {
 
 @test "a manifest with no runtimes line is a Docker install; no manifest is no install" {
     [ -z "$(manifest_runtimes)" ]
-    ! manifest_has_runtime docker
+    ! manifest_has_runtime docker || false
     mkdir -p "$(manifest_dir)"
     printf 'schema=1\nagent=claude\n' > "$(manifest_path)"
     [ "$(manifest_runtimes)" = docker ]
     manifest_has_runtime docker
-    ! manifest_has_runtime apptainer
+    ! manifest_has_runtime apptainer || false
     printf 'schema=1\nruntimes=docker apptainer\n' > "$(manifest_path)"
     manifest_has_runtime docker
     manifest_has_runtime apptainer
@@ -489,14 +489,14 @@ apptainer_says() {
 
 @test "the sidecar beside an image is read as plain key=value, and a missing one is empty" {
     [ -z "$(sidecar_get def_sha)" ]
-    ! sif_is_current abc
+    ! sif_is_current abc || false
     mkdir -p "$(apptainer_state_dir)"
     printf 'def_sha=abc\ninstaller_version=9.9.9\napptainer=1\n' > "$(sif_path).labels"
     [ "$(sidecar_get def_sha)" = abc ]
     [ "$(sidecar_get apptainer)" = 1 ]
     [ -z "$(sidecar_get nothing)" ]
     # The record alone is not an image.
-    ! sif_is_current abc
+    ! sif_is_current abc || false
     : > "$(sif_path)"
     sif_is_current abc
     ! sif_is_current abd
@@ -542,10 +542,27 @@ apptainer_says() {
     rm "$state/claude-config"; ln -s "$TESTDIR/other" "$state/claude-config"
     run purge_delete
     assert_success
-    assert_output_contains "left $state/claude-config as it is: it does not lead where it did when you were asked"
+    assert_output_contains "left $state/claude-config as it is: what you were shown of it is not so any more"
     for d in shown other; do
         [ -f "$TESTDIR/$d/.credentials.json" ] || fail_with "the login in $d went"
     done
     # What was not changed is deleted as it was said to be.
     [ ! -e "$state/claude-local" ] || fail_with "nothing else was deleted either"
+}
+
+@test "purge: a login the list said is left is left, whatever became of the reason while the question waited" {
+    local state
+    state=$(apptainer_state_dir)
+    mkdir -p "$state" "$TESTDIR/shared" "$TESTDIR/other"
+    echo token > "$TESTDIR/shared/.credentials.json"
+    ln -s "$TESTDIR/shared" "$state/claude-config"
+    ln -s "$TESTDIR/shared" "$state/codex-config"
+    purge_find_dirs
+    purge_show_dirs 2> "$TESTDIR/list"
+    assert_file_contains "$TESTDIR/list" 'which is left as it is'
+    rm "$state/codex-config"; ln -s "$TESTDIR/other" "$state/codex-config"
+    run purge_delete
+    assert_success
+    assert_output_contains "left $state/claude-config as it is"
+    [ -f "$TESTDIR/shared/.credentials.json" ] || fail_with "a login went that the list said is left"
 }

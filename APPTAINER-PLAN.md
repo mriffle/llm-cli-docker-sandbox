@@ -5787,9 +5787,11 @@ separately"; reviewed the same day, below):
 7. **Done** (2027-01-01): CLAUDE.md cut to what every change needs, and the
    rest, each entry as its rule, in `.claude/rules/`, one file for each area;
    `tools/apptainer-cluster-check.sh` retired, since the installer's self-check and
-   `--sandbox-doctor` ask the same of a machine with the real thing, but for
-   one: whether SQLite's WAL works on the filesystem a login is kept on, which
-   nothing asks now. The script is in git (`v1.11.0`). **Left**: the
+   `--sandbox-doctor` ask a machine, with the real thing, whether
+   it can run a session, and `tests/e2e-apptainer` tries what a session can and
+   cannot do. What nothing asks of a user's machine now: whether SQLite's WAL and
+   a lock between two holders work on the filesystem a login is kept on, and the
+   script's single probes of the filter and the proxy. The script is in git (`v1.11.0`). **Left**: the
    tests filed by what they test, an `assert_row` for doctor's lines, and a
    short design document in this plan's place.
 

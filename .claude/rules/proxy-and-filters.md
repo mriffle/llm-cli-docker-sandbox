@@ -61,11 +61,14 @@ asks.
   unconditional rule for a call replaces its conditional ones (`ioctl_rules`).
   The probe asks on a pipe, so nothing is ever injected: the filter says EPERM,
   the kernel ENOTTY.
-- **A request has every number the kernel takes for it.** `PTRACE_SETOPTIONS` was
-  held and `PTRACE_OLDSETOPTIONS`, 21 on x86, was not. "Everything from 22 to
-  0x41ff" is twelve masked rules, because libseccomp will not compare one
-  argument twice. `check_ptrace` evaluates every request, upper bits included.
-  Do not shorten them.
+- **A request has every number the kernel takes for it.** A session may not ask
+  ptrace for seccomp events (`PTRACE_O_TRACESECCOMP`): a tracer that gets them can
+  say "run it" to a `clone3`. Of the requests that can set that bit,
+  `PTRACE_SETOPTIONS` and `PTRACE_SEIZE` were held to being without it, and
+  `PTRACE_OLDSETOPTIONS`, 21 on x86, was not. "Everything from 22 to 0x41ff" is
+  twelve masked rules, because libseccomp will not compare one argument twice.
+  `check_ptrace` evaluates every request, upper bits included. Do not shorten
+  them.
 - **A filter's answer is only as good as nothing outranking it.** `clone3` is
   under `SCMP_ACT_TRACE`, "not implemented" while no tracer is attached. Of all
   filters on a process the lowest answer wins, and "ask a listener" is lower

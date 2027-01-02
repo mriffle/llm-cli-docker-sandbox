@@ -62,6 +62,8 @@ Both run v1.8.1 itself, from `tests/fixtures/v1.8.1` (never edit those):
 - **A test cannot see its own descriptors 1 and 2 from inside `$( )`.** Look at one
   under another number (`7<&1`, then `/dev/fd/7`). And bats' `run` is no terminal:
   `at_terminal` is for what only happens at one.
+- **A `! command` in the middle of a test cannot fail it**: bash's `-e` does not
+  count a negated command. Write `! command || false`, or `|| fail_with`.
 - A test that nothing happened needs a half that shows it would have.
 
 ## CI

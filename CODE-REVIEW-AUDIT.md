@@ -18,6 +18,7 @@ Most likely first.
 
 | Item | What happens | Who meets it |
 | --- | --- | --- |
+| N01 | Found 2027-01-01, in v1.11.0. An update fetches a base image that is over 30 days old (`--pull`), which does not touch a `node:24-slim` that is on the machine by itself. The rebuild for a new Codex release at launch has no `--pull` and starts from that one: the whole image is built again, on the older system, and its label and doctor go on saying the newer date. Measured with Docker 29.1. `tests/e2e/image-layout.bats` fails on such a machine ("a layer below the Codex install was rebuilt"). | Codex users who have a `node:24-slim` of their own, older than the one last fetched |
 | F15 | fish and tcsh users: the `PATH` line is written to `~/.profile`, which those shells do not read, and the installer says new terminals will have it. And a second agent installed with another `--prefix` gets no line of its own. **Left, on the owner's word of 2027-01-01**: he doubts that anybody meets it. | fish and tcsh users |
 | F09 | A Dockerfile that differs from ours and that we have no record of (a first build that failed and was then edited, or `--src-dir` at one's own) is replaced with no copy kept. The Dockerfile's own header calls `--src-dir` the way to customise it. **Left, on the owner's word of 2027-01-01**: customised Dockerfiles are not to be officially supported. | uncommon |
 | A08 | PowerShell: `--sandbox-tmux` is handed to the agent and not refused with a word, and doctor ends 0 whatever it finds. | uncommon |

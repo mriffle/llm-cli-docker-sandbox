@@ -1124,7 +1124,7 @@ runtime is named:
     # Exactly the one line differs from the shipped file.
     [ "$(diff "$REPO_ROOT/install/claude.def" "$(DEF)" | grep -c '^[<>]')" -eq 2 ]
     grep -q -x '    export WITH_APPTAINER="1"' "$(DEF)"
-    ! grep -q -x '    export WITH_APPTAINER=""' "$(DEF)"
+    ! grep -q -x '    export WITH_APPTAINER=""' "$(DEF)" || false
     grep -q '^apptainer=1$' "$(SIF).labels"
     [ "$(manifest_value apptainer_nested)" = 1 ]
     # The new image was asked for its Apptainer before it was installed.

@@ -4664,7 +4664,8 @@ apptainer_uninstall() {
 
 # What a purge is about to delete: names of volumes, and of directories under
 # apptainer_state_dir. PURGE_LED has where each of those directories led when it
-# was shown, in the same order, empty for one that is no link.
+# was shown, in the same order, empty for one that is no link, and "-" for one
+# that the list said is left.
 PURGE_VOLS=''
 PURGE_DIRS=''
 PURGE_LED=()
@@ -4720,25 +4721,28 @@ purge_show_vols() {
 }
 
 purge_show_dirs() {
-    local dir state led other
+    local dir state led other shown
     state=$(apptainer_state_dir)
     PURGE_LED=()
     for dir in $PURGE_DIRS; do
         led=$(led_to "$state/$dir")
-        PURGE_LED+=("$led")
         other=''
         [ -z "$led" ] || other=$(kept_beside "$state" "$led" "$dir") || other=''
+        shown=$led
         if link_unread "$state/$dir"; then
+            shown=-
             warn_more "    $state/$dir, a link that cannot be followed from here, which is left as it is"
         elif [ -n "$led" ] && no_login_dir "$led"; then
             warn_more "    $state/$dir, a link to $led, which is no login and is left as it is"
         elif [ -n "$other" ]; then
+            shown=-
             warn_more "    $state/$dir, a link to $led, which is left as it is: $other is kept in the same place"
         elif [ -n "$led" ]; then
             warn_more "    $state/$dir, a link to $led, which is deleted with it"
         else
             warn_more "    $state/$dir"
         fi
+        PURGE_LED+=("$shown")
     done
 }
 
@@ -4781,12 +4785,12 @@ purge_delete() {
             continue
         fi
         led=$(led_to "$state/$dir")
-        if [ "$led" != "${PURGE_LED[$i]-}" ]; then
-            warn "left $state/$dir as it is: it does not lead where it did when you were asked"
-            continue
-        fi
         if [ -n "$led" ] && ! no_login_dir "$led" && other=$(kept_beside "$state" "$led" "$dir"); then
             warn "left $state/$dir as it is: $other is kept in the same place, $led"
+            continue
+        fi
+        if [ "$led" != "${PURGE_LED[$i]-}" ]; then
+            warn "left $state/$dir as it is: what you were shown of it is not so any more"
             continue
         fi
         if remove_through "$state/$dir" "$led"; then
@@ -9483,7 +9487,10 @@ apptainer_delete_profile() {
         lwarn "deleted profile $name${led:+, and $led, which its directory was a link to}"
         return 0
     fi
-    { [ -z "$led" ] || [ ! -e "$led" ]; } || ldie "could not delete $led, which $dir is a link to — the login is still there"
+    if [ -n "$led" ] && [ -e "$led" ]; then
+        [ "$(led_to "$dir")" = "$led" ] || ldie "did not delete $dir: it does not lead where it did when you were shown it"
+        ldie "could not delete $led, which $dir is a link to — the login is still there"
+    fi
     ldie "could not delete $dir"
 }
 

@@ -23,7 +23,8 @@ The PowerShell installer mirrors this one: `powershell.md`, `written-twice.md`.
   success stream reaches `| iex` without stdout ever being redirected.
 - **What comes before a question is not progress.** The list a purge shows, and
   the lines that say the way out of a failure, go through `warn_more`, not `say`,
-  which `--quiet` shuts.
+  which `--quiet` shuts; in PowerShell straight to the error stream, not `Say`
+  (`Show-PurgeVolumes`).
 - **The installer asks its question of `/dev/tty`, never of its input**, which
   under `curl | bash` is the script. A test that pipes `y` answers nothing: use
   `no_terminal` for a question that goes unanswered, `--yes` for what follows a yes.

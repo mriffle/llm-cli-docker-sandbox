@@ -2609,6 +2609,7 @@ EOF
     PATH="$bin:$PATH" launch --sandbox-runtime=apptainer --sandbox-delete-profile work --yes
     [ -e "$TESTDIR/swapped" ] || fail_with "the link was never changed: this shows nothing"
     assert_status 1
+    assert_output_contains "did not delete $STATE/claude-profile-work: it does not lead where it did when you were shown it"
     refute_output_contains 'deleted profile'
     for d in work other; do
         [ -f "$TESTDIR/scratch/$d/.credentials.json" ] || fail_with "the login in $d went"
