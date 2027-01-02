@@ -46,6 +46,12 @@ doctors_apptainer_line() {
         { print; prev = $0 }'
 }
 
+# The session notes the project's directory by its physical path, where v1.8.1
+# noted it as typed. From a directory that is no link's the two are one, and
+# that is where these start: macOS has its temporary files behind a link.
+# (launcher.bats has what a link does.)
+from_the_real_directory() { cd "$(pwd -P)" || return 1; }
+
 # A project's tmux session is looked for by its own name, the one with a hash,
 # before the plain one: one more question to tmux. Says so where it is not asked.
 session_looked_for() {
@@ -269,6 +275,7 @@ panes_git_tokens() {
 }
 
 @test "differences: a tmux pane is handed four more settings, empty, and the session is v1.8.1's" {
+    from_the_real_directory
     mkdir -p "$TESTDIR/data one"
     export FAKE_GIT_NAME="Ada Lovelace" FAKE_GIT_EMAIL="ada@example.com"
     export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" FAKE_GH_TOKEN="ghp_parity_token"
@@ -287,6 +294,7 @@ panes_git_tokens() {
 }
 
 @test "differences: a tmux launch that does not ask for git is v1.8.1's with a token in the environment too" {
+    from_the_real_directory
     export FAKE_GIT_ORIGIN="https://github.com/ada/engine.git" GH_TOKEN=ghp_parity_token FAKE_TMUX_SERVER_ENV=''
     same_except panes_runtime_settings claude --sandbox-tmux-detached
     # The flag's name where it is a word for the agent.
