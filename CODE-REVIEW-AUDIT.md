@@ -46,7 +46,6 @@ Most likely first.
 | Item | What it is |
 | --- | --- |
 | A21 | `common_setup` does not unset `TMUX`, `SANDBOX_GIT`, `SANDBOX_NO_GIT`, `SANDBOX_DOCKER`, `SANDBOX_WORKDIR`, `CODEX_SANDBOX_SRC` or `DOCKER_*`. Run the suite outside tmux. (The owner does not want `TMUX` handled.) |
-| A15 | The two `version_gt` in bash (`common.sh`, `launcher-common.sh`) disagree on versions that are not `x.y.z`, which we do not make. |
 | A20 | `tests/helper.bash` is not linted. |
 | A23 | `tools/build.sh` does not escape `&` or a vertical bar in what it substitutes. Only a fork with such a URL would notice. |
 | A26 | The fake `docker run` goes by words found anywhere in its arguments, and cannot be made to fail for a config copy or a `chown`. |

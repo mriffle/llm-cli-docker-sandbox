@@ -175,29 +175,6 @@ distro_family() {
     esac
 }
 
-# ---- version comparison ---------------------------------------------------
-
-# version_gt A B -> true when A is strictly newer than B. Numeric per part,
-# tolerant of "1.2" vs "1.2.0" and of a leading "v".
-version_gt() {
-    local a=${1#v} b=${2#v} i a_i b_i
-    [ -n "$a" ] || return 1
-    [ -n "$b" ] || return 0
-    a=$(printf '%s' "$a" | tr -c '0-9.' ' '); a=${a%% *}
-    b=$(printf '%s' "$b" | tr -c '0-9.' ' '); b=${b%% *}
-    i=1
-    while [ "$i" -le 4 ]; do
-        a_i=$(printf '%s' "$a" | cut -d. -f"$i"); a_i=${a_i:-0}
-        b_i=$(printf '%s' "$b" | cut -d. -f"$i"); b_i=${b_i:-0}
-        case "$a_i" in ''|*[!0-9]*) a_i=0 ;; esac
-        case "$b_i" in ''|*[!0-9]*) b_i=0 ;; esac
-        [ "$a_i" -gt "$b_i" ] && return 0
-        [ "$a_i" -lt "$b_i" ] && return 1
-        i=$((i + 1))
-    done
-    return 1
-}
-
 # ---- interaction ----------------------------------------------------------
 
 # Stdin is the script itself under `curl | bash`, so prompts must read from
@@ -2322,64 +2299,6 @@ apptainer_uninstall() {
     done
     rmdir "$state/locks" 2>/dev/null || true
     rmdir "$state" 2>/dev/null || true
-}
-
-# Where PATH leads when it is a link to a directory: that directory, by its
-# physical name. Nothing when it is no link.
-led_to() {
-    [ -L "$1" ] || return 0
-    ( unset CDPATH; cd -- "$1" 2>/dev/null && pwd -P ) || true
-}
-
-# True for a link that cannot be followed to a directory from here, so that
-# nobody can say where it leads: to a directory its owner has closed (a
-# session can do that to its own login, `chmod 000`), to one below a
-# directory that is closed, to scratch space that is not mounted on this
-# machine, or to what is no directory. `rm -rf` of the name removes the link
-# alone, and whatever login it led to is still there.
-link_unread() {
-    [ -L "$1" ] && [ -z "$(led_to "$1")" ]
-}
-
-# True for a directory that the home directory is, or is in: the root, the
-# home, anything above it. And the same for the directory the logins are kept
-# in, which need not be in the home. A link of a login's name that leads to
-# one of those is no login, and is never emptied.
-no_login_dir() {
-    local d p
-    for d in "$HOME" "$(apptainer_state_dir)"; do
-        p=$(unset CDPATH; cd -- "$d" 2>/dev/null && pwd -P) || p=$d
-        # By the launcher's own rule, which knows the root and a directory
-        # that has two names. Written out here it was `"${1%/}"/*`, which
-        # bash from 4.2 on does not match when $1 is `/`: the one directory
-        # everything is in was the one this did not know.
-        ! path_within "$p" "$1" || return 0
-    done
-    return 1
-}
-
-# Take a directory of the sandbox's own away, and with it what it leads to
-# when it is a link. A login kept on scratch space, by a home with a quota, is
-# a link in the state directory: `rm -rf` of the name removes the link alone,
-# and the credentials stay at the far end with nothing left that names them.
-# 0 when nothing of it is left. A link to the root or to something the home
-# directory is in is no login, and is left alone.
-remove_through() {
-    local path=$1 target
-    ! link_unread "$path" || return 1
-    target=$(led_to "$path")
-    if [ -n "$target" ]; then
-        ! no_login_dir "$target" || return 1
-        # Files a session made read-only must not stop this.
-        chmod -R u+rwX "$target" 2>/dev/null || true
-        rm -rf "${target:?}" 2>/dev/null || true
-        [ ! -e "$target" ] || return 1
-        rm -f "$path" 2>/dev/null || true
-    else
-        chmod -R u+rwX "$path" 2>/dev/null || true
-        rm -rf "${path:?}" 2>/dev/null || true
-    fi
-    [ ! -e "$path" ] && [ ! -L "$path" ]
 }
 
 # What a purge is about to delete: names of volumes, and of directories under

@@ -23,9 +23,7 @@ file, or when a file gains anything that runs.
 Still written twice, in different shapes, and held by nothing but each
 side's own tests. Before changing one, open the other:
 `state_dir` / `manifest_dir` (the one pair `copies.bats` still compares);
-`private_dir`; deleting a login through a link (`led_to`, `link_unread`,
-`no_login_dir`, `remove_through` in the installer, written out in
-`apptainer_delete_profile` in the launcher); the login lock
+`private_dir`; the login lock
 (`apptainer_login_hold` and the installer's `apptainer_login_in_use`);
 which option Apptainer refuses (`apptainer_doctor_why`,
 `explain_no_container`); whether a container shares the host's namespaces

@@ -97,6 +97,28 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # Each side supplies what these call and do not define: `have`, AGENT, and
 # its own apptainer_state_dir.
 
+# --- versions --------------------------------------------------------------
+# version_gt A B -> true when A is strictly newer than B. Numeric per part,
+# tolerant of "1.2" vs "1.2.0" and of a leading "v".
+version_gt() {
+    local a=${1#v} b=${2#v} i a_i b_i
+    [ -n "$a" ] || return 1
+    [ -n "$b" ] || return 0
+    a=$(printf '%s' "$a" | tr -c '0-9.' ' '); a=${a%% *}
+    b=$(printf '%s' "$b" | tr -c '0-9.' ' '); b=${b%% *}
+    i=1
+    while [ "$i" -le 4 ]; do
+        a_i=$(printf '%s' "$a" | cut -d. -f"$i"); a_i=${a_i:-0}
+        b_i=$(printf '%s' "$b" | cut -d. -f"$i"); b_i=${b_i:-0}
+        case "$a_i" in ''|*[!0-9]*) a_i=0 ;; esac
+        case "$b_i" in ''|*[!0-9]*) b_i=0 ;; esac
+        [ "$a_i" -gt "$b_i" ] && return 0
+        [ "$a_i" -lt "$b_i" ] && return 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
 # --- login profiles --------------------------------------------------------
 # Whether NAME is a profile's name: lowercase letters, digits and _, not
 # beginning with _, at most 32 characters. The characters are spelled out,
@@ -308,6 +330,62 @@ kept_beside() {
     return 1
 }
 
+# Where PATH leads when it is a link to a directory: that directory, by its
+# physical name. Nothing when it is no link.
+led_to() {
+    [ -L "$1" ] || return 0
+    ( unset CDPATH; cd -- "$1" 2>/dev/null && pwd -P ) || true
+}
+
+# True for a link that cannot be followed to a directory from here, so that
+# nobody can say where it leads: to a directory its owner has closed (a
+# session can do that to its own login, `chmod 000`), to one below a
+# directory that is closed, to scratch space that is not mounted on this
+# machine, or to what is no directory. `rm -rf` of the name removes the link
+# alone, and whatever login it led to is still there.
+link_unread() {
+    [ -L "$1" ] && [ -z "$(led_to "$1")" ]
+}
+
+# True for a directory that the home directory is, or is in: the root, the
+# home, anything above it. And the same for the directory the logins are kept
+# in, which need not be in the home. A link of a login's name that leads to
+# one of those is no login, and is never emptied.
+no_login_dir() {
+    local d p
+    for d in "$HOME" "$(apptainer_state_dir)"; do
+        p=$(unset CDPATH; cd -- "$d" 2>/dev/null && pwd -P) || p=$d
+        # Not by a pattern: path_within knows the root, and a directory that
+        # has two names.
+        ! path_within "$p" "$1" || return 0
+    done
+    return 1
+}
+
+# Take a directory of the sandbox's own away, and with it what it leads to
+# when it is a link. A login kept on scratch space, by a home with a quota, is
+# a link in the state directory: `rm -rf` of the name removes the link alone,
+# and the credentials stay at the far end with nothing left that names them.
+# 0 when nothing of it is left. A link to the root or to something the home
+# directory is in is no login, and is left alone.
+remove_through() {
+    local path=$1 target
+    ! link_unread "$path" || return 1
+    target=$(led_to "$path")
+    if [ -n "$target" ]; then
+        ! no_login_dir "$target" || return 1
+        # Files a session made read-only must not stop this.
+        chmod -R u+rwX "$target" 2>/dev/null || true
+        rm -rf "${target:?}" 2>/dev/null || true
+        [ ! -e "$target" ] || return 1
+        rm -f "$path" 2>/dev/null || true
+    else
+        chmod -R u+rwX "$path" 2>/dev/null || true
+        rm -rf "${path:?}" 2>/dev/null || true
+    fi
+    [ ! -e "$path" ] && [ ! -L "$path" ]
+}
+
 # True when what `docker info` printed, $1, is of a rootless Docker: it has a line
 # of its own for that under "Security Options". There the user is root in a
 # container, and the user ID that the image is built with, the user's own, is
@@ -455,29 +533,6 @@ distro_family() {
         *" alpine "*)                      printf 'alpine' ;;
         *)                                 printf 'unknown' ;;
     esac
-}
-
-# ---- version comparison ---------------------------------------------------
-
-# version_gt A B -> true when A is strictly newer than B. Numeric per part,
-# tolerant of "1.2" vs "1.2.0" and of a leading "v".
-version_gt() {
-    local a=${1#v} b=${2#v} i a_i b_i
-    [ -n "$a" ] || return 1
-    [ -n "$b" ] || return 0
-    a=$(printf '%s' "$a" | tr -c '0-9.' ' '); a=${a%% *}
-    b=$(printf '%s' "$b" | tr -c '0-9.' ' '); b=${b%% *}
-    i=1
-    while [ "$i" -le 4 ]; do
-        a_i=$(printf '%s' "$a" | cut -d. -f"$i"); a_i=${a_i:-0}
-        b_i=$(printf '%s' "$b" | cut -d. -f"$i"); b_i=${b_i:-0}
-        case "$a_i" in ''|*[!0-9]*) a_i=0 ;; esac
-        case "$b_i" in ''|*[!0-9]*) b_i=0 ;; esac
-        [ "$a_i" -gt "$b_i" ] && return 0
-        [ "$a_i" -lt "$b_i" ] && return 1
-        i=$((i + 1))
-    done
-    return 1
 }
 
 # ---- interaction ----------------------------------------------------------
@@ -4602,64 +4657,6 @@ apptainer_uninstall() {
     rmdir "$state" 2>/dev/null || true
 }
 
-# Where PATH leads when it is a link to a directory: that directory, by its
-# physical name. Nothing when it is no link.
-led_to() {
-    [ -L "$1" ] || return 0
-    ( unset CDPATH; cd -- "$1" 2>/dev/null && pwd -P ) || true
-}
-
-# True for a link that cannot be followed to a directory from here, so that
-# nobody can say where it leads: to a directory its owner has closed (a
-# session can do that to its own login, `chmod 000`), to one below a
-# directory that is closed, to scratch space that is not mounted on this
-# machine, or to what is no directory. `rm -rf` of the name removes the link
-# alone, and whatever login it led to is still there.
-link_unread() {
-    [ -L "$1" ] && [ -z "$(led_to "$1")" ]
-}
-
-# True for a directory that the home directory is, or is in: the root, the
-# home, anything above it. And the same for the directory the logins are kept
-# in, which need not be in the home. A link of a login's name that leads to
-# one of those is no login, and is never emptied.
-no_login_dir() {
-    local d p
-    for d in "$HOME" "$(apptainer_state_dir)"; do
-        p=$(unset CDPATH; cd -- "$d" 2>/dev/null && pwd -P) || p=$d
-        # By the launcher's own rule, which knows the root and a directory
-        # that has two names. Written out here it was `"${1%/}"/*`, which
-        # bash from 4.2 on does not match when $1 is `/`: the one directory
-        # everything is in was the one this did not know.
-        ! path_within "$p" "$1" || return 0
-    done
-    return 1
-}
-
-# Take a directory of the sandbox's own away, and with it what it leads to
-# when it is a link. A login kept on scratch space, by a home with a quota, is
-# a link in the state directory: `rm -rf` of the name removes the link alone,
-# and the credentials stay at the far end with nothing left that names them.
-# 0 when nothing of it is left. A link to the root or to something the home
-# directory is in is no login, and is left alone.
-remove_through() {
-    local path=$1 target
-    ! link_unread "$path" || return 1
-    target=$(led_to "$path")
-    if [ -n "$target" ]; then
-        ! no_login_dir "$target" || return 1
-        # Files a session made read-only must not stop this.
-        chmod -R u+rwX "$target" 2>/dev/null || true
-        rm -rf "${target:?}" 2>/dev/null || true
-        [ ! -e "$target" ] || return 1
-        rm -f "$path" 2>/dev/null || true
-    else
-        chmod -R u+rwX "$path" 2>/dev/null || true
-        rm -rf "${path:?}" 2>/dev/null || true
-    fi
-    [ ! -e "$path" ] && [ ! -L "$path" ]
-}
-
 # What a purge is about to delete: names of volumes, and of directories under
 # apptainer_state_dir.
 PURGE_VOLS=''
@@ -5301,6 +5298,28 @@ lwarn() { printf 'sandbox: %s\n' "$*" >&2; }
 # Each side supplies what these call and do not define: `have`, AGENT, and
 # its own apptainer_state_dir.
 
+# --- versions --------------------------------------------------------------
+# version_gt A B -> true when A is strictly newer than B. Numeric per part,
+# tolerant of "1.2" vs "1.2.0" and of a leading "v".
+version_gt() {
+    local a=${1#v} b=${2#v} i a_i b_i
+    [ -n "$a" ] || return 1
+    [ -n "$b" ] || return 0
+    a=$(printf '%s' "$a" | tr -c '0-9.' ' '); a=${a%% *}
+    b=$(printf '%s' "$b" | tr -c '0-9.' ' '); b=${b%% *}
+    i=1
+    while [ "$i" -le 4 ]; do
+        a_i=$(printf '%s' "$a" | cut -d. -f"$i"); a_i=${a_i:-0}
+        b_i=$(printf '%s' "$b" | cut -d. -f"$i"); b_i=${b_i:-0}
+        case "$a_i" in ''|*[!0-9]*) a_i=0 ;; esac
+        case "$b_i" in ''|*[!0-9]*) b_i=0 ;; esac
+        [ "$a_i" -gt "$b_i" ] && return 0
+        [ "$a_i" -lt "$b_i" ] && return 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
 # --- login profiles --------------------------------------------------------
 # Whether NAME is a profile's name: lowercase letters, digits and _, not
 # beginning with _, at most 32 characters. The characters are spelled out,
@@ -5512,6 +5531,62 @@ kept_beside() {
     return 1
 }
 
+# Where PATH leads when it is a link to a directory: that directory, by its
+# physical name. Nothing when it is no link.
+led_to() {
+    [ -L "$1" ] || return 0
+    ( unset CDPATH; cd -- "$1" 2>/dev/null && pwd -P ) || true
+}
+
+# True for a link that cannot be followed to a directory from here, so that
+# nobody can say where it leads: to a directory its owner has closed (a
+# session can do that to its own login, `chmod 000`), to one below a
+# directory that is closed, to scratch space that is not mounted on this
+# machine, or to what is no directory. `rm -rf` of the name removes the link
+# alone, and whatever login it led to is still there.
+link_unread() {
+    [ -L "$1" ] && [ -z "$(led_to "$1")" ]
+}
+
+# True for a directory that the home directory is, or is in: the root, the
+# home, anything above it. And the same for the directory the logins are kept
+# in, which need not be in the home. A link of a login's name that leads to
+# one of those is no login, and is never emptied.
+no_login_dir() {
+    local d p
+    for d in "$HOME" "$(apptainer_state_dir)"; do
+        p=$(unset CDPATH; cd -- "$d" 2>/dev/null && pwd -P) || p=$d
+        # Not by a pattern: path_within knows the root, and a directory that
+        # has two names.
+        ! path_within "$p" "$1" || return 0
+    done
+    return 1
+}
+
+# Take a directory of the sandbox's own away, and with it what it leads to
+# when it is a link. A login kept on scratch space, by a home with a quota, is
+# a link in the state directory: `rm -rf` of the name removes the link alone,
+# and the credentials stay at the far end with nothing left that names them.
+# 0 when nothing of it is left. A link to the root or to something the home
+# directory is in is no login, and is left alone.
+remove_through() {
+    local path=$1 target
+    ! link_unread "$path" || return 1
+    target=$(led_to "$path")
+    if [ -n "$target" ]; then
+        ! no_login_dir "$target" || return 1
+        # Files a session made read-only must not stop this.
+        chmod -R u+rwX "$target" 2>/dev/null || true
+        rm -rf "${target:?}" 2>/dev/null || true
+        [ ! -e "$target" ] || return 1
+        rm -f "$path" 2>/dev/null || true
+    else
+        chmod -R u+rwX "$path" 2>/dev/null || true
+        rm -rf "${path:?}" 2>/dev/null || true
+    fi
+    [ ! -e "$path" ] && [ ! -L "$path" ]
+}
+
 # True when what `docker info` printed, $1, is of a rootless Docker: it has a line
 # of its own for that under "Security Options". There the user is root in a
 # container, and the user ID that the image is built with, the user's own, is
@@ -5625,22 +5700,6 @@ ensure_profile_volume() {
     lwarn "  (not the name you meant? remove it with: $LAUNCHER_NAME --sandbox-delete-profile $SANDBOX_PROFILE)"
     docker volume create "$CONFIG_VOL" >/dev/null \
         || ldie "could not create the docker volume $CONFIG_VOL"
-}
-
-version_gt() {
-    local a=${1#v} b=${2#v} i a_i b_i
-    [ -n "$a" ] || return 1
-    [ -n "$b" ] || return 0
-    i=1
-    while [ "$i" -le 4 ]; do
-        a_i=$(printf '%s' "$a" | cut -d. -f"$i"); b_i=$(printf '%s' "$b" | cut -d. -f"$i")
-        case "$a_i" in ''|*[!0-9]*) a_i=0 ;; esac
-        case "$b_i" in ''|*[!0-9]*) b_i=0 ;; esac
-        [ "$a_i" -gt "$b_i" ] && return 0
-        [ "$a_i" -lt "$b_i" ] && return 1
-        i=$((i + 1))
-    done
-    return 1
 }
 
 cache_dir() { printf '%s' "${XDG_CACHE_HOME:-$HOME/.cache}/agent-sandbox"; }
@@ -9354,7 +9413,7 @@ apptainer_login_claim() {
 }
 
 apptainer_delete_profile() {
-    local name=${1:-} yes=${2:-} dir reply claim=0 led home kept other
+    local name=${1:-} yes=${2:-} dir reply claim=0 led other
     [ -n "$name" ] || ldie "--sandbox-delete-profile needs a name"
     if [ "$name" = default ]; then
         lwarn "the default login is not a profile, and is not deleted this way"
@@ -9372,14 +9431,10 @@ apptainer_delete_profile() {
     # A login kept elsewhere, by a link here (a home with a quota): the login
     # is what the link leads to. Removing the name alone takes the link, and
     # leaves the account where nothing names it.
-    led=''
-    if [ -L "$dir" ]; then
-        led=$(unset CDPATH; cd -- "$dir" 2>/dev/null && pwd -P) || led=''
-        # A link whose far end cannot be entered (a session can close its
-        # own login directory): nobody can say where it leads. Removed as a
-        # plain directory, the link would go and the login stay.
-        [ -n "$led" ] || ldie "could not delete $dir: it is a link, and where it leads cannot be read. The login is still there."
-    fi
+    # Where that cannot be read (a session can close its own login directory),
+    # the link would go and the login stay.
+    ! link_unread "$dir" || ldie "could not delete $dir: it is a link, and where it leads cannot be read. The login is still there."
+    led=$(led_to "$dir")
     if [ "$yes" != --yes ]; then
         lwarn "this deletes the $AGENT_NAME login \"$name\": its account, and the settings and"
         if [ -n "$led" ]; then
@@ -9400,30 +9455,16 @@ apptainer_delete_profile() {
         esac
     fi
     if [ -n "$led" ]; then
-        # Not the root, and not anything that the home directory or the
-        # directory the logins are kept in is inside: that is no login,
-        # whatever the link says.
-        home=$(unset CDPATH; cd -- "$HOME" 2>/dev/null && pwd -P) || home=$HOME
-        kept=$(unset CDPATH; cd -- "$(apptainer_state_dir)" 2>/dev/null && pwd -P) || kept=$(apptainer_state_dir)
-        if path_within "$home" "$led" || path_within "$kept" "$led"; then
-            ldie "could not delete $dir: it is a link to $led, which is no login's directory"
-        fi
+        ! no_login_dir "$led" || ldie "could not delete $dir: it is a link to $led, which is no login's directory"
         if other=$(kept_beside "$(apptainer_state_dir)" "$led" "$AGENT-profile-$name"); then
             ldie "could not delete $dir: it is a link to $led, and $other is kept in the same place"
         fi
-        chmod -R u+rwX "$led" 2>/dev/null || true
-        rm -rf "${led:?}" 2>/dev/null || true
-        [ ! -e "$led" ] || ldie "could not delete $led, which $dir is a link to — the login is still there"
-        rm -f "$dir" 2>/dev/null || true
-        [ ! -L "$dir" ] || ldie "could not delete $dir"
-        lwarn "deleted profile $name, and $led, which its directory was a link to"
+    fi
+    if remove_through "$dir"; then
+        lwarn "deleted profile $name${led:+, and $led, which its directory was a link to}"
         return 0
     fi
-    chmod -R u+rwX "$dir" 2>/dev/null || true
-    if rm -rf "$dir"; then
-        lwarn "deleted profile $name"
-        return 0
-    fi
+    { [ -z "$led" ] || [ ! -e "$led" ]; } || ldie "could not delete $led, which $dir is a link to — the login is still there"
     ldie "could not delete $dir"
 }
 

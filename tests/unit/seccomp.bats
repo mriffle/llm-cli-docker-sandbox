@@ -6,8 +6,7 @@
 # a pinned moby tag) and nothing at install or launch time can regenerate
 # them, so what is committed is what every session is filtered by. These
 # tests hold the committed files to what APPTAINER-PLAN.md's Appendix B says
-# they are, and to the copies tools/apptainer-cluster-check.sh carries, so
-# that what that script loads on a real machine is what a session gets.
+# they are.
 
 load '../helper'
 
@@ -19,28 +18,6 @@ ASSETS="$REPO_ROOT/src/assets"
 # How many rules a profile has, and how many of them name a system call.
 rules() { grep -c '"action": ' "$1"; }
 rules_for() { grep -c "\"$2\"" "$1" || true; }
-
-# The profile the cluster check carries under this name, which is one line of
-# JSON with no spaces in it.
-cluster_check_profile() {
-    awk -v name="$1" '
-        index($0, "cat > \"$PROFILE_DIR/" name ".json\"") { getline; print; exit }
-    ' "$REPO_ROOT/tools/apptainer-cluster-check.sh"
-}
-
-@test "seccomp: the profiles are the ones the cluster check carries, and loads on a real machine" {
-    local arch want
-    for arch in amd64 arm64; do
-        want=$(cluster_check_profile "session-$arch")
-        [ -n "$want" ] || fail_with "could not find session-$arch in the cluster check"
-        [ "$(tr -d ' \n' < "$ASSETS/seccomp-apptainer-$arch.json")" = "$want" ] \
-            || fail_with "seccomp-apptainer-$arch.json is not the profile the cluster check carries"
-        want=$(cluster_check_profile "nested-$arch")
-        [ -n "$want" ] || fail_with "could not find nested-$arch in the cluster check"
-        [ "$(tr -d ' \n' < "$ASSETS/seccomp-apptainer-nested-$arch.json")" = "$want" ] \
-            || fail_with "seccomp-apptainer-nested-$arch.json is not the profile the cluster check carries"
-    done
-}
 
 @test "seccomp: the committed profiles are the generator's own, to the byte" {
     # Nothing at install or launch time, and nothing in CI, can regenerate

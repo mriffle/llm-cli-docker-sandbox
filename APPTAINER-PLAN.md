@@ -13,8 +13,9 @@
 > What follows this paragraph is a dated log, oldest first, kept as the
 > record of how it got here: its early entries say things that were true
 > then ("nothing has been implemented", "50 and 49 rules"). **Where the log,
-> or a design section below, and the code differ, the code and `CLAUDE.md`
-> are right**; each design section in §5 ends with an "As built" part for
+> or a design section below, and the code differ, the code, `CLAUDE.md` and
+> `.claude/rules/` are right** (what CLAUDE.md said about each area has been
+> there since 2027-01-01); each design section in §5 ends with an "As built" part for
 > that reason. Review after review followed the build (§8.5 to §8.11 and
 > on), and the owner's condition for the merge was a clean run of a fresh
 > reviewer on the code as merged. His decisions are D1 to D57 in §2.2.
@@ -71,7 +72,8 @@
 >   Claude Code or Codex fetched again.
 > - The details settled along the way are in §2.3. One was a question for
 >   the owner, and he answered it: `SANDBOX_WORKDIR=/opt` is refused (D33).
-> - The cluster script is `tools/apptainer-cluster-check.sh` (§7).
+> - The cluster script is `tools/apptainer-cluster-check.sh` (§7). (Removed on
+>   2027-01-01, §12: `git show v1.11.0:tools/apptainer-cluster-check.sh`.)
 >   **The owner ran it on a cluster node on 2026-12-22 (D21), and the
 >   result is in §8.2: 70 checks, none failing.** The design holds there
 >   as it stands: an account with no subordinate ID range builds the
@@ -5773,20 +5775,24 @@ separately"; reviewed the same day, below):
 3. ~~Doctor and a launch from one source for each check: the image's five
    checks, the terminal, the filter, the GPU.~~ Done, above.
 4. One way of starting a container in place of the sequence over a dozen
-   globals that is written out at eight sites, and the git secret given
-   only to the session by construction and not by the order of calls.
-5. The rules that are still written twice in different shapes (CLAUDE.md
-   lists them): `private_dir`, deleting a login through a link, the login
-   lock, which option Apptainer refuses, the environment's scrubbing,
-   Codex's latest version, `version_gt`.
+   globals that is written out at eight sites. **Left** (2027-01-01): it touches
+   every protection a session has, and nobody would see a gain. That the git
+   secret goes to the session alone is held by a test.
+5. The rules that are still written twice (`.claude/rules/written-twice.md`
+   lists them). **Done for two** (2027-01-01): deleting a login through a link,
+   and `version_gt`, are in `src/lib/shared.sh`. The rest is **left**: different on
+   purpose, or a few lines.
 6. PowerShell functions that return part of their answer in script
-   variables (`Get-GitCredential`, `Resolve-LinkPath`); `return ,$x`.
-7. The tests filed by what they test and not by the round that added them;
-   an `assert_row` for doctor's lines; the real-tier files loading the one
-   helper. CLAUDE.md's bug list under headings, each entry cut to its rule,
-   the stories moved to a file that is not loaded into every session. This
-   plan frozen as the record, and a short design document in its place.
-   `tools/apptainer-cluster-check.sh` retired or generated.
+   variables. **Left.**
+7. **Done** (2027-01-01): CLAUDE.md cut to what every change needs, and the
+   rest, each entry as its rule, in `.claude/rules/`, one file for each area;
+   `tools/apptainer-cluster-check.sh` retired, since the installer's self-check and
+   `--sandbox-doctor` ask the same of a machine with the real thing. **Left**: the
+   tests filed by what they test, an `assert_row` for doctor's lines, and a
+   short design document in this plan's place.
+
+The choices in 4 to 7 were put to the owner on 2027-01-01, and he said to
+proceed with them.
 
 **Found by reviewers and set aside** (§8.9, §8.10, §8.11 say why): the
 probes' containers started under `setsid`, so that a launcher killed in its
@@ -5803,9 +5809,7 @@ Apptainer; an installed image that is damaged built again without
 `--force`; a remembered directory in an old home that can still be
 written; the installer's question with no terminal; `--sandbox-rw` of the
 launcher's own directory on Windows; a policy table's local route in the
-proxy; the lines of the proxy and the installer that only reading holds;
-`tests/unit/copies.bats` reading a developer's `.bashrc` when its input is
-a socket.
+proxy; the lines of the proxy and the installer that only reading holds.
 
 From the ninth round (§8.13): the self-check's explanations under
 `--quiet`; PowerShell's `-Uninstall` and a launcher that is not the

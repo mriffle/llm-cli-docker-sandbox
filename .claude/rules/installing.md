@@ -76,7 +76,8 @@ layouts nobody has (the owner's word).
   it leads to is deleted, then the link, and the list shows where it leads before
   the question. A link to the home directory, to where the logins are kept, or to
   anything above either is no login (`no_login_dir`). "Removed" is said only after
-  looking. Links *inside* a login are not followed: a session can make those. A
+  looking. `remove_through` does all of it, for the launcher as well; nothing else
+  deletes a login's directory. Links *inside* a login are not followed: a session can make those. A
   test needs a marker at the far end, or the lie passes.
 - **A link that cannot be followed is not a plain directory, and not
   nothing.** A session can close its own login's directory, and scratch space may
