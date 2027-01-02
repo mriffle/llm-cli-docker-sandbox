@@ -1073,7 +1073,7 @@ SH
         : > "$FAKE_DOCKER_LOG"
         FAKE_CODEX_VERSION=$v run bash "$HOME/.local/bin/codex-sandbox"
         assert_success
-        assert_docker_ran '--build-context node:24-slim=docker-image://node:24-slim@sha256:1111 --build-context docker:29-cli=docker-image://docker:29-cli@sha256:1111'
+        assert_docker_ran '--build-context node:24-slim=docker-image://node:24-slim@sha256:1111 --build-context docker:29-cli=docker-image://docker:29-cli@sha256:3333'
         refute_docker_ran 'imagetools'
     done
     # An image from before that was written down: by the names.

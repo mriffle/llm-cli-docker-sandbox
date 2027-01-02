@@ -501,14 +501,14 @@ ps_install() {
     local f="$FAKE_DOCKER_STATE/images/codex-sandbox-testuser.labels"
     SANDBOX_FAKE_NPM=1.2.3 ps_install codex
     assert_success
-    assert_docker_ran '--build-context node:24-slim=docker-image://node:24-slim@sha256:1111 --build-context docker:29-cli=docker-image://docker:29-cli@sha256:1111'
+    assert_docker_ran '--build-context node:24-slim=docker-image://node:24-slim@sha256:1111 --build-context docker:29-cli=docker-image://docker:29-cli@sha256:3333'
     mkdir -p "$TESTDIR/proj"; cd "$TESTDIR/proj"
     export FAKE_DOCKER_DIGEST=sha256:2222
     : > "$FAKE_DOCKER_LOG"
     SANDBOX_FAKE_NPM=9.9.9 run "$PWSH" -NoProfile -File "$HOME/bin/codex-sandbox.ps1"
     assert_success
-    assert_docker_ran '--build-context node:24-slim=docker-image://node:24-slim@sha256:1111 --build-context docker:29-cli=docker-image://docker:29-cli@sha256:1111'
-    grep -qx 'sandbox.base_images=node:24-slim@sha256:1111 docker:29-cli@sha256:1111' "$f" || fail_with "not written down again: $(cat "$f")"
+    assert_docker_ran '--build-context node:24-slim=docker-image://node:24-slim@sha256:1111 --build-context docker:29-cli=docker-image://docker:29-cli@sha256:3333'
+    grep -qx 'sandbox.base_images=node:24-slim@sha256:1111 docker:29-cli@sha256:3333' "$f" || fail_with "not written down again: $(cat "$f")"
     # And by the names, where there is no answer.
     export FAKE_DOCKER_DIGEST=''
     : > "$FAKE_DOCKER_LOG"

@@ -1160,8 +1160,8 @@ fetched() { sed -n 's/^sandbox.base_fetched=//p' "$(LABELS)"; }
 
 @test "a build is on the images the registry names now, and the next one on the same until the system is old" {
     images() { sed -n 's/^sandbox.base_images=//p' "$(LABELS)"; }
-    local first='node:24-slim@sha256:1111 docker:29-cli@sha256:1111'
-    local on='--build-context node:24-slim=docker-image://node:24-slim@sha256:1111 --build-context docker:29-cli=docker-image://docker:29-cli@sha256:1111'
+    local first='node:24-slim@sha256:1111 docker:29-cli@sha256:3333'
+    local on='--build-context node:24-slim=docker-image://node:24-slim@sha256:1111 --build-context docker:29-cli=docker-image://docker:29-cli@sha256:3333'
     run_install claude
     assert_success
     [ "$(images)" = "$first" ] || fail_with "built on: $(images)"
