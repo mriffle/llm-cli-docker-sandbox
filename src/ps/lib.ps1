@@ -720,6 +720,17 @@ function Remove-ReplacedImage {
     & docker image rm $OldId 2>&1 | Out-Null
 }
 
+# What the names of the images ours are built on stand for at the registry now: the
+# mirror of current_bases, and '' where that cannot be asked.
+function Get-CurrentBases {
+    $all = foreach ($b in @('node:24-slim', 'docker:29-cli')) {
+        $digest = & docker buildx imagetools inspect $b 2>$null | Select-String '^Digest: *(\S+)' | Select-Object -First 1
+        if (-not $digest) { return '' }
+        "$b@$($digest.Matches[0].Groups[1].Value)"
+    }
+    return ($all -join ' ')
+}
+
 function Invoke-Build {
     param([string[]]$ExtraArgs = @())
     $onlyAge = $false
@@ -751,14 +762,20 @@ function Invoke-Build {
     $fetch = @()
     if ($script:Force) { $fetch = @('--pull', '--no-cache') }
     elseif (Test-BaseOld $base) { $fetch = @('--pull') }
-    if ($fetch.Count -gt 0) { $base = "$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" }
+    if ($fetch.Count -gt 0) {
+        $base = "$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
+        $images = Get-CurrentBases
+    } else {
+        $images = Get-ImageLabel $script:Image 'sandbox.base_images'
+    }
     $oldId = Get-ImageId
 
     $buildArgs = @('build') + $fetch + @(
         '--label', "sandbox.dockerfile_sha=$wantSha",
         '--label', "sandbox.installer_version=$script:InstallerVersion",
-        '--label', "sandbox.base_fetched=$base"
-    )
+        '--label', "sandbox.base_fetched=$base",
+        '--label', "sandbox.base_images=$images"
+    ) + @(Get-BaseArgs $images)
     if ($script:WithApptainer) {
         $buildArgs += @('--build-arg', 'WITH_APPTAINER=1', '--label', 'sandbox.apptainer=1')
     }

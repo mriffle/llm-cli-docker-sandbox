@@ -13,6 +13,8 @@
 #                            that this process itself was started with
 #   FAKE_DOCKER_INFO_RC      exit code for `docker info`        (default 0)
 #   FAKE_DOCKER_INFO_OUT     stderr text when info fails
+#   FAKE_DOCKER_DIGEST       what the registry says an image's name stands for
+#                            (default sha256:1111); set empty for no answer
 #   FAKE_DOCKER_BUILD_RC     exit code for `docker build`       (default 0)
 #   FAKE_DOCKER_BUILD_OUT    extra text emitted during a build
 #   FAKE_DOCKER_NEW_VOL_UID  owner recorded for newly created volumes
@@ -211,6 +213,15 @@ volume)
     exit 0
     ;;
 
+buildx)
+    # `docker buildx imagetools inspect NAME`, which downloads nothing.
+    [ "${1:-} ${2:-}" = 'imagetools inspect' ] || exit 1
+    [ -n "${FAKE_DOCKER_DIGEST-sha256:1111}" ] || { printf 'ERROR: no answer\n' >&2; exit 1; }
+    printf 'Name:      docker.io/library/%s\nMediaType: application/vnd.oci.image.index.v1+json\nDigest:    %s\n' "$3" "${FAKE_DOCKER_DIGEST-sha256:1111}"
+    printf '\nManifests:\n  Name:      docker.io/library/%s@sha256:9999\n' "$3"
+    exit 0
+    ;;
+
 build)
     tag=''; ctx=''
     labels=''
@@ -219,7 +230,7 @@ build)
             -t|--tag)   shift; tag=${1:-} ;;
             --label)    shift; labels="$labels${1:-}
 " ;;
-            --build-arg) shift ;;
+            --build-arg|--build-context) shift ;;
             -q|--quiet) ;;
             -*)         ;;
             *)          ctx=$1 ;;

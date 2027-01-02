@@ -84,5 +84,11 @@ edited: `tools/gen-def.sh` makes it, and stops at an instruction it does not kno
   (`base_is_old`, the label `sandbox.base_fetched`), and never at a launch.
   `docker image inspect`'s own date is no help: a build out of the cache gets a new
   one. `--pull` alone is enough there, and lets the accounts of a machine share
-  layers. The rebuild for a new Codex at launch has none, and can go back to an
-  older copy on the machine: N01 in `CODE-REVIEW-AUDIT.md`, open.
+  layers.
+- **A name like `node:24-slim` stands for another image every week or two.** So an
+  install or a refresh asks the registry what it stands for (`current_bases`), builds
+  on exactly that, and writes it on the image (`sandbox.base_images`); every build in
+  between, the launcher's for a new Codex among them, is on the same (`base_args`). By
+  the name alone, the launcher took an old copy of the user's own, or what had been
+  published since, and built the whole image at a launch. Never `docker pull` in place
+  of this: that moves the user's own copy, which their other projects use.

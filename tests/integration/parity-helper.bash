@@ -121,9 +121,9 @@ same_except() {
     RAN_DOCKER=$(grep -c '^--- invocation ---$' "$FAKE_DOCKER_ARGV" || true)
 }
 
-# When the system in the image was fetched, taken out of this tree's record: the
-# one question docker is asked for it, doctor's line, and the label that a
-# rebuild for a new Codex carries over. Says so where there is none of it.
+# When the system in the image was fetched, and which it is, taken out of this
+# tree's record: the questions docker is asked for it, doctor's line, and the
+# labels and the options that a rebuild for a new Codex has for it. Says so where there is none of it.
 image_age() {
     awk '
         function flush() { if (!drop) printf "%s", block; else { found = 1; calls++ } block = ""; drop = 0 }
@@ -133,9 +133,11 @@ image_age() {
         { last = $0 }
         argv && $0 == "--- invocation ---" { flush() }
         !argv && $0 ~ /^  image system        (fetched|of unknown age)/ { found = 1; next }
+        argv && context { context = 0; found = 1; next }
+        argv && $0 == "--build-context" { context = 1; next }
         argv && $0 == "--label" { if (held) block = block held "\n"; held = $0; next }
-        argv && held { if ($0 ~ /^sandbox\.base_fetched=/) { held = ""; found = 1; next } block = block held "\n"; held = "" }
-        argv && $0 == "{{index .Config.Labels \"sandbox.base_fetched\"}}" { drop = 1 }
+        argv && held { if ($0 ~ /^sandbox\.base_(fetched|images)=/) { held = ""; found = 1; next } block = block held "\n"; held = "" }
+        argv && $0 ~ /^{{index .Config.Labels "sandbox.base_(fetched|images)"}}$/ { drop = 1 }
         { block = block $0 "\n" }
         END { flush(); if (!found) print "nothing about the age of the image" }'
 }

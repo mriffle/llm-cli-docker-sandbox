@@ -72,7 +72,7 @@ codex_src_dir() {
 # an image label, so an up-to-date launch does no work at all). The other
 # labels are re-applied so the installer's own freshness check stays accurate.
 pre_run_hook() {
-    local latest current src dockerfile_sha apptainer_args base
+    local latest current src dockerfile_sha apptainer_args base images
     have curl || return 0
     latest=$(curl -fsSL --max-time 5 https://registry.npmjs.org/@openai/codex/latest 2>/dev/null \
         | { jq -r .version 2>/dev/null || grep -o '"version":"[^"]*"' | head -1 | cut -d'"' -f4; })
@@ -107,8 +107,11 @@ pre_run_hook() {
     fi
 
     # This build replays all but its last step, so the system in the image stays
-    # as old as it was, and goes on saying so.
+    # as old as it was, and goes on saying so. On the very images it was built on:
+    # the names in the Dockerfile may stand for others by now.
     base=$(docker image inspect -f '{{index .Config.Labels "sandbox.base_fetched"}}' "$IMAGE" 2>/dev/null)
+    images=$(docker image inspect -f '{{index .Config.Labels "sandbox.base_images"}}' "$IMAGE" 2>/dev/null)
+    base_args "$images"
 
     if docker build -q \
         --build-arg "CODEX_VERSION=$latest" \
@@ -119,6 +122,8 @@ pre_run_hook() {
         --label "sandbox.agent_uid=$(id -u)" \
         --label "sandbox.installer_version=$SANDBOX_VERSION" \
         --label "sandbox.base_fetched=$base" \
+        --label "sandbox.base_images=$images" \
+        ${BASE_ARGS[@]+"${BASE_ARGS[@]}"} \
         -t "$IMAGE" "$src" >/dev/null; then
         printf 'sandbox: now on Codex %s\n' "$latest" >&2
     else

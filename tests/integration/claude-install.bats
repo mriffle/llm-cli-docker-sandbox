@@ -1158,6 +1158,46 @@ fetched() { sed -n 's/^sandbox.base_fetched=//p' "$(LABELS)"; }
     [ "$(($(date +%s) - $(fetched)))" -lt 600 ] || fail_with "fetched at: $(fetched)"
 }
 
+@test "a build is on the images the registry names now, and the next one on the same until the system is old" {
+    images() { sed -n 's/^sandbox.base_images=//p' "$(LABELS)"; }
+    local first='node:24-slim@sha256:1111 docker:29-cli@sha256:1111'
+    local on='--build-context node:24-slim=docker-image://node:24-slim@sha256:1111 --build-context docker:29-cli=docker-image://docker:29-cli@sha256:1111'
+    run_install claude
+    assert_success
+    [ "$(images)" = "$first" ] || fail_with "built on: $(images)"
+    assert_docker_ran "$on"
+    # Others have been published since. Nothing of the user's own is fetched.
+    export FAKE_DOCKER_DIGEST=sha256:2222
+    : > "$FAKE_DOCKER_LOG"
+    run_install claude --with-apptainer
+    assert_success
+    [ "$(images)" = "$first" ] || fail_with "built on: $(images)"
+    assert_docker_ran "$on"
+    refute_docker_ran 'docker pull'
+    aged 31
+    run_install claude
+    assert_success
+    [ "$(images)" = 'node:24-slim@sha256:2222 docker:29-cli@sha256:2222' ] || fail_with "built on: $(images)"
+}
+
+@test "where the registry cannot be asked, the image is built by the names" {
+    export FAKE_DOCKER_DIGEST=''
+    run_install claude
+    assert_success
+    assert_docker_ran 'docker build --pull'
+    refute_docker_ran '--build-context'
+}
+
+@test "the images asked about are the ones the Dockerfiles are built on" {
+    local agent
+    for agent in claude codex; do
+        [ "$(sed -n -e 's/^FROM //p' -e 's/^COPY --from=\([^ ]*\) .*/\1/p' "$REPO_ROOT/src/assets/$agent.Dockerfile" | sort -u | tr '\n' ' ')" = 'docker:29-cli node:24-slim ' ] \
+            || fail_with "$agent.Dockerfile is built on others"
+    done
+    assert_file_contains "$REPO_ROOT/src/lib/common.sh" "BASE_IMAGES='node:24-slim docker:29-cli'"
+    assert_file_contains "$REPO_ROOT/src/ps/lib.ps1" "@('node:24-slim', 'docker:29-cli')"
+}
+
 @test "a run over an image of 30 days leaves it, and over an older one fetches its system again" {
     run_install claude
     aged 30

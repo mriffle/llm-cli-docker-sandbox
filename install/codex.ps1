@@ -269,6 +269,16 @@ function Get-AgeText {
     return "fetched $Days days ago"
 }
 
+# The options that build an image on exactly the published images that its label
+# names: the mirror of base_args.
+function Get-BaseArgs {
+    param([string]$Images)
+    foreach ($b in ($Images -split ' ' | Where-Object { $_ })) {
+        '--build-context'
+        "$(($b -split '@')[0])=docker-image://$b"
+    }
+}
+
 # ---- the PowerShell this needs ----------------------------------------------
 # Which one, and why, is with $script:MinPowerShell above. Windows PowerShell
 # 5.1, which every Windows has, is older, so all of this file has to stay
@@ -894,6 +904,17 @@ function Remove-ReplacedImage {
     & docker image rm $OldId 2>&1 | Out-Null
 }
 
+# What the names of the images ours are built on stand for at the registry now: the
+# mirror of current_bases, and '' where that cannot be asked.
+function Get-CurrentBases {
+    $all = foreach ($b in @('node:24-slim', 'docker:29-cli')) {
+        $digest = & docker buildx imagetools inspect $b 2>$null | Select-String '^Digest: *(\S+)' | Select-Object -First 1
+        if (-not $digest) { return '' }
+        "$b@$($digest.Matches[0].Groups[1].Value)"
+    }
+    return ($all -join ' ')
+}
+
 function Invoke-Build {
     param([string[]]$ExtraArgs = @())
     $onlyAge = $false
@@ -925,14 +946,20 @@ function Invoke-Build {
     $fetch = @()
     if ($script:Force) { $fetch = @('--pull', '--no-cache') }
     elseif (Test-BaseOld $base) { $fetch = @('--pull') }
-    if ($fetch.Count -gt 0) { $base = "$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" }
+    if ($fetch.Count -gt 0) {
+        $base = "$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
+        $images = Get-CurrentBases
+    } else {
+        $images = Get-ImageLabel $script:Image 'sandbox.base_images'
+    }
     $oldId = Get-ImageId
 
     $buildArgs = @('build') + $fetch + @(
         '--label', "sandbox.dockerfile_sha=$wantSha",
         '--label', "sandbox.installer_version=$script:InstallerVersion",
-        '--label', "sandbox.base_fetched=$base"
-    )
+        '--label', "sandbox.base_fetched=$base",
+        '--label', "sandbox.base_images=$images"
+    ) + @(Get-BaseArgs $images)
     if ($script:WithApptainer) {
         $buildArgs += @('--build-arg', 'WITH_APPTAINER=1', '--label', 'sandbox.apptainer=1')
     }
@@ -1617,6 +1644,16 @@ function Get-AgeText {
     if ($Days -eq '0') { return 'fetched today' }
     if ($Days -eq '1') { return 'fetched yesterday' }
     return "fetched $Days days ago"
+}
+
+# The options that build an image on exactly the published images that its label
+# names: the mirror of base_args.
+function Get-BaseArgs {
+    param([string]$Images)
+    foreach ($b in ($Images -split ' ' | Where-Object { $_ })) {
+        '--build-context'
+        "$(($b -split '@')[0])=docker-image://$b"
+    }
 }
 
 # --- the PowerShell this needs ---------------------------------------------
@@ -4030,14 +4067,19 @@ function Invoke-PreRun {
     if (Test-ImageHasApptainer) {
         $apptainerArgs = @('--build-arg', 'WITH_APPTAINER=1', '--label', 'sandbox.apptainer=1')
     }
-    # As old as it was: this build replays all but its last step.
+    # As old as it was, and on the images it was built on: this build replays all but
+    # its last step.
     $base = (& docker image inspect -f '{{index .Config.Labels "sandbox.base_fetched"}}' $Image 2>$null | Out-String).Trim()
+    $images = (& docker image inspect -f '{{index .Config.Labels "sandbox.base_images"}}' $Image 2>$null | Out-String).Trim()
+    $baseArgs = @(Get-BaseArgs $images)
     & docker build -q `
         --build-arg "CODEX_VERSION=$latest" `
         --label "codex_version=$latest" `
         --label "sandbox.dockerfile_sha=$sha" `
         --label "sandbox.installer_version=$SandboxVersion" `
         --label "sandbox.base_fetched=$base" `
+        --label "sandbox.base_images=$images" `
+        @baseArgs `
         @apptainerArgs `
         -t $Image $src | Out-Null
     if ($LASTEXITCODE -eq 0) { Write-Note "now on Codex $latest" }

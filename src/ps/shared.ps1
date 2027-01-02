@@ -131,3 +131,13 @@ function Get-AgeText {
     if ($Days -eq '1') { return 'fetched yesterday' }
     return "fetched $Days days ago"
 }
+
+# The options that build an image on exactly the published images that its label
+# names: the mirror of base_args.
+function Get-BaseArgs {
+    param([string]$Images)
+    foreach ($b in ($Images -split ' ' | Where-Object { $_ })) {
+        '--build-context'
+        "$(($b -split '@')[0])=docker-image://$b"
+    }
+}
